@@ -214,9 +214,12 @@ pub(in crate::papers) async fn reader(
     row.as_ref().map(descriptor).transpose()
 }
 
-// verus-boundary 9168e197cfd895247f28f3cd8a8117a84429958f201e7e17bf0d0e9aa565eaa3 Converts a stored transfer record into the author's receipt while omitting credentials and bytes.
+// verus-boundary c555e5ef55458899ace300788d204fecf146c7023eea2850674da73221ec36b0 Converts a stored transfer record into the author's receipt while omitting credentials and bytes.
 fn response(row: &Document) -> Result<Json<Value>> {
     let status = text_field(row, "status")?;
+    if status == "withdrawn" && row.get_bool("deletePending").unwrap_or(false) {
+        return Err(UNAVAILABLE);
+    }
     let mut result = json!({"uploadId":row.get_object_id("_id").map_err(|_|DATA)?.to_hex(),
         "requestId":text_field(row,"requestId")?, "revision":row.get_i64("revision").map_err(|_|DATA)?,
         "status":status,"sha256":text_field(row,"sha256")?});
@@ -224,6 +227,22 @@ fn response(row: &Document) -> Result<Json<Value>> {
         result["pdf"] = descriptor(row)?;
     }
     Ok(Json(result))
+}
+
+// verus-boundary 0023c53da35d503fcbb886e24fb5cebd78521df15290d08e4be79ea6ad7d3079 Reads only the current author's pending receipt identifier for an exact edition and storage backend.
+pub(in crate::papers) async fn pending_request(
+    a: &App,
+    owner: &str,
+    tree: &str,
+    revision: i64,
+    sha: &str,
+) -> Result<Option<String>> {
+    let mut filter = edition(owner, tree, revision);
+    filter.extend(doc! {"sha256":sha,"cdn":a.paper_files.cdn.is_some(),"status":{"$in":["pending","transferring"]}});
+    let row = records(a).await?.find_one(filter).await?;
+    row.as_ref()
+        .map(|r| text_field(r, "requestId").map(str::to_owned))
+        .transpose()
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
@@ -472,7 +491,7 @@ async fn release(a: &App, lease: Document) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 3a1d3fd64c4df59396abac441462111e1be36f6e3262bc616044faadb7617265 Writes one new object or reuses existing bytes and then binds the independent edition receipt.
+// verus-boundary b1352af390bb0bc40d4f06b6a6409d81f551c31d80b781054675c2c506aa1b56 Writes one new object or reuses existing bytes and then binds the independent edition receipt.
 async fn activate(
     a: &App,
     c: &Collection<Document>,
@@ -488,6 +507,15 @@ async fn activate(
     }
     check_public(a, &row).await?;
     let objects = a.store.durable_collection("paperFileObjects");
+    // The receipt remains retryable while a late PUT response is being
+    // processed. A successful listing cannot prove which writer created it.
+    if a.paper_files.cdn.is_some()
+        && c.find_one(doc! {"cdn":true,"sha256":sha,"createAttempt":{"$exists":true}})
+            .await?
+            .is_some()
+    {
+        return Err(UNAVAILABLE);
+    }
     // Reuse a published reference without signing a second PUT.
     if c.find_one(doc! {"url":url,"active":true}).await?.is_none() {
         if let Some(storage) = &a.paper_files.cdn {
@@ -564,7 +592,7 @@ pub(crate) async fn download(State(a): State<App>, Path(upload): Path<String>) -
         .into_response())
 }
 
-// verus-boundary e50d220821661e386c9e180f52b03c7986e393210fb0b78ae6a6c333ae71509f Serializes the last-reference check with activation and deletes only a site-owned object.
+// verus-boundary a05778992a2044b9981cbbf0485e4df9dcc2de7491940f810d7a609dfdcacbcc Serializes the last-reference check with activation and deletes only a site-owned object.
 async fn cleanup(
     a: &App,
     c: &Collection<Document>,
@@ -572,6 +600,15 @@ async fn cleanup(
     sha: &str,
     lease: &Document,
 ) -> Result<()> {
+    // An interrupted storage PUT has unknown ownership. Never infer
+    // ownership from a matching digest or clear a pending withdrawal.
+    if a.paper_files.cdn.is_some()
+        && c.find_one(doc! {"cdn":true,"sha256":sha,"createAttempt":{"$exists":true}})
+            .await?
+            .is_some()
+    {
+        return Err(UNAVAILABLE);
+    }
     let objects = a.store.durable_collection("paperFileObjects");
     if objects
         .find_one(lease.clone())
@@ -592,7 +629,7 @@ async fn cleanup(
     Ok(())
 }
 
-// verus-boundary a70d6a8a413587af906a4c3ee51d3e34ea4a648d5f22d4296cc2059411249d15 Disables an attachment in MongoDB and records deletion status for remote objects.
+// verus-boundary 5792aa84318a8a66fd4688fcbbcd33f3258d5854683c67584b61e2c7ef6715ee Disables an attachment in MongoDB and records deletion status for remote objects.
 async fn remove(a: &App, row: &Document) -> Result<Json<Value>> {
     let c = records(a).await?;
     let id = row.get_object_id("_id").map_err(|_| DATA)?;
@@ -605,7 +642,7 @@ async fn remove(a: &App, row: &Document) -> Result<Json<Value>> {
     if row.get_str("url").is_ok_and(|v| v != url) {
         return Err(UNAVAILABLE);
     }
-    let withdrawn = c
+    let mut withdrawn = c
         .find_one_and_update(
             doc! {"_id":id},
             doc! {"$set":{"active":false,"status":"withdrawn","deletePending":true}},
@@ -619,6 +656,7 @@ async fn remove(a: &App, row: &Document) -> Result<Json<Value>> {
     result?;
     c.update_one(doc! {"_id":id}, doc! {"$set":{"deletePending":false}})
         .await?;
+    withdrawn.insert("deletePending", false);
     response(&withdrawn)
 }
 
@@ -687,6 +725,14 @@ mod tests {
             read_upload(Body::from("abc"), 3).await.unwrap().as_ref(),
             b"abc"
         );
+    }
+
+    #[test]
+    fn unresolved_withdrawals_never_report_finished_cleanup() {
+        let mut row = doc! {"_id":ObjectId::new(),"status":"withdrawn","requestId":"example","revision":1_i64,"sha256":"example","deletePending":true};
+        assert_eq!(response(&row).unwrap_err().0, UNAVAILABLE.0);
+        row.insert("deletePending", false);
+        assert_eq!(response(&row).unwrap().0["status"], "withdrawn");
     }
 
     #[test]
@@ -781,6 +827,64 @@ mod tests {
         assert!(!policy::pdf_edition(true, true, true, false));
         assert!(!policy::pdf_edition(false, true, true, true));
         assert!(!policy::pdf_edition(true, false, true, true));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn interrupted_creation_stays_pending_until_proven() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (mut env, db) = mongo_fixture().await;
+        let site = uuid::Uuid::new_v4().to_string();
+        env.insert("NYXID_ORG_ID".into(), site.clone());
+        env.insert("PAPER_PDF_STORAGE".into(), "chrono-cd".into());
+        env.insert("PAPER_PDF_CDN_BINDING".into(),json!({"siteOrgId":site,"orgId":uuid::Uuid::new_v4().to_string(),"label":"example","key":"fixture"}).to_string());
+        let a = Application::new(defaults(), &env).await.unwrap();
+        let c = records(&a).await.unwrap();
+        let id = ObjectId::new();
+        let attempt = ObjectId::new();
+        let sha = "a".repeat(64);
+        let request = uuid::Uuid::new_v4().to_string();
+        let mut row = edition("writer", "tree", 1);
+        row.extend(doc!{"_id":id,"requestId":&request,"sha256":&sha,"cdn":true,"status":"transferring","createAttempt":attempt});
+        c.insert_one(&row).await.unwrap();
+        assert_eq!(
+            pending_request(&a, "writer", "tree", 1, &sha)
+                .await
+                .unwrap(),
+            Some(request)
+        );
+        for (author, revision) in [("other", 1), ("writer", 2)] {
+            assert_eq!(
+                pending_request(&a, author, "tree", revision, &sha)
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
+        // Losing a response must not confer ownership or report deletion.
+        for _ in 0..2 {
+            assert_eq!(remove(&a, &row).await.unwrap_err().0, UNAVAILABLE.0);
+            let saved = c.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+            assert!(saved.get_bool("deletePending").unwrap());
+            assert!(!saved.get_bool("active").unwrap());
+            assert_eq!(saved.get_object_id("createAttempt").unwrap(), attempt);
+        }
+        // A late precondition failure identifies reuse. The existing catalog
+        // object must not be claimed or deleted on a later cleanup attempt.
+        c.update_one(
+            doc! {"_id":id,"createAttempt":attempt},
+            doc! {"$unset":{"createAttempt":""}},
+        )
+        .await
+        .unwrap();
+        assert_eq!(remove(&a, &row).await.unwrap().0["status"], "withdrawn");
+        assert_eq!(
+            pending_request(&a, "writer", "tree", 1, &sha)
+                .await
+                .unwrap(),
+            None
+        );
+        db.drop().await.unwrap();
     }
 
     #[tokio::test]

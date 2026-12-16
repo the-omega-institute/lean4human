@@ -26,6 +26,7 @@ const file = z.object({
 export const privateLocations = z.object({
   treeId: key, revision: integer, node: key, locationRevision: integer,
   pdfUploadEnabled: z.boolean().default(false),
+  pendingPdfRequestId: z.uuid().nullish(),
   pdf: file.nullish(),
   locations: z.array(position.extend({target: z.union([reference, z.object({ pointKey: key })])})),
   references: z.array(z.object({target: reference, title: z.string(), locator: z.string().nullish()})).default([]),

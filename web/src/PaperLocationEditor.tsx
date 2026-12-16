@@ -52,8 +52,10 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
       if (next.treeId !== treeId || next.revision !== revision || next.node !== node) throw Error()
       setData(next)
       setLocations(next.locations)
-      const pending = pendingRequest(fileScope)
+      const pending = next.pendingPdfRequestId ?? pendingRequest(fileScope)
       if (pdfMode && pending && !next.pdf && next.pdfUploadEnabled) {
+        setUpload(pending)
+        rememberRequest(fileScope, pending, false)
         paperRequest(filePath + '/requests/' + pending, subject, {signal}).then(result => {
           const receipt = fileReceipt.parse(result)
           if (signal.aborted || receipt.requestId !== pending || receipt.revision !== revision) return

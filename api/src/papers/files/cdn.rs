@@ -76,7 +76,7 @@ impl Storage {
         listing_limit(reply).await
     }
 
-    // verus-boundary 263286448d74a56fa643bba77fdb467958096b7e28faac703777c6d7077850e7 Reconciles the signed upload with the bound storage URL and reports usage.
+    // verus-boundary f6fe4c29bfca1e987425fbd8997f7854e58b5471e4d2e3a81d2f8c977d286fbc Reconciles the signed upload with the bound storage URL and reports usage.
     pub(super) async fn write(
         &self,
         http: &reqwest::Client,
@@ -114,8 +114,15 @@ impl Storage {
                 // retry after this compare-and-set can only verify stored bytes.
                 let request = put.body(bytes.clone()).build().map_err(|_| UNAVAILABLE)?;
                 filter.insert("status", "pending");
+                // Record the attempt on the receipt before dispatch. Withdrawal
+                // can deactivate this row but must retain the attempt.
+                let receipt = filter.get_object_id("_id").map_err(|_| DATA)?;
+                let attempt = ObjectId::new();
                 let claimed = receipts
-                    .update_one(filter, doc! {"$set":{"status":"transferring"}})
+                    .update_one(
+                        filter,
+                        doc! {"$set":{"status":"transferring","createAttempt":attempt}},
+                    )
                     .await?;
                 if claimed.matched_count != 1 {
                     return Err(MISSING);
@@ -124,13 +131,27 @@ impl Storage {
                 if created_by_put(put.status())? {
                     // Persist ownership before the object list or usage report
                     // can fail. A recovered upload can then be withdrawn.
-                    ownership
+                    let recorded = ownership
                         .update_one(
                             doc! {"_id":format!("{}{path}",self.base_url)},
                             doc! {"$set":{"owned":true}},
                         )
                         .await?;
+                    if recorded.matched_count != 1 {
+                        return Err(UNAVAILABLE);
+                    }
                     created = true;
+                }
+                // Only a confirmed create with durable ownership, or a 412
+                // proving no creation, can retire this specific attempt.
+                let resolved = receipts
+                    .update_one(
+                        doc! {"_id":receipt,"createAttempt":attempt},
+                        doc! {"$unset":{"createAttempt":""}},
+                    )
+                    .await?;
+                if resolved.matched_count != 1 {
+                    return Err(UNAVAILABLE);
                 }
             }
         }
