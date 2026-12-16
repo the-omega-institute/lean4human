@@ -225,9 +225,9 @@ Accepted rounds and confirmed corrections earn paper credit. Three credits raise
 
 ## PDF upload limits
 
-Set `PAPER_PDF_MAX_BYTES` on the API before startup. The default is 100,000,000 bytes. Valid integer values are 1 through 1,073,741,824 (1 GiB). Values above the default reduce concurrent transfers from two to one per API replica. The upload receipt and the actual body must agree on byte length. SHA-256, edition and publication checks still apply.
+With Chrono-CD storage, the API reads the effective non-video limit from `max_object_bytes` on the bound application's object listing. It checks the current grant before creating a receipt and again before buffering the body. No application quota setting is required. A missing, malformed or zero limit, or an unavailable service, stops new uploads. Existing published files remain readable. Deploy the listing field before upgrading the API.
 
-The browser currently sends one PUT. The API buffers the file before parsing it. Verify the proxy request limit, memory headroom and Chrono-CD object limit before increasing this setting. Changing it leaves storage quotas and public distribution permissions unchanged.
+Each replica has two parser slots. A transfer over 100 MB occupies both. The in-memory parser accepts at most 1 GiB and local GridFS previews retain the 100 MB limit. The browser currently sends a single PUT. Verify proxy limits and memory headroom separately before enabling large transfers. The API still requires the exact length, SHA-256, a valid PDF and publication consent.
 
 ## Telemetry
 

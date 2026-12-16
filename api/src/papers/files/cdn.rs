@@ -64,6 +64,22 @@ impl Storage {
             .header("X-API-Key", self.key.clone())
     }
 
+    // verus-boundary 80069035ecbdfb7da5b0924abae18d9a8db702eb018816d3c695544d8d36caf7 Reads one scoped listing for upload limits using the existing object read permission.
+    pub(super) async fn file_limit(&self, http: &reqwest::Client) -> Result<u64> {
+        let data = self
+            .call(http, Method::GET, "objects")
+            .query(&[("limit", "1"), ("prefix", "papers/")])
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| UNAVAILABLE)?
+            .json::<Value>()
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        listing_limit(&data)
+    }
+
     // verus-boundary 114cf6e21467718e22a68f357d70c4e52a4a5a86cdc949c4adf8f724b8fe6721 Reconciles the signed upload with the bound storage URL and reports usage.
     pub(super) async fn write(
         &self,
@@ -179,6 +195,14 @@ impl Storage {
     }
 }
 
+// verus-boundary bea025a74d0d27120a83a4e84d13e849009b2bf8ac0a68d0b7b489cc08d95447 Decodes the effective limit from the scoped listing and rejects disabled storage or a missing field.
+fn listing_limit(data: &Value) -> Result<u64> {
+    data["max_object_bytes"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or(UNAVAILABLE)
+}
+
 // verus-boundary ed330213c729c79a7e96e855ab1890db66a4ccd827dfc0965981fd90856e82d3 Decodes the exact bound URL and checks remote metadata with pdf_object.
 fn confirmed_url(data: &Value, base: &str, path: &str, size: usize, md5: &str) -> Result<String> {
     let item = data["objects"]
@@ -218,6 +242,30 @@ mod tests {
                 .to_string(),
             ),
         ])
+    }
+
+    #[test]
+    fn upload_limit_tracks_the_effective_grant_and_fails_closed() {
+        for n in [1_u64, 100_000_000, 217_000_000, 1 << 30, 5 << 30] {
+            assert_eq!(
+                listing_limit(&json!({"objects":[],"max_object_bytes":n})).unwrap(),
+                n
+            );
+        }
+        for bad in [
+            json!({}),
+            json!({"max_bytes":1073741824}),
+            json!({"max_object_bytes":null}),
+            json!({"max_object_bytes":0}),
+            json!({"max_object_bytes":-1}),
+            json!({"max_object_bytes":"1073741824"}),
+            json!({"max_object_bytes":1.5}),
+        ] {
+            assert_eq!(
+                listing_limit(&bad).unwrap_err().0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
     }
 
     #[test]

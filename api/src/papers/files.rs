@@ -13,8 +13,10 @@ use tokio::sync::{OnceCell, Semaphore};
 
 mod cdn;
 
-// chrono-cd CHRONO_CD_OBJECT_STORAGE_MAX_OBJECT_BYTES, in decimal bytes.
-const DEFAULT_LIMIT: u64 = 100_000_000;
+// GridFS previews have no Chrono-CD grant. Large remote transfers occupy both parser slots.
+const LOCAL_PREVIEW_LIMIT: u64 = 100_000_000;
+// Safety bound for the in-memory PDF parser, independent of the remote storage grant.
+const PARSER_LIMIT: u64 = 1 << 30;
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_paper_pdf");
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "paper_pdf_conflict");
 const TOO_BIG: ApiError = ApiError(StatusCode::PAYLOAD_TOO_LARGE, "paper_pdf_too_large");
@@ -24,12 +26,11 @@ pub(crate) struct Storage {
     pub(super) enabled: bool,
     pub(super) cdn: Option<cdn::Storage>,
     records: OnceCell<Collection<Document>>,
-    transfers: Semaphore,
-    max_bytes: u64,
+    transfers: std::sync::Arc<Semaphore>,
 }
 
 impl Storage {
-    // verus-boundary 4c2fd21b1cb1d829c7346f787f7979cc1ce85360faeeb9645352d4a2b6a12ebf Wires the configured upload backend to the shared MongoDB client and bounded PDF parsing slots.
+    // verus-boundary 255760a0212083c6ae63e20d7997e10dbf3daab6f8e85ecfbf6d2511db20a09d Wires the configured upload backend to the shared MongoDB client and bounded PDF parsing slots.
     pub(crate) fn new(env: &Settings) -> std::result::Result<Self, &'static str> {
         let (enabled, cdn) = match env.get("PAPER_PDF_STORAGE").map(String::as_str) {
             None | Some("") => (false, None),
@@ -37,22 +38,25 @@ impl Storage {
             Some("chrono-cd") => (true, Some(cdn::Storage::new(env)?)),
             _ => return Err("paper_pdf_storage"),
         };
-        let max_bytes = match env.get("PAPER_PDF_MAX_BYTES") {
-            None => DEFAULT_LIMIT,
-            Some(raw) => raw
-                .parse::<u64>()
-                .ok()
-                .filter(|n| (1..=1_073_741_824).contains(n))
-                .ok_or("paper_pdf_max_bytes")?,
-        };
         Ok(Self {
-            max_bytes,
             enabled,
             cdn,
             records: OnceCell::new(),
-            transfers: Semaphore::new(if max_bytes > DEFAULT_LIMIT { 1 } else { 2 }),
+            transfers: Semaphore::new(2).into(),
         })
     }
+}
+
+// verus-boundary 0f3cf684fe0965037762869140fea0010866c2117115c301728d63bd27ea8efa Resolves the current app-scoped upload policy before accepting a new request or reading its body.
+async fn enforce_limit(a: &App, size: u64) -> Result<()> {
+    let limit = match &a.paper_files.cdn {
+        Some(storage) => storage.file_limit(&a.http).await?,
+        None => LOCAL_PREVIEW_LIMIT,
+    };
+    if size > limit {
+        return Err(TOO_BIG);
+    }
+    Ok(())
 }
 
 // verus-boundary 1d0e898b504c3b9613fa91e048a88e189c466033b73d9b9cfa9082ef5aeb0d3b Registers Axum metadata and transfer handlers, keeping the withdrawal endpoint available during pauses.
@@ -235,7 +239,7 @@ pub(crate) struct Upload {
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/pdf",operation_id="preparePaperPdf",
     params(("id"=String,Path)),request_body=Upload,security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="Owner receipt for an explicitly public PDF. Send its bytes with the same owner's browser session."),(status=409,description="Edition, digest or request conflict.")))]
-// verus-boundary 81dde155a317714a3f1559e9adaa7dda1d81b9fdefde02de64715b004e245586 Authenticates the owner, validates upload and edition facts with pdf_upload and pdf_edition, then inserts or replays a durable request.
+// verus-boundary e2a68924fe34cc982988cae8f28cbb80675fd84789f70466b8119b09a69c9de1 Authenticates the owner, validates upload and edition facts with pdf_upload and pdf_edition, then inserts or replays a durable request.
 pub(crate) async fn prepare(
     State(a): State<App>,
     h: HeaderMap,
@@ -245,12 +249,12 @@ pub(crate) async fn prepare(
     let (issuer, sub, _) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
     let owner = account_key(&issuer, &sub);
     let tree = parse_id(&tree)?.to_hex();
-    if input.size > a.paper_files.max_bytes {
+    if input.size > PARSER_LIMIT {
         return Err(TOO_BIG);
     }
     if !policy::pdf_upload(
         input.size,
-        a.paper_files.max_bytes,
+        PARSER_LIMIT,
         input.revision,
         checked_text(&input.authorization, 2048),
         sha256(&input.sha256),
@@ -285,6 +289,7 @@ pub(crate) async fn prepare(
         "status":"pending","cdn":a.paper_files.cdn.is_some()},
     );
     check_public(&a, &row).await?;
+    enforce_limit(&a, input.size).await?;
     match c.insert_one(&row).await {
         Ok(_) => response(&row),
         Err(e) if store::duplicate_key(&e) => replay().await?.ok_or(CONFLICT),
@@ -337,7 +342,7 @@ fn inspect(bytes: &[u8], size: i64, sha: &str) -> Result<i64> {
 #[utoipa::path(put,path="/api/paper-files/{upload}",operation_id="uploadPaperPdf",
     params(("upload"=String,Path)),request_body(content=String,content_type="application/pdf"),security(("BrowserSession"=[])),
     responses((status=200,description="Author's verified PDF receipt."),(status=400,description="Unreadable PDF."),(status=413,description="PDF exceeds the object storage limit.")))]
-// verus-boundary a370366a5a12af44a8d9cb1af31b876ba7aa7d9eaffb8000b2e756fff45125bb Accepts bounded browser bytes, runs the PDF parser and reconciles the conditional storage update with current authorization.
+// verus-boundary 3df65b21a22edfca84416d8717069bc186e9d687ed0028eb1e5194290f2e61ba Accepts bounded browser bytes, runs the PDF parser and reconciles the conditional storage update with current authorization.
 pub(crate) async fn send_bytes(
     State(a): State<App>,
     h: HeaderMap,
@@ -351,11 +356,6 @@ pub(crate) async fn send_bytes(
     if h.get("content-type").and_then(|v| v.to_str().ok()) != Some("application/pdf") {
         return Err(INVALID);
     }
-    let _slot = a
-        .paper_files
-        .transfers
-        .try_acquire()
-        .map_err(|_| UNAVAILABLE)?;
     let c = records(&a).await?;
     let id = parse_id(&upload)?;
     let filter = doc! {"_id":id,"owner":account_key(&issuer,&sub),"active":true,"cdn":a.paper_files.cdn.is_some()};
@@ -363,16 +363,31 @@ pub(crate) async fn send_bytes(
     check_public(&a, &row).await?;
     let size = row.get_i64("size").map_err(|_| DATA)?;
     let sha = text_field(&row, "sha256")?.to_owned();
-    if size <= 0 || size as u64 > a.paper_files.max_bytes {
+    if size <= 0 || size as u64 > PARSER_LIMIT {
         return Err(TOO_BIG);
     }
+    let permits = if size as u64 > LOCAL_PREVIEW_LIMIT {
+        2
+    } else {
+        1
+    };
+    let slot = a
+        .paper_files
+        .transfers
+        .clone()
+        .try_acquire_many_owned(permits)
+        .map_err(|_| UNAVAILABLE)?;
+    enforce_limit(&a, size as u64).await?;
     // Limit the transfer to the approved receipt even if the configured cap is larger.
     let bytes = to_bytes(body, size as usize).await.map_err(|_| TOO_BIG)?;
     let raw = bytes.clone();
     let expected = sha.clone();
-    let pages = tokio::task::spawn_blocking(move || inspect(&raw, size, &expected))
-        .await
-        .map_err(|_| INVALID)??;
+    // A cancelled request must not free parser capacity while the blocking task still runs.
+    let (pages, _slot) =
+        tokio::task::spawn_blocking(move || (inspect(&raw, size, &expected), slot))
+            .await
+            .map_err(|_| INVALID)?;
+    let pages = pages?;
     if text_field(&row, "status")? == "ready" {
         return response(&row);
     }
@@ -630,16 +645,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn upload_config_keeps_defaults_and_checks_boundaries() {
-        let mut env = Settings::new();
-        assert_eq!(Storage::new(&env).unwrap().max_bytes, 100_000_000);
-        for value in ["0", "-1", "1073741825", "1GiB", ""] {
-            env.insert("PAPER_PDF_MAX_BYTES".into(), value.into());
-            assert!(matches!(Storage::new(&env), Err("paper_pdf_max_bytes")));
-        }
-        env.insert("PAPER_PDF_MAX_BYTES".into(), "1073741824".into());
-        let cap = Storage::new(&env).unwrap().max_bytes;
-        assert_eq!(cap, 1 << 30);
+    fn upload_policy_rejects_oversize_or_unauthorized_files() {
+        let cap = PARSER_LIMIT;
         for size in [1, 100_000_000, 217_000_000, 1 << 30] {
             assert!(policy::pdf_upload(size, cap, 1, true, true));
             assert!(!policy::pdf_upload(size, cap, 1, false, true));
@@ -706,20 +713,26 @@ mod tests {
         }
         assert!(policy::pdf_upload(
             100_000_000,
-            DEFAULT_LIMIT,
+            LOCAL_PREVIEW_LIMIT,
             1,
             true,
             true
         ));
         assert!(!policy::pdf_upload(
             100_000_001,
-            DEFAULT_LIMIT,
+            LOCAL_PREVIEW_LIMIT,
             1,
             true,
             true
         ));
-        assert!(!policy::pdf_upload(0, DEFAULT_LIMIT, 1, true, true));
-        assert!(!policy::pdf_upload(1234, DEFAULT_LIMIT, 1, false, true));
+        assert!(!policy::pdf_upload(0, LOCAL_PREVIEW_LIMIT, 1, true, true));
+        assert!(!policy::pdf_upload(
+            1234,
+            LOCAL_PREVIEW_LIMIT,
+            1,
+            false,
+            true
+        ));
         assert!(!policy::pdf_edition(true, true, true, false));
         assert!(!policy::pdf_edition(false, true, true, true));
         assert!(!policy::pdf_edition(true, false, true, true));
@@ -938,10 +951,13 @@ mod tests {
         assert_eq!(result, ready);
         let read = || download(State(a.clone()), Path(sha.clone()));
         assert_eq!(
-            to_bytes(read().await.unwrap().into_body(), DEFAULT_LIMIT as usize)
-                .await
-                .unwrap()
-                .as_ref(),
+            to_bytes(
+                read().await.unwrap().into_body(),
+                LOCAL_PREVIEW_LIMIT as usize
+            )
+            .await
+            .unwrap()
+            .as_ref(),
             bytes
         );
         papers
