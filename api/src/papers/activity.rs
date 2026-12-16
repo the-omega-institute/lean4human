@@ -678,19 +678,100 @@ pub(super) async fn read(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ReviewQuery {
+    assignment_id: Option<String>,
+}
+
+// verus-boundary ec37f54f70225ddd7408c02914d3da3c35fd51a895ebfae7ae2a37c1d52dbde6 Projects a single authenticated ticket from MongoDB and encodes the verified ticket_state and collect_timeout decisions.
+async fn ticket_status(a: &App, round: ObjectId, account: &str, id: &str) -> Result<Json<Value>> {
+    use publication_policy::assignment::{collect_timeout, ticket_state, TicketState};
+    let scoped = doc! {"$elemMatch":{"account":account,"id":id}};
+    let row = collection(a)
+        .await?
+        .find_one(doc! {"_id":round})
+        .projection(doc! {"_id":0,"votes":&scoped,"tickets":&scoped,
+        "reviewRevocations":&scoped,"reviewExpirations":&scoped})
+        .await?
+        .ok_or(MISSING)?;
+    let first = |field: &str| row.get_array(field).ok()?.first()?.as_document();
+    let vote = first("votes");
+    let revoked = first("reviewRevocations");
+    let archived = first("reviewExpirations");
+    let ticket = first("tickets");
+    let terms = archived
+        .or(ticket)
+        .map(|t| {
+            let deadline = *t.get_datetime("expiresAt").map_err(|_| DATA)?;
+            Ok::<_, ApiError>((deadline, ticket_terms(t).1 == 1))
+        })
+        .transpose()?;
+    let due = terms.and_then(|(deadline, marked)| {
+        collect_timeout(
+            Some(deadline.timestamp_millis()),
+            marked,
+            DateTime::now().timestamp_millis(),
+        )
+    });
+    let state = ticket_state(
+        vote.is_some(),
+        revoked.is_some(),
+        archived.is_some() || due.is_some(),
+        ticket.is_some(),
+    )
+    .ok_or(MISSING)?;
+    let (status, reason, ended_at, charged) = match state {
+        TicketState::Submitted => (
+            "submitted",
+            None,
+            Some(
+                *vote
+                    .ok_or(DATA)?
+                    .get_datetime("recordedAt")
+                    .map_err(|_| DATA)?,
+            ),
+            false,
+        ),
+        TicketState::Revoked => {
+            let end = revoked.ok_or(DATA)?;
+            (
+                "revoked",
+                Some(text_field(end, "reason")?),
+                Some(*end.get_datetime("endedAt").map_err(|_| DATA)?),
+                false,
+            )
+        }
+        TicketState::Expired => {
+            let (deadline, marked) = terms.ok_or(DATA)?;
+            ("expired", Some("deadline"), Some(deadline), marked)
+        }
+        TicketState::Active => ("active", None, None, false),
+    };
+    Ok(Json(
+        json!({"assignmentId":id,"status":status,"reason":reason,
+        "endedAt":ended_at.map(timestamp).transpose()?,"timeoutCharged":charged,"hasReceipt":vote.is_some()}),
+    ))
+}
+
 #[utoipa::path(get,path="/api/v1/account/agent-activity/{roundId}/review",operation_id="readMyPaperReview",
-    params(("roundId"=String,Path,description="Paper round ID from the personal activity list")),
+    params(("roundId"=String,Path,description="Original paper round ID, even if absent from current activity"),
+        ("assignmentId"=Option<String>,Query,description="Supply the original ticket ID to check only its status. Stop retrying a revoked ticket, keep local evidence and recheck the protocol on any new assignment.")),
     security(("BrowserSession"=[]),("NyxIDProxy"=[])),responses(
-        (status=200,description="Exact stored report submitted by the current account"),
-        (status=401,description="Login required"),(status=404,description="No report for this account and round")))]
-// verus-boundary b82bc775eb549f43a46aa33c94c2e405dd56306f5fa8f2d95607ecb8c6874317 Retrieves the authenticated reviewer's scoped stored report and encodes its receipt.
+        (status=200,description="Without assignmentId returns the caller's stored report. With it returns assignmentId, status (active, submitted, revoked or expired), reason (adjudicating, pending, changes-requested, verified, decision_pending, deadline or null), endedAt (RFC3339 or null), timeoutCharged and hasReceipt for that ticket only. Expiry details retain the latest 512 collected tickets per round."),
+        (status=401,description="Login required"),(status=404,description="No matching private report or ticket evidence. Do not infer a timeout or retry from missing history.")))]
+// verus-boundary 06620a5323fb29289655579ee6f058b9eb27dc665256d3ed0e199612c8a687e3 Retrieves the authenticated reviewer's scoped stored report and encodes its receipt.
 pub(super) async fn review(
     State(a): State<App>,
     headers: HeaderMap,
     Path(round): Path<String>,
+    Query(query): Query<ReviewQuery>,
 ) -> Result<Json<Value>> {
     let (issuer, subject, _) = auth::paper_principal(&a, &headers, &Method::GET, false).await?;
     let account = account_key(&issuer, &subject);
+    if let Some(id) = query.assignment_id {
+        return ticket_status(&a, parse_id(&round)?, &account, &id).await;
+    }
     let row = collection(&a)
         .await?
         .find_one(doc! {"_id":parse_id(&round)?,"votes.account":&account})

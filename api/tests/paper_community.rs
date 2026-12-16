@@ -3597,8 +3597,54 @@ async fn timeout_debits_once_across_parallel_account_reads_and_old_tickets_keep_
     assert_eq!(late.0, StatusCode::CONFLICT);
     assert_eq!(read, (-1, 1));
     assert_eq!(repeated, read);
+    let status = |task: &Value| {
+        format!(
+            "/api/v1/account/agent-activity/{round}/review?assignmentId={}",
+            task["assignmentId"].as_str().unwrap()
+        )
+    };
+    let before = expect(
+        &app,
+        M::GET,
+        &status(&new),
+        &agent("new-reader"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        before,
+        json!({
+            "assignmentId":new["assignmentId"],"status":"expired","reason":"deadline",
+            "endedAt":DateTime::from_millis(1).try_to_rfc3339_string().unwrap(),
+            "timeoutCharged":true,"hasReceipt":false
+        })
+    );
     let replacement = claim(&app, "new-reader").await;
     assert_ne!(replacement["assignmentId"], new["assignmentId"]);
+    assert_eq!(
+        expect(
+            &app,
+            M::GET,
+            &status(&new),
+            &agent("new-reader"),
+            Value::Null,
+            200
+        )
+        .await,
+        before
+    );
+    let legacy = expect(
+        &app,
+        M::GET,
+        &status(&old),
+        &agent("old-reader"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(legacy["status"], "expired");
+    assert_eq!(legacy["timeoutCharged"], false);
     assert_eq!(personal_balance(&app, "new-reader").await, (-1, 1));
     assert_eq!(personal_balance(&app, "frequent").await, (2, 1));
     assert_eq!(personal_balance(&app, "old-reader").await, (0, 1));
