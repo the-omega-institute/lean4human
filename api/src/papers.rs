@@ -1574,6 +1574,7 @@ async fn withdraw(
         overview::read,
         dispatch_monitor::read,
         dispatch_monitor::research,
+        dispatch_monitor::presence,
         dispatch_monitor::review_activity,
         settings::read,
         settings::update,
@@ -1646,7 +1647,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 9d74cb147004b4c5a8f923a1ab0f29e075471619200911dee6d2ef8cf10d7a0b Wires public Paper routes and authenticated supplement and follow handlers to Axum.
+// verus-boundary 0588f39d7243c95bdad8b51329f415e221ef38dc1ed83941ff398ad0b3249e79 Wires public Paper routes and authenticated supplement and follow handlers to Axum.
 pub(crate) fn routes(paused: bool) -> Router<App> {
     let routes = Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
@@ -1654,6 +1655,10 @@ pub(crate) fn routes(paused: bool) -> Router<App> {
         .route(
             "/api/v1/admin/research/dispatch",
             get(dispatch_monitor::research),
+        )
+        .route(
+            "/api/v1/admin/research/presence",
+            get(dispatch_monitor::presence),
         )
         .route(
             "/api/v1/papers/review-activity",
