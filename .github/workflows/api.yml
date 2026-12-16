@@ -21,12 +21,12 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     services:
       redis:
-        image: redis:8.6.2-alpine
+        image: mirror.gcr.io/library/redis:8.6.2-alpine@sha256:c5e375abb885e6b2021c0377879e4890bf76f9065b8922ffc113f2b226b9fc17
         ports:
           - 6379/tcp
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 12 --health-timeout 3s
       mongodb: &mongodb
-        image: mongo:7.0.34
+        image: mirror.gcr.io/library/mongo:7.0.34@sha256:c1a84ab5d0c17deed1e0dba1d24bd7c76e5c7b281145fe536911939b1551754c
         ports:
           - 27017/tcp
         options: >-
