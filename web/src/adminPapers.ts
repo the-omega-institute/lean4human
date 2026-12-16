@@ -14,6 +14,31 @@ export const overviewSchema = z.object({
 })
 export const presenceSchema = z.object({ activeAccounts: count, windowSeconds: z.number().int().positive(), observedAt: time })
 
+export function researchSessionKey(row: { accountRef: string; session: string }) {
+  return row.accountRef + '/' + row.session
+}
+
+export const researchPresenceSchema = z.object({
+  subject: z.string(), observedAt: time, online: count, page: z.int().positive(), pageSize: z.literal(20),
+  rows: z.array(z.object({
+    session: z.uuidv4().lowercase(), accountRef: z.base64url().length(16),
+    state: z.enum(['working', 'waiting']), renewedAt: time,
+  })),
+}).refine(({ page, pageSize, online, rows }) =>
+  rows.length === Math.min(pageSize, Math.max(0, online - (page - 1) * pageSize))
+  && new Set(rows.map(researchSessionKey)).size === rows.length)
+
+export function researchPresencePath(page: number) {
+  return '/api/v1/admin/research/presence?page=' + page
+}
+
+export function researchPresenceView(page: number, sample: { loading: boolean; data?: z.infer<typeof researchPresenceSchema> }) {
+  const data = !sample.loading && sample.data?.page === page ? sample.data : undefined
+  const message = sample.loading ? 'loading' : !data ? 'onlineAgentsUnavailable'
+    : !data.online ? 'noOnlineAgents' : !data.rows.length ? 'emptyAgentPage' : undefined
+  return { data, message, hasNext: !!data && page * data.pageSize < data.online }
+}
+
 const actorLoad = z.object({
   queuedAccounts: count, blockedAccounts: count, uncertainAccounts: count,
   busyWorkers: count, totalWorkers: count, pendingAccounts: count, accountLimit: count,

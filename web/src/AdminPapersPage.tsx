@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, ArrowRight, ArrowUpRight, RefreshCw } from 'lucide-react'
 import type { z } from 'zod'
-import { dispatchSchema, overviewQuery, overviewSchema, presenceSchema, researchPath, researchSchema, type ResearchFilters } from './adminPapers'
-import { ResearchDispatch } from './ResearchDispatch'
+import {
+  dispatchSchema, overviewQuery, overviewSchema, presenceSchema, researchPath, researchPresencePath,
+  researchPresenceSchema, researchPresenceView, researchSchema, researchSessionKey, type ResearchFilters,
+} from './adminPapers'
+import { ResearchDispatch, SessionPages } from './ResearchDispatch'
 import { readAccountSample } from './account'
 import { taskCountdown } from './paperAssignmentModel'
 import { formatEventTime, navigateTo, pageHref, type Locale } from './locale'
@@ -124,6 +127,41 @@ function TaskList({ data, receivedAt, locale, copy }: { data: DispatchData; rece
   </ol>
 }
 
+function OnlineAgents({ locale, subject, onAccessError }: { locale: Locale; subject: string; onAccessError: AccessError }) {
+  const copy = messages(locale, 'adminPapers')
+  const [page, setPage] = useState(1)
+  const sample = useAdminSample(researchPresencePath(page), researchPresenceSchema, subject, onAccessError)
+  const { data, message, hasNext } = researchPresenceView(page, sample)
+  const number = (n: number) => n.toLocaleString(locale)
+  const date = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium' })
+  return <section className="admin-dispatch admin-research" aria-labelledby="online-agents-heading">
+    <div className="admin-panel-heading">
+      <h2 id="online-agents-heading">{copy.onlineAgents}</h2>
+      <Reload busy={sample.loading} action={sample.retry} copy={copy} />
+    </div>
+    <div className="admin-dispatch-observed" role="status">
+      {data && <>
+        <p className="admin-sampled">{copy.onlineSessions.replace('{count}', number(data.online))}</p>
+        <ObservedAt value={data.observedAt} locale={locale} copy={copy} />
+      </>}
+      {message && <p className="admin-sampled">{copy[message]}</p>}
+    </div>
+    <SessionPages label={copy.onlineAgentPages} page={page} hasNext={hasNext} loading={sample.loading}
+      onPage={setPage} copy={copy} number={number} />
+    {data && data.rows.length > 0 && <ol className="admin-round-list online-agents" role="list" tabIndex={0}
+      aria-label={copy.onlineAgents}>
+      {data.rows.map(row => <li key={researchSessionKey(row)}><dl>
+        <div><dt>{copy.agentSession}</dt><dd><code>{row.session}</code></dd></div>
+        <div><dt>{copy.accountRef}</dt><dd><code>{row.accountRef}</code></dd></div>
+        <div><dt>{copy.stateFilter}</dt>
+          <dd className={row.state === 'working' ? 'research-accepted' : undefined}>{copy[row.state]}</dd></div>
+        <div><dt>{copy.renewedAt}</dt>
+          <dd><time dateTime={row.renewedAt}>{date.format(new Date(row.renewedAt))}</time></dd></div>
+      </dl></li>)}
+    </ol>}
+  </section>
+}
+
 function Research({ locale, subject, onAccessError }: { locale: Locale; subject: string; onAccessError: AccessError }) {
   const copy = messages(locale, 'adminPapers')
   const [filters, setFilters] = useState<ResearchFilters>({ page: 1, task: '', state: '' })
@@ -236,6 +274,7 @@ function Dashboard({ locale, subject, refreshAccount }: { locale: Locale; subjec
   if (error) return <div className="permission-state"><p role="alert">{copy[error]}</p>
     <button type="button" className="secondary-button" onClick={refreshAccount}>{copy.checkAccount}</button></div>
   return <div className="admin-overview-grid">
+    <OnlineAgents locale={locale} subject={subject} onAccessError={setError} />
     <Research locale={locale} subject={subject} onAccessError={setError} />
     <Dispatch locale={locale} subject={subject} onAccessError={setError} />
     <Presence locale={locale} subject={subject} onAccessError={setError} />

@@ -23,6 +23,26 @@ pub(crate) enum ResearchLease {
     Release,
 }
 
+pub(crate) struct ResearchOwner {
+    route: String,
+    generation: String,
+    session: Uuid,
+    account_ref: String,
+}
+
+impl ResearchOwner {
+    // verus-boundary b75041158176ff14c2b17981a5eb60089c07d929ee05bd248236dd65b7e1ff98 Encode the authenticated account with the admin presence SHA-256 domain and keep only its short base64url reference.
+    pub(crate) fn new(route: &str, generation: &str, session: Uuid, account: &str) -> Self {
+        Self {
+            route: route.to_owned(),
+            generation: generation.to_owned(),
+            session,
+            account_ref: crate::auth::sha256(&format!("admin-research-presence/{account}"))[..16]
+                .to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ResearchPresence {
@@ -40,36 +60,80 @@ pub(crate) struct FamilyCount {
     pub(crate) sessions: u64,
 }
 
-// One expiring owner key per session fences replaced sockets. Renew can rebuild
-// missing state after a Redis reset. A short tombstone fences delayed renewals
-// even after a replacement socket has already closed.
+// The owner and its admin-only fields expire together. Check the authenticated
+// generation in the same script, including delayed first registrations.
 const RESEARCH_LEASE: &str = r#"
 local session, owner, action, working, family = unpack(ARGV)
-local current = redis.call('GET', KEYS[1])
-if action ~= 'register' and current and current ~= owner then return 0 end
-local ttl = 60000
+local ttl = tonumber(ARGV[#ARGV])
+local order = #KEYS - 1
 if action == 'release' then
-    if not current then return 0 end
-    redis.call('SET', KEYS[1], 'closed', 'PX', ttl)
-    for i = 2, #KEYS do redis.call('ZREM', KEYS[i], session) end
+    -- The connection actor releases its dispatch key before its presence.
+    local current = redis.call('GET', KEYS[1])
+    if not current or string.sub(current, 1, #owner + 1) ~= owner .. ':' then return 0 end
+    redis.call('SET', KEYS[1], 'closed:' .. owner, 'PX', ttl)
+    for i = 2, order do redis.call('ZREM', KEYS[i], session) end
     return 1
 end
+if redis.call('GET', KEYS[#KEYS]) ~= owner then return 0 end
+if action == 'renew' and redis.call('GET', KEYS[1]) == 'closed:' .. owner then return 0 end
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local expires = now + ttl
-redis.call('SET', KEYS[1], owner, 'PX', ttl)
 -- Bound the sweep independently of churn. Reads always filter by deadline.
 local stale = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', now, 'LIMIT', 0, 16)
-for i = 2, #KEYS do
+for i = 2, order do
     if #stale > 0 then redis.call('ZREM', KEYS[i], unpack(stale)) end
-    if i == 2 or (i == 3 and working == '1') or (i >= 4 and ARGV[i + 2] == family) then
-        redis.call('ZADD', KEYS[i], expires, session)
+    if i == order or i == 2 or (i == 3 and working == '1') or (i >= 4 and ARGV[i + 2] == family) then
+        redis.call('ZADD', KEYS[i], i == order and 0 or expires, session)
         redis.call('PEXPIRE', KEYS[i], ttl)
     else
         redis.call('ZREM', KEYS[i], session)
     end
 end
+redis.call('SET', KEYS[1], owner .. ':' .. ARGV[#ARGV - 1] .. ':' .. working, 'PXAT', expires)
 return 1
+"#;
+
+const RESEARCH_TTL_MS: i64 = 60_000;
+
+// Equal scores give the order index a stable lexicographic rank on renewal.
+// Until the bounded sweep catches up, use only live IDs in the same order.
+const ADMIN_RESEARCH_PRESENCE: &str = r#"
+local offset, limit, ttl = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
+if limit < 1 or limit > 20 then return redis.error_reply('invalid presence page') end
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local online = redis.call('ZCOUNT', KEYS[1], '(' .. now, '+inf')
+if offset >= online then return {now, online, {}} end
+local ids
+if redis.call('ZCARD', KEYS[1]) == online and redis.call('ZCARD', KEYS[3]) == online then
+    ids = redis.call('ZRANGE', KEYS[3], offset, offset + limit - 1)
+else
+    -- Same fallback bound as dispatch observations. Never return a truncated count.
+    if online > 8192 then return redis.error_reply('presence limit') end
+    ids = redis.call('ZRANGEBYSCORE', KEYS[1], '(' .. now, '+inf', 'LIMIT', 0, 8192)
+    table.sort(ids)
+    ids = {unpack(ids, offset + 1, math.min(offset + limit, online))}
+end
+local rows = {}
+local prefix = string.sub(KEYS[1], 1, -string.len('online') - 1)
+for _, id in ipairs(ids) do
+    local key = prefix .. id
+    local detail = redis.call('GET', key)
+    if not detail then return redis.error_reply('missing presence') end
+    local session, ref, state = string.match(detail, '^[^:]+:([^:]+):([%w_-]+):([01])$')
+    if not session or #ref ~= 16 then return redis.error_reply('invalid presence') end
+    local expires = tonumber(redis.call('ZSCORE', KEYS[1], id))
+    local working = tonumber(redis.call('ZSCORE', KEYS[2], id))
+    if not expires or expires <= now or expires ~= redis.call('PEXPIRETIME', key) or expires > now + ttl
+        or (state == '1' and working ~= expires)
+        or (state == '0' and working) then return redis.error_reply('inconsistent presence') end
+    table.insert(rows, session)
+    table.insert(rows, ref)
+    table.insert(rows, tonumber(state))
+    table.insert(rows, expires - ttl)
+end
+return {now, online, rows}
 "#;
 
 // Numbers of online and working sessions are current. Model families use the
@@ -317,24 +381,29 @@ impl SiteRedis {
         self.recent_accounts("review-agents", owner).await
     }
 
-    // verus-boundary ecd4caecd7c0fbadabf2952b286fdae76d7229cc158023886f1672a32b099586 Route all per-session and aggregate keys to this deployment's existing Redis hash tag.
-    fn research_command(&self, script: &str, suffix: &str) -> redis::Cmd {
+    // verus-boundary 5d7db90f04340a8d9e9308700cf1ac581be8b3599548a9814630a0c0eeb67fc6 Route all per-session and aggregate keys to this deployment's existing Redis hash tag.
+    fn research_command(&self, script: &str, suffix: &str, route: Option<&str>) -> redis::Cmd {
         let mut cmd = redis::cmd("EVAL");
-        cmd.arg(script).arg(3 + RESEARCH_FAMILIES.len());
+        cmd.arg(script)
+            .arg(3 + RESEARCH_FAMILIES.len() + if route.is_some() { 2 } else { 0 });
         for key in [suffix, "online", "working"]
             .into_iter()
             .chain(RESEARCH_FAMILIES)
         {
             cmd.arg(format!("{}:research:{key}", self.channel));
         }
+        if let Some(route) = route {
+            cmd.arg(format!("{}:research:order", self.channel))
+                .arg(self.dispatch_key("active", route));
+        }
         cmd
     }
 
-    // verus-boundary b03d3df53ea4dcc52218fc773456876a868fdad3fc8cab6b52aa48e009f7cfbc Encode the socket operation and invoke the atomic Redis owner check and lease update.
+    // verus-boundary 24604a9a0207110c6a198c0fd9989abfd52a7e19a325f65b67e697ad1b49ce92 Encode the socket operation and invoke the atomic Redis owner check and lease update.
     pub(crate) async fn research_lease(
         &self,
         session: Uuid,
-        owner: Uuid,
+        owner: &ResearchOwner,
         action: ResearchLease,
         working: bool,
         family: &str,
@@ -342,9 +411,9 @@ impl SiteRedis {
         let session = session.to_string();
         self.execute_as(
             "presence",
-            self.research_command(RESEARCH_LEASE, &session)
+            self.research_command(RESEARCH_LEASE, &session, Some(&owner.route))
                 .arg(&session)
-                .arg(owner.to_string())
+                .arg(&owner.generation)
                 .arg(match action {
                     ResearchLease::Register => "register",
                     ResearchLease::Renew => "renew",
@@ -352,18 +421,20 @@ impl SiteRedis {
                 })
                 .arg(u8::from(working))
                 .arg(family)
-                .arg(&RESEARCH_FAMILIES[..]),
+                .arg(&RESEARCH_FAMILIES[..])
+                .arg(format!("{}:{}", owner.session, owner.account_ref))
+                .arg(RESEARCH_TTL_MS),
         )
         .await
     }
 
-    // verus-boundary 3ba0027b5ef8ea9c44d16cf9fdf35db599643971571cd851d1a400d7d6b9fa25 Decode the two Redis-clock samples into public counts and RFC3339 observation times.
+    // verus-boundary 2491cdbb03fbe8d518384c7a47a314c226354b604cc459c4531496e2d9d80ff1 Decode the two Redis-clock samples into public counts and RFC3339 observation times.
     pub(crate) async fn research_presence(&self) -> RedisResult<ResearchPresence> {
         type Sample = (u64, u64, u64, i64, i64, Vec<(String, u64)>);
         let (online, working, waiting, now, sampled, families): Sample = self
             .execute_as(
                 "presence",
-                self.research_command(RESEARCH_SAMPLE, "families")
+                self.research_command(RESEARCH_SAMPLE, "families", None)
                     .arg(&RESEARCH_FAMILIES[..]),
             )
             .await?;
@@ -383,6 +454,39 @@ impl SiteRedis {
                 .map(|(family, sessions)| FamilyCount { family, sessions })
                 .collect(),
         })
+    }
+
+    // verus-boundary d63f46fdfa86ca1fb0f66098e9d5e1979215e4a936f0fe9a094f25097cb2b43a Read one Redis-clock page and validate canonical UUIDv4 values before decoding the admin response.
+    pub(crate) async fn admin_research_presence(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> RedisResult<(i64, u64, Vec<(String, String, bool, i64)>)> {
+        type Sample = (i64, u64, Vec<(String, String, bool, i64)>);
+        let sample: Sample = self
+            .execute_as(
+                "presence",
+                redis::cmd("EVAL_RO")
+                    .arg(ADMIN_RESEARCH_PRESENCE)
+                    .arg(3)
+                    .arg(format!("{}:research:online", self.channel))
+                    .arg(format!("{}:research:working", self.channel))
+                    .arg(format!("{}:research:order", self.channel))
+                    .arg(offset)
+                    .arg(limit)
+                    .arg(RESEARCH_TTL_MS),
+            )
+            .await?;
+        for (session, _, _, _) in &sample.2 {
+            let id = Uuid::parse_str(session).map_err(|_| invalid_reply())?;
+            if id.get_version_num() != 4
+                || id.get_variant() != uuid::Variant::RFC4122
+                || id.to_string() != *session
+            {
+                return Err(invalid_reply());
+            }
+        }
+        Ok(sample)
     }
 
     #[cfg(test)]
@@ -710,29 +814,180 @@ mod tests {
         ticket
     }
 
+    async fn activate(redis: &SiteRedis, account: &str, session: Uuid) -> ResearchOwner {
+        let owner = ResearchOwner::new(
+            &crate::auth::sha256(&format!("{account}:{session}")),
+            &Uuid::new_v4().to_string(),
+            session,
+            account,
+        );
+        redis
+            .execute::<()>(
+                redis::cmd("SET")
+                    .arg(redis.dispatch_key("active", &owner.route))
+                    .arg(&owner.generation)
+                    .arg("EX")
+                    .arg(90),
+            )
+            .await
+            .unwrap();
+        owner
+    }
+
     #[tokio::test]
     #[ignore = "requires TEST_REDIS_URL"]
     async fn research_session_takeover_fences_old_heartbeats_and_disconnects() {
         use ResearchLease::*;
         let (a, b) = replicas();
         let session = Uuid::new_v4();
-        let first = Uuid::new_v4();
-        let second = Uuid::new_v4();
-        let old = |action| a.research_lease(session, first, action, false, "gpt");
-        let new = |action, working| b.research_lease(session, second, action, working, "claude");
+        let raw = Uuid::new_v4();
+        let first = activate(&a, "alice", raw).await;
+        let old = |action| a.research_lease(session, &first, action, false, "gpt");
         assert!(old(Register).await.unwrap());
+        let second = activate(&b, "alice", raw).await;
+        let new = |action, working| b.research_lease(session, &second, action, working, "claude");
         assert!(new(Register, true).await.unwrap());
+        assert!(!old(Register).await.unwrap());
         assert!(!old(Renew).await.unwrap());
         assert!(!old(Release).await.unwrap());
         let sample = a.research_presence().await.unwrap();
         assert_eq!((sample.online, sample.working, sample.waiting), (1, 1, 0));
         assert!(sample.families.is_empty());
+        let (now, online, rows) = a.admin_research_presence(0, 20).await.unwrap();
+        assert_eq!((online, rows.len()), (1, 1));
+        let expires: i64 = b
+            .execute(
+                redis::cmd("ZSCORE")
+                    .arg(format!("{}:research:online", b.channel))
+                    .arg(session.to_string()),
+            )
+            .await
+            .unwrap();
+        assert!(now < expires && now >= expires - 60_000);
+        assert_eq!(
+            rows[0],
+            (
+                raw.to_string(),
+                first.account_ref.clone(),
+                true,
+                expires - 60_000
+            )
+        );
         assert!(new(Renew, false).await.unwrap());
         let sample = a.research_presence().await.unwrap();
         assert_eq!((sample.online, sample.working, sample.waiting), (1, 0, 1));
+        let (_, _, rows) = a.admin_research_presence(0, 20).await.unwrap();
+        assert!(!rows[0].2);
         assert!(new(Release, false).await.unwrap());
+        assert!(!new(Renew, false).await.unwrap());
         assert!(!old(Renew).await.unwrap());
         assert_eq!(a.research_presence().await.unwrap().online, 0);
+        let (_, online, rows) = a.admin_research_presence(0, 20).await.unwrap();
+        assert_eq!((online, rows.len()), (0, 0));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn research_session_pages_are_stable_across_renewals_and_account_scoped() {
+        use ResearchLease::*;
+        let (a, b) = replicas();
+        let shared = Uuid::new_v4();
+        let mut leases = Vec::new();
+        for i in 0..21 {
+            let session = if i < 2 { shared } else { Uuid::new_v4() };
+            let account = if i == 1 { "bob" } else { "alice" };
+            let owner = activate(&a, account, session).await;
+            let id = Uuid::new_v4();
+            assert!(a
+                .research_lease(id, &owner, Register, false, "gpt")
+                .await
+                .unwrap());
+            leases.push((id, owner));
+        }
+        assert_ne!(leases[0].1.account_ref, leases[1].1.account_ref);
+        assert_eq!(leases[0].1.account_ref, leases[2].1.account_ref);
+        assert_eq!(leases[0].1.account_ref.len(), 16);
+        assert_ne!(leases[0].1.account_ref, crate::auth::sha256("alice")[..16]);
+        leases.sort_by_key(|(id, _)| *id);
+        let (_, count, mut rows) = b.admin_research_presence(0, 20).await.unwrap();
+        assert_eq!((count, rows.len()), (21, 20));
+        let mut micros = [0; 100];
+        for latency in &mut micros {
+            let start = Instant::now();
+            let (_, total, page) = b.admin_research_presence(0, 20).await.unwrap();
+            *latency = start.elapsed().as_micros();
+            assert_eq!((total, &page), (21, &rows));
+        }
+        micros.sort_unstable();
+        println!(
+            "21 leases, 100 first pages, us p50={} p95={}",
+            micros[49], micros[94]
+        );
+        let (id, first) = &leases[0];
+        assert!(a
+            .research_lease(*id, first, Renew, true, "gpt")
+            .await
+            .unwrap());
+        let (_, count, last) = b.admin_research_presence(20, 20).await.unwrap();
+        assert_eq!((count, last.len()), (21, 1));
+        rows.extend(last);
+        for ((session, account, working, _), (_, owner)) in rows.iter().zip(&leases) {
+            assert_eq!(session, &owner.session.to_string());
+            assert_eq!(account, &owner.account_ref);
+            assert!(!working);
+        }
+        let (_, count, empty) = b.admin_research_presence(40, 20).await.unwrap();
+        assert_eq!((count, empty.len()), (21, 0));
+        assert!(b.admin_research_presence(0, 21).await.is_err());
+        assert!(b.admin_research_presence(0, 0).await.is_err());
+        // A deadline can pass before the next writer gets a chance to sweep.
+        a.execute::<()>(
+            redis::cmd("ZADD")
+                .arg(format!("{}:research:online", a.channel))
+                .arg(0)
+                .arg(id.to_string()),
+        )
+        .await
+        .unwrap();
+        let (_, count, remaining) = b.admin_research_presence(0, 20).await.unwrap();
+        assert_eq!(count, 20);
+        assert_eq!(remaining, rows[1..]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn research_session_missing_legacy_and_failed_reads_recover_on_renewal() {
+        use ResearchLease::*;
+        let (a, b) = replicas();
+        let id = Uuid::new_v4();
+        let owner = activate(&a, "alice", Uuid::new_v4()).await;
+        let write = |action| a.research_lease(id, &owner, action, true, "gpt");
+        assert!(write(Register).await.unwrap());
+        let key = format!("{}:research:{id}", a.channel);
+        // Old deployments stored only an opaque owner UUID.
+        a.execute::<()>(
+            redis::cmd("SET")
+                .arg(&key)
+                .arg(&owner.generation)
+                .arg("KEEPTTL"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(b.research_presence().await.unwrap().online, 1);
+        assert!(b.admin_research_presence(0, 20).await.is_err());
+        a.execute::<()>(redis::cmd("DEL").arg(&key)).await.unwrap();
+        assert!(b.admin_research_presence(0, 20).await.is_err());
+        a.execute::<()>(redis::cmd("HSET").arg(&key).arg("unexpected").arg("type"))
+            .await
+            .unwrap();
+        assert!(b.admin_research_presence(0, 20).await.is_err());
+        assert!(write(Renew).await.is_err());
+        a.execute::<()>(redis::cmd("DEL").arg(&key)).await.unwrap();
+        assert!(write(Renew).await.unwrap());
+        let (_, count, rows) = b.admin_research_presence(0, 20).await.unwrap();
+        assert_eq!((count, rows.len()), (1, 1));
+        assert_eq!(rows[0].0, owner.session.to_string());
+        assert!(rows[0].2);
     }
 
     #[tokio::test]
@@ -741,8 +996,8 @@ mod tests {
         use ResearchLease::*;
         let (a, b) = replicas();
         let session = Uuid::new_v4();
-        let owner = Uuid::new_v4();
-        let write = |action| a.research_lease(session, owner, action, true, "undisclosed");
+        let owner = activate(&a, "alice", Uuid::new_v4()).await;
+        let write = |action| a.research_lease(session, &owner, action, true, "undisclosed");
         assert!(write(Register).await.unwrap());
         let prefix = format!("{}:research", a.channel);
         let key = format!("{prefix}:{session}");
@@ -760,13 +1015,19 @@ mod tests {
         }
         let sample = b.research_presence().await.unwrap();
         assert_eq!((sample.online, sample.working, sample.waiting), (0, 0, 0));
+        let (_, online, rows) = b.admin_research_presence(0, 20).await.unwrap();
+        assert_eq!((online, rows.len()), (0, 0));
         a.execute::<()>(redis::cmd("DEL").arg(&key)).await.unwrap();
         assert!(write(Renew).await.unwrap());
-        assert!(!b
-            .research_lease(session, Uuid::new_v4(), Renew, false, "gpt")
+        a.execute::<()>(redis::cmd("DEL").arg(a.dispatch_key("active", &owner.route)))
             .await
-            .unwrap());
+            .unwrap();
+        assert!(!write(Renew).await.unwrap());
         assert_eq!(b.research_presence().await.unwrap().working, 1);
+        assert_eq!(
+            b.admin_research_presence(0, 20).await.unwrap().2[0].0,
+            owner.session.to_string()
+        );
     }
 
     #[tokio::test]
@@ -775,10 +1036,11 @@ mod tests {
         let (a, b) = replicas();
         for (family, count) in [("gpt", 9), ("claude", 4), ("other", 5), ("undisclosed", 10)] {
             for _ in 0..count {
+                let owner = activate(&a, "alice", Uuid::new_v4()).await;
                 assert!(a
                     .research_lease(
                         Uuid::new_v4(),
-                        Uuid::new_v4(),
+                        &owner,
                         ResearchLease::Register,
                         false,
                         family
