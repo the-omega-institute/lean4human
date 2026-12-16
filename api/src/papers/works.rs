@@ -10,13 +10,27 @@ const ORDER: &str = "paperWorkOrder";
 
 // The dictionary stores only opaque keys. Membership always comes from this
 // request's authorized sources, including when an old key remains indexed.
-// verus-boundary d4911ce49c24d97f1b6c5f9e76135f9cb782fcfb7eceda2b4df380d568387e97 Reads the MongoDB identity index, fills missing keys and verifies the indexed result after concurrent upserts.
+// verus-boundary e23f05354fd15b66dd264031734d664398e19a8e69884d38843bed5fd8e312fe Request indexed keys with repair for verified source values.
 pub(super) async fn ordered_keys(
     app: &App,
     keys: &[String],
     after: Option<&str>,
     limit: usize,
 ) -> Result<Vec<String>> {
+    indexed_keys(app, keys, after, limit, true)
+        .await?
+        .ok_or(DATA)
+}
+
+// A read-only miss never creates a key or index. Errors are not misses.
+// verus-boundary d9f2189872c4188d798df92549c0404219bb87b8e65211984d4566284e74b823 Reads the MongoDB identity index, optionally fills missing keys and verifies the result after concurrent inserts.
+async fn indexed_keys(
+    app: &App,
+    keys: &[String],
+    after: Option<&str>,
+    limit: usize,
+    repair: bool,
+) -> Result<Option<Vec<String>>> {
     use std::collections::HashSet;
     let ordered = app.store.durable_collection(ORDER);
     let mut pending: HashSet<&str> = keys
@@ -25,7 +39,7 @@ pub(super) async fn ordered_keys(
         .filter(|id| after.is_none_or(|cursor| *id > cursor))
         .collect();
     if pending.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let min = pending.iter().copied().min().ok_or(DATA)?;
     let max = pending.iter().copied().max().ok_or(DATA)?;
@@ -57,14 +71,17 @@ pub(super) async fn ordered_keys(
                     // Only a missing earlier key could change this prefix.
                     pending.retain(|other| *other < id);
                     if pending.is_empty() {
-                        return Ok(page);
+                        return Ok(Some(page));
                     }
                     break;
                 }
             }
             if pending.is_empty() {
-                return Ok(page);
+                return Ok(Some(page));
             }
+        }
+        if !repair {
+            return Ok(None);
         }
         if attempt == 1 {
             return Err(ApiError(

@@ -510,7 +510,7 @@ async fn read_catalog(
 
 // No other predicate affects membership in this view. If the greatest
 // pointer is stale, a lower one might still provide a valid date.
-// verus-boundary 425959653d51c5f43ec2dad971e067983d45c3a4bfc9501fc71557c317334cd9 Read grouped status and receipt candidates from MongoDB and recheck the indexed page with decision_event and current source grants.
+// verus-boundary 02f2e828dbe00d3d218f9f659706db31fdff05975f524bdef930e4e89859f256 Read grouped status and receipt candidates from MongoDB and recheck the indexed prefix with decision_event and current source grants.
 pub(super) async fn progress_page(app: &App, s: &Search) -> ResponseResult<Option<Value>> {
     if !policy::progress_view(
         s.get("sort") == "progress",
@@ -548,11 +548,14 @@ pub(super) async fn progress_page(app: &App, s: &Search) -> ResponseResult<Optio
     let mut facets = Facets::default();
     let mut keys = Vec::new();
     let mut after = None;
+    let mut page = None;
     while let Some(rows) = batches
         .try_next()
         .await
         .map_err(|err| ApiError::from(err.1))?
     {
+        let last = rows.len() < DECISION_BATCH;
+        let start = keys.len();
         let mut matching = Vec::new();
         for row in rows {
             let statuses = row.get_array("statuses").map_err(|_| DATA)?;
@@ -571,17 +574,51 @@ pub(super) async fn progress_page(app: &App, s: &Search) -> ResponseResult<Optio
                     }
                 }
             }
-            if selected {
-                if row.get_bool("legacy").map_err(|_| DATA)? {
-                    return Ok(None);
-                }
-                matching.push(row);
+            if !selected {
+                continue;
+            }
+            if row.get_bool("legacy").map_err(|_| DATA)? {
+                return Ok(None);
+            }
+            let id = text_field(&row, "_id")?;
+            let date = match row.get("ready") {
+                None => String::new(),
+                Some(Bson::Document(ready)) => proofs::verified_at(
+                    ready
+                        .get_document("binding")
+                        .and_then(|b| b.get_object_id("proofDecision"))
+                        .map_err(|_| DATA)?,
+                ),
+                _ => return Err(DATA.into()),
+            };
+            let day = date.get(..10).unwrap_or_default();
+            let key = order_key(id, day, true)?;
+            if s.get("cursor").ends_with(id)
+                && s.cursor("works", id, &format!("{:?}{day}", Match::All)) == s.get("cursor")
+            {
+                after = Some(key.clone());
+            }
+            keys.push(key);
+            matching.push(row);
+        }
+        // Earlier batches are verified in full. On an index hit the page is
+        // checked by load below. A stale maximum can only move later, so we
+        // must also verify everything up to and including the cursor.
+        if last && (!s.has("cursor") || after.is_some()) {
+            page = indexed_keys(app, &keys, after.as_deref(), PAGE + 1, false).await?;
+            if page.is_some() {
+                matching = matching
+                    .into_iter()
+                    .zip(&keys[start..])
+                    .filter_map(|(row, key)| {
+                        after.as_ref().is_some_and(|a| key <= a).then_some(row)
+                    })
+                    .collect();
             }
         }
         attach_decisions(app, &mut matching, &concern).await?;
         for row in matching {
-            let id = text_field(&row, "_id")?;
-            let date = if let Ok(ready) = row.get_document("ready") {
+            if let Ok(ready) = row.get_document("ready") {
                 let Ok(decision) = ready.get_document("decision") else {
                     return Ok(None);
                 };
@@ -594,25 +631,16 @@ pub(super) async fn progress_page(app: &App, s: &Search) -> ResponseResult<Optio
                 ) {
                     return Ok(None);
                 }
-                let receipt = ObjectId::parse_str(text_field(decision, "id")?).map_err(|_| DATA)?;
-                proofs::verified_at(receipt)
-            } else {
-                String::new()
-            };
-            let day = date.get(..10).unwrap_or_default();
-            let key = order_key(id, day, true)?;
-            if s.get("cursor").ends_with(id)
-                && s.cursor("works", id, &format!("{:?}{day}", Match::All)) == s.get("cursor")
-            {
-                after = Some(key.clone());
             }
-            keys.push(key);
         }
     }
     if s.has("cursor") && after.is_none() {
         return Err(invalid_query("cursor"));
     }
-    let page = ordered_keys(app, &keys, after.as_deref(), PAGE + 1).await?;
+    let page = match page {
+        Some(page) => page,
+        None => ordered_keys(app, &keys, after.as_deref(), PAGE + 1).await?,
+    };
     let ids = page
         .iter()
         .map(|key| key.split_once(':').map(|(_, id)| id.to_owned()).ok_or(DATA))
