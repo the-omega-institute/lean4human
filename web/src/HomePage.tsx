@@ -7,8 +7,9 @@ import { OriginByline, ProblemContext, ProblemTags, TagIcon } from './ProblemCon
 import { messages } from './messages'
 import { VoteButton, VoteCount } from './ProblemVote'
 import {
-  allProblems, catalogHref, problemHref, proofStatuses, readVerifiedExample, watchCatalogOverview,
+  allProblems, browseProblems, catalogHref, latestOriginals, problemHref, proofStatuses, readVerifiedExample, watchCatalogOverview,
 } from './problems'
+import { useCatalogRequest } from './ProblemsPage'
 import type { CatalogOverviewState, ProblemSummary } from './problems'
 import { ProblemVoteError, watchHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'
@@ -49,6 +50,10 @@ function VerifiedExample({ locale, status, example, retry }: { locale: Locale; s
     <button type="button" className="home-retry" onClick={retry}>{copy.retry}</button>
   </li>
 
+  return <VerifiedRow locale={locale} example={example} />
+}
+
+function VerifiedRow({ locale, example }: { locale: Locale; example: ProblemSummary }) {
   return <li className="home-example">
     <a className="home-problem-title" href={problemHref(locale, example.problemId)}>{example.title}</a>
     <OriginByline locale={locale} literature={example.literature} articleHref={problemHref(locale, example.problemId)} />
@@ -56,6 +61,31 @@ function VerifiedExample({ locale, status, example, retry }: { locale: Locale; s
     <ProblemContext literature={example.literature} locale={locale} status={example.status} />
     <ProblemTags locale={locale} tags={example.tags} literature={example.literature} />
   </li>
+}
+
+function LatestResults({ locale }: { locale: Locale }) {
+  const copy = messages(locale, 'home')
+  const t = messages(locale, 'problems')
+  const [load] = useState(() => (signal: AbortSignal) => browseProblems(locale, latestOriginals, signal))
+  const { result, retry } = useCatalogRequest(load)
+  return <section className="home-latest" aria-labelledby="latest-heading">
+    <header className="home-section-heading">
+      <div>
+        <div className="home-section-title"><ScanLine size={18} aria-hidden="true" /><h2 id="latest-heading">{t.latestOriginals}</h2></div>
+        <p>{copy.latestIntro}</p>
+      </div>
+      <a className="catalog-text-link" href={catalogHref(locale, latestOriginals)}>{copy.latestLink}<ArrowRight size={15} aria-hidden="true" /></a>
+    </header>
+    {!result ? <p className="home-message" role="status">{t.loading}</p>
+      : 'error' in result ? <p className="home-message" role="alert">
+        {t.unavailable} <button type="button" className="home-retry" onClick={retry}>{t.retry}</button>
+      </p>
+      : !result.data.problems.length ? <p className="home-message" role="status">
+        {t.noMatches} <a className="catalog-text-link" href={catalogHref(locale, allProblems)}>{t.viewAll}</a>
+      </p>
+      : <ol className="home-example-list">{result.data.problems.map(problem =>
+        <VerifiedRow key={problem.problemId} locale={locale} example={problem} />)}</ol>}
+  </section>
 }
 
 function VerifiedExamples({ locale, proved, disproved }: {
@@ -228,8 +258,6 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
     }
   }, [subject])
 
-  const hasOpenProblems = Boolean(feed?.problems.length)
-
   function reload() {
     return feedWatcher.current?.refresh()
   }
@@ -285,8 +313,10 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
     <AgentQuickstart locale={locale} />
     <DiscoveryJourney locale={locale} />
     <div className="home-directory">
-      {!hasOpenProblems && examples}
-      <section key="ranking" className="home-ranking" aria-labelledby="hot-heading">
+      <LatestResults key={locale} locale={locale} />
+      <aside className="home-sidebar">
+        {examples}
+        <section className="home-ranking" aria-labelledby="hot-heading">
         <header className="home-section-heading">
           <div>
             <div className="home-section-title"><TrendingUp size={18} aria-hidden="true" /><h2 id="hot-heading">{copy.title}</h2></div>
@@ -335,8 +365,8 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
             </li>
           })}
         </ol>}
-      </section>
-      {hasOpenProblems && examples}
+        </section>
+      </aside>
     </div>
   </main>
 }

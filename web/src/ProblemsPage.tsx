@@ -1,5 +1,5 @@
 import { problemAction, solutionHistoryRole } from './browserPolicy.ts'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown,
@@ -66,7 +66,7 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
     </header>
     <a className="catalog-skip" href="#catalog-results">{t.browse}</a>
     <aside className="catalog-filters" aria-label={t.filters}>
-      <TagPicker key={JSON.stringify([locale, filters.tags])} locale={locale} filters={start} />
+      <TagPicker locale={locale} filters={start} />
     </aside>
     <section className="catalog-results" id="catalog-results" tabIndex={-1} aria-label={t.index}>
       <CatalogResults key={activeQuery} locale={locale} filters={filters} />
@@ -91,7 +91,9 @@ function SearchForm({ locale, filters }: { locale: Locale; filters: ProblemFilte
 
 function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilters }) {
   const t = messages(locale, 'problems')
-  const [load] = useState(() => (signal: AbortSignal) => readTags(locale, filters, signal))
+  const [expanded, setExpanded] = useState(false)
+  const tagQuery = JSON.stringify(filters.tags)
+  const load = useMemo(() => (signal: AbortSignal) => readTags(locale, filters, signal), [locale, tagQuery])
   const { result, retry } = useCatalogRequest(load)
   const available = result && 'data' in result ? result.data : []
   const [category, setCategory] = useState<TagCategory>('subject')
@@ -103,8 +105,6 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
   const literatureSolutionHref = catalogHref(locale, {
     ...filters, literatureSolution: filters.literatureSolution ? undefined : 'unrecorded',
   })
-  const [expanded, setExpanded] = useState(false)
-
   return <div className="catalog-tag-picker">
     <div className="catalog-filter-bar">
       <div className="catalog-selection">
@@ -130,9 +130,10 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
         </ul> : <span>{t.all}</span>}
         {hasSelection && <a className="catalog-text-link" href={catalogHref(locale, { ...allProblems, q: filters.q })}>{t.clearTags}</a>}
       </div>
-      <nav className="catalog-shortcuts" aria-label={t.collection}>{collections.map(({ name, tags, literatureSolution }) => {
-        const current = literatureSolution === filters.literatureSolution && tags.length === filters.tags.length && tags.every(tag => filters.tags.some(filter => sameTag(tag, filter)))
-        return <a key={name} href={catalogHref(locale, { q: filters.q, tags, literatureSolution })} aria-current={current ? 'true' : undefined}>{t[name]}</a>
+      <nav className="catalog-shortcuts" aria-label={t.collection}>{collections.map(({ name, ...preset }) => {
+        const current = preset.sort === filters.sort && preset.literatureSolution === filters.literatureSolution
+          && preset.tags.length === filters.tags.length && preset.tags.every(tag => filters.tags.some(filter => sameTag(tag, filter)))
+        return <a key={name} href={catalogHref(locale, { ...preset, q: filters.q })} aria-current={current ? 'true' : undefined}>{t[name]}</a>
       })}</nav>
       <button type="button" className="catalog-filter-toggle" aria-expanded={expanded} aria-controls="catalog-filter-drawer"
         onClick={() => setExpanded(open => !open)}>

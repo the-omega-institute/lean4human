@@ -26,6 +26,8 @@
   "browseStatus": "Browse by Lean result",
   "emptyHint": "Vote here when a new proposition is published.",
   "examples": "Inscribed discoveries",
+  "latestIntro": "Conjectures and open questions from the original sources, proved or disproved here with no literature solution on record.",
+  "latestLink": "View in catalog",
   "loadingExample": "Loading an example · {status}…",
   "exampleError": "Could not load the example · {status}.",
   "noExamples": "No discovery is inscribed yet.",

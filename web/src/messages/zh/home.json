@@ -26,6 +26,8 @@
   "browseStatus": "按 Lean 结果浏览",
   "emptyHint": "发布新命题后，可在这里投票。",
   "examples": "铭刻发现",
+  "latestIntro": "原文提出的猜想或开放问题，本站已证明或否证，暂未收录文献解答。",
+  "latestLink": "在题库中查看",
   "loadingExample": "正在加载“{status}”示例…",
   "exampleError": "无法加载“{status}”示例。",
   "noExamples": "尚无铭刻发现。",

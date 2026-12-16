@@ -9,7 +9,7 @@ use mongodb::{
 
 /// Evaluate the same frozen-target, verdict, annotation and author checks as the public API.
 /// The caller may stage a proposed decision, acceptance, publication or metadata edit first.
-// verus-boundary f8d00aee243dea56c9b7631957c62bce4aa104123932a65683b091a66eb1312a Projects the verified MongoDB conclusion, accepted target receipt and literature contribution into a compact BSON document.
+// verus-boundary e06a144e7bbc39b2dbf84d7122269f66c544dae6c3623e6068ef306fd1f32f09 Project the verified decision and its receipt time alongside the independent accepted proof and literature fields.
 fn evidence_stages() -> [Document; 4] {
     [
         proofs::with_proof_decision(),
@@ -17,6 +17,7 @@ fn evidence_stages() -> [Document; 4] {
         proofs::with_accepted_solution(),
         doc! {"$project": {
             "publicEvidence":1, "publicEvidenceFence":1, "changedSource":1,
+            "resolvedAt":{"$toDate":{"$arrayElemAt":["$proofConclusion._id",0]}},
             "evidence": {
                 "status":{"$ifNull":[proofs::decision_verdict(),"unproved"]},
                 "acceptedProof":{"$let":{
@@ -33,7 +34,7 @@ fn evidence_stages() -> [Document; 4] {
 
 /// A separate fence protects receipt-only repairs: two completed edits can have the same
 /// public content while an older worker still holds an intermediate computation.
-// verus-boundary 5a0e1f8a9e473378bdb1813bdfc96ac817ba62d45db26c2c1b8dd9461bb76b77 Decodes stored BSON fields and binds the public_evidence_revision result and observed MongoDB fence to the replacement.
+// verus-boundary 7c8ff16ac090d5ffe44ceb223edbb91f895445c37d8cc8d770c8df4e447d1049 Decodes stored BSON fields and binds the public_evidence_revision result and observed MongoDB fence to the replacement.
 fn guarded_update(
     mut row: Document,
     filter: &Document,
@@ -67,6 +68,7 @@ fn guarded_update(
         .get_document_mut("$set")
         .map_err(|_| super::INVALID_RECORD)?;
     set.insert("publicEvidence", evidence);
+    set.insert("resolvedAt", row.remove("resolvedAt").unwrap_or(Bson::Null));
     set.insert("publicEvidenceFence", mongodb::bson::oid::ObjectId::new());
     Ok((guard, update))
 }
@@ -179,11 +181,52 @@ async fn rebuild(store: &store::Store, selection: Document) -> Result<()> {
         .await
 }
 
-// verus-boundary 81a80bd19742635b38f5645804ba2ba3855a40aeba0b5f378b890378cd6493e8 Selects ready MongoDB rows without a public evidence version for the resumable rebuild.
+// verus-boundary a9e948a380c55fd5a5891100fe161078664ce07fac02bab84325e65a686d2f97 Select ready rows missing evidence or a settled decision time for the resumable MongoDB rebuild.
 pub(crate) async fn backfill(store: &store::Store) -> Result<()> {
     let mut missing = super::ready();
     missing.insert("publicEvidence.version", doc! {"$exists":false});
-    rebuild(store, missing).await
+    rebuild(store, missing).await?;
+
+    // Installing a sort key must not republish a conclusion or advance its version.
+    let problems = store.problems_with_decisions();
+    let mut settled = super::published_evidence();
+    settled.insert("publicEvidence.status", doc! {"$in":["proved","disproved"]});
+    settled.insert("resolvedAt", Bson::Null);
+    settled.insert("proofDecision", doc! {"$type":"objectId"});
+    problems
+        .update_many(
+            settled.clone(),
+            vec![doc! {"$set":{"resolvedAt":{"$toDate":"$proofDecision"}}}],
+        )
+        .collation(super::catalog_collation())
+        .await?;
+
+    // Historical receipts predate the decision pointer. Use the same verified lookup.
+    settled.insert("proofDecision", doc! {"$exists":false});
+    let mut rows = problems.aggregate([
+        doc! {"$match":&settled},
+        proofs::with_proof_decision(),
+        doc! {"$match":{"proofConclusion.0._id":{"$type":"objectId"},
+            "$expr":{"$eq":["$publicEvidence.status",proofs::decision_verdict()]}}},
+        doc! {"$project":{"receipt":{"$arrayElemAt":["$proofConclusion._id",0]},"publicEvidenceFence":1}},
+    ]).collation(super::catalog_collation()).await?;
+    while let Some(row) = rows.try_next().await? {
+        let mut guard = settled.clone();
+        guard.insert("_id", row.get("_id").ok_or(super::INVALID_RECORD)?);
+        guard.insert(
+            "publicEvidenceFence",
+            row.get("publicEvidenceFence")
+                .cloned()
+                .unwrap_or(Bson::Null),
+        );
+        let receipt = row
+            .get_object_id("receipt")
+            .map_err(|_| super::INVALID_RECORD)?;
+        problems
+            .update_one(guard, doc! {"$set":{"resolvedAt":receipt.timestamp()}})
+            .await?;
+    }
+    Ok(())
 }
 
 // verus-boundary 079666ffad173a0c3b59d8d35c482bad59020397fb55f90ad0adbac5c3dec99c Runs the verified evidence rebuild over all ready problems to repair older publications.
