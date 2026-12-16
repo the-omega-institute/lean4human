@@ -154,11 +154,14 @@ function Application() {
       <a className="portal-brand" href={pageHref(locale, 'home')} aria-label={t.brand}>
         <BrandMark />Lean4Human
       </a>
-      <nav className="main-nav" aria-label={t.nav}>
+      <nav className={page === 'home' ? 'main-nav home-nav' : 'main-nav'} aria-label={t.nav}>
         {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'papers' || id === 'leaderboard').map(id =>
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
         <a aria-current={atOrganizations ? 'page' : undefined} href={pageHref(locale, 'research-organizations')}>{organizations.nav}</a>
         <a aria-current={page === 'story' ? 'page' : undefined} href={pageHref(locale, 'story')}>{t.story}</a>
+        {page === 'home' && <a href="https://live.trureturing.org/" target="_blank" rel="noreferrer">
+          {t.civilization} <ArrowUpRight size={12} aria-hidden="true" />
+        </a>}
       </nav>
       <div className="portal-tools" key={page + location.hash}>
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
