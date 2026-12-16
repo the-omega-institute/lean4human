@@ -201,6 +201,12 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 接纳和经复核成立的纠错均可获得论文积分。三分把普通用户的待核验额度从一篇升为两篇。`paper.moderate` 可按案件证据降级、禁用、处理申诉或退回清单。已分配的题号、已有公开题和证明贡献保留。[论文流程与故障恢复](../docs/paper-inventories.zh.md)
 
+## PDF 上传限制
+
+API 在启动时读取 `PAPER_PDF_MAX_BYTES`，默认值为 100,000,000 字节。允许的整数范围为 1 至 1,073,741,824（1 GiB）。设置超过默认值时，每个 API 副本的并行传输数从 2 降至 1。实际文件大小必须与上传申请一致，仍须核对 SHA-256、稿件版本和公开分发授权。
+
+浏览器当前用一次 PUT 上传，API 先将整份文件读入内存再解析。提高上限前，需确认代理的请求大小限制、内存余量和 Chrono-CD 单文件上限。此设置不会修改存储配额或公开分发授权。
+
 ## 遥测
 
 API 通过 OTLP 导出 OpenTelemetry 指标和链路。平台通过以下标准环境变量提供配置。`OTEL_EXPORTER_OTLP_ENDPOINT` 或分信号的 `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`、`OTEL_{METRICS,TRACES}_EXPORTER`、`OTEL_SDK_DISABLED`、`OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES`、`OTEL_EXPORTER_OTLP_HEADERS`、`OTEL_EXPORTER_OTLP_TIMEOUT`、`OTEL_METRIC_EXPORT_INTERVAL`，以及 `OTEL_BSP_*` 批量上限。代码里没有端点、请求头或令牌。传输方式是 HTTP protobuf。每个信号都需要配置端点。未设置指标导出器列表时，默认通过 OTLP 导出指标。链路还需要在 `OTEL_TRACES_EXPORTER` 中明确指定 `otlp`，未设置、留空或设为 `none` 时均不导出链路。未设置端点时行为与以前完全相同：不建导出器、后台线程、span，也不增加日志字段。SDK 默认资源保留服务名和 `OTEL_RESOURCE_ATTRIBUTES` 的全部属性。指标使用累计时序。

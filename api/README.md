@@ -223,6 +223,12 @@ A fresh reviewer examines an objection. A confirmed objection returns the round 
 
 Accepted rounds and confirmed corrections earn paper credit. Three credits raise the standard pending limit from one inventory to two. A moderator with `paper.moderate` can return a round, apply a paper-specific downgrade or ban using case evidence, and decide appeals. Existing problem IDs and proof contributions are preserved.
 
+## PDF upload limits
+
+Set `PAPER_PDF_MAX_BYTES` on the API before startup. The default is 100,000,000 bytes. Valid integer values are 1 through 1,073,741,824 (1 GiB). Values above the default reduce concurrent transfers from two to one per API replica. The upload receipt and the actual body must agree on byte length. SHA-256, edition and publication checks still apply.
+
+The browser currently sends one PUT. The API buffers the file before parsing it. Verify the proxy request limit, memory headroom and Chrono-CD object limit before increasing this setting. Changing it leaves storage quotas and public distribution permissions unchanged.
+
 ## Telemetry
 
 The API exports OpenTelemetry metrics and traces over OTLP. Platform settings come from the standard environment variables `OTEL_EXPORTER_OTLP_ENDPOINT` or a per-signal `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`, `OTEL_{METRICS,TRACES}_EXPORTER`, `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_METRIC_EXPORT_INTERVAL` and the `OTEL_BSP_*` batch limits. The code contains no endpoint, header or token. Transport is HTTP with protobuf. Each signal requires a shared or signal-specific endpoint. Metrics default to OTLP when the metrics exporter list is unset. Traces require an explicit `otlp` entry in `OTEL_TRACES_EXPORTER`, even with a trace-specific endpoint. An unset, empty or `none` trace selector keeps tracing off. Without an endpoint the API behaves exactly as before: no exporter, background thread, span or extra log field. The SDK's default resource keeps the service name and every attribute from `OTEL_RESOURCE_ATTRIBUTES`. Metrics use cumulative temporality.

@@ -10,10 +10,21 @@ pub(crate) fn tree_access(paused: bool, requested: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (0 < size && size <= 100000000 && revision > 0 && authorized && valid_digest),
+    ok == (0 < size && size <= max_bytes && max_bytes <= 1073741824 && revision > 0 && authorized && valid_digest),
 ))]
-pub(crate) fn pdf_upload(size: u64, revision: i64, authorized: bool, valid_digest: bool) -> bool {
-    size > 0 && size <= 100_000_000 && revision > 0 && authorized && valid_digest
+pub(crate) fn pdf_upload(
+    size: u64,
+    max_bytes: u64,
+    revision: i64,
+    authorized: bool,
+    valid_digest: bool,
+) -> bool {
+    size > 0
+        && size <= max_bytes
+        && max_bytes <= 1_073_741_824
+        && revision > 0
+        && authorized
+        && valid_digest
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
