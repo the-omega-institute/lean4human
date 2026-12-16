@@ -1,7 +1,7 @@
 //! Read-only dispatch observation. Only the current owner reports worker load.
 use super::*;
 use crate::publication_policy::assignment::{
-    dispatch_offset, review_activity_available, DISPATCH_PAGE_SIZE,
+    complete_presence_page, dispatch_offset, review_activity_available, DISPATCH_PAGE_SIZE,
 };
 use axum::extract::RawQuery;
 use mongodb::bson::{Bson, DateTime};
@@ -16,6 +16,78 @@ pub(super) struct Filters {
 #[derive(Deserialize)]
 struct Count {
     n: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OnlineAgents {
+    subject: String,
+    observed_at: String,
+    online: u64,
+    page: u32,
+    page_size: i64,
+    rows: Vec<OnlineAgent>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct OnlineAgent {
+    /// Client UUID. Only unique in combination with accountRef.
+    session: String,
+    /// Pseudonymous account identifier specific to the administrator roster.
+    account_ref: String,
+    /// A pending delivery means working. Otherwise the receiver is waiting.
+    state: &'static str,
+    renewed_at: String,
+}
+
+#[utoipa::path(get,path="/api/v1/admin/research/presence",operation_id="readAdminResearchPresence",
+    params(("page"=Option<u32>,Query,description="One-based page of 20 live research leases")),
+    security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[])),
+    responses((status=200,body=OnlineAgents,description="Current leases by account reference and research session. Times use the Redis clock."),
+    (status=400,description="Invalid page or query"),(status=401,description="Login required"),
+    (status=403,description="Deployment administrator required"),(status=409,description="Browser account changed"),
+    (status=503,description="Research presence unavailable")))]
+// verus-boundary fec6ab50bf137d4bed2f3f379ffefe924c04154db49ff779ba7f7f379c4b3cd9 Verify the current administrator, use dispatch_offset and serialize one read-only Redis lease sample as RFC 3339.
+pub(super) async fn presence(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(filters): Query<Filters>,
+) -> Result<Json<OnlineAgents>> {
+    let subject = permissions::read_administrator(&app, &headers).await?;
+    let page = filters.page.unwrap_or(1);
+    let offset = dispatch_offset(page).ok_or(BAD)?;
+    const DOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "presence_unavailable");
+    let redis = app.public_stats.redis().ok_or(DOWN)?;
+    let (now, online, data) = redis
+        .admin_research_presence(offset as usize, DISPATCH_PAGE_SIZE as usize)
+        .await
+        .map_err(|_| DOWN)?;
+    if !complete_presence_page(online, offset as u64, data.len()) {
+        return Err(DOWN);
+    }
+    let stamp = |ms| {
+        DateTime::from_millis(ms)
+            .try_to_rfc3339_string()
+            .map_err(|_| DOWN)
+    };
+    let mut rows = Vec::with_capacity(data.len());
+    for (session, account_ref, working, renewed) in data {
+        rows.push(OnlineAgent {
+            session,
+            account_ref,
+            state: if working { "working" } else { "waiting" },
+            renewed_at: stamp(renewed)?,
+        });
+    }
+    Ok(Json(OnlineAgents {
+        subject,
+        observed_at: stamp(now)?,
+        online,
+        page,
+        page_size: DISPATCH_PAGE_SIZE,
+        rows,
+    }))
 }
 
 #[utoipa::path(get,path="/api/v1/admin/research/dispatch",operation_id="readAdminResearchDispatch",

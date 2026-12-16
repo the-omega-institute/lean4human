@@ -1,6 +1,8 @@
 //! Public latest-value streams. A slow reader retains one snapshot per feed.
 use super::{App, State};
-use crate::stats_redis::{ResearchLease, ResearchPresence, SiteRedis, RESEARCH_FAMILIES};
+use crate::stats_redis::{
+    ResearchLease, ResearchOwner, ResearchPresence, SiteRedis, RESEARCH_FAMILIES,
+};
 use axum::{
     extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
     response::Response,
@@ -188,7 +190,7 @@ pub(super) async fn research() -> impl axum::response::IntoResponse {
     )
 }
 
-// verus-boundary 671cc472c68e22d7cb8144c55fc2e1fa0ab30c7263cfaf92865c87bf64254a85 Attach shared observation and seat watches to authenticated sockets and release the connection leases on shutdown.
+// verus-boundary f9be4954f13b382a693303ea692d7902f15e6051b19ec2c37c3291664a361aa7 Attach shared observation and seat watches to authenticated sockets and release the connection leases on shutdown.
 fn open_research(
     app: App,
     upgrade: WebSocketUpgrade,
@@ -212,8 +214,13 @@ fn open_research(
         let mut updates = session.feed.0.subscribe();
         updates.mark_changed();
         let observer = Observer {
-            redis: app.public_stats.redis(),
-            owner: Uuid::new_v4(),
+            redis: Some(identity.redis.clone()),
+            owner: ResearchOwner::new(
+                &identity.route,
+                &identity.generation,
+                identity.session,
+                &identity.account,
+            ),
             current: None,
         };
         tokio::select! {
@@ -382,7 +389,7 @@ pub(crate) async fn research_presence(
 
 struct Observer {
     redis: Option<SiteRedis>,
-    owner: Uuid,
+    owner: ResearchOwner,
     current: Option<(Uuid, bool, String)>,
 }
 
@@ -413,12 +420,12 @@ impl Observer {
         true
     }
 
-    // verus-boundary 5714210f82af963af4dcdabb2e0a0429fc36422690c7f641bc3a7ac8b6cb30ff Bound the optional Redis operation and stop writing for a superseded socket without affecting its candidate feed.
+    // verus-boundary ea1d59eb6b9da89a8285cadd6ffe8c293573758a1959b2a613e9f24c6de1d445 Bound the optional Redis operation and stop writing for a superseded socket without affecting its candidate feed.
     async fn write(&mut self, action: ResearchLease) {
         let (Some(redis), Some((session, state, family))) = (&self.redis, &self.current) else {
             return;
         };
-        let request = redis.research_lease(*session, self.owner, action, *state, family);
+        let request = redis.research_lease(*session, &self.owner, action, *state, family);
         if let Ok(Ok(false)) = time::timeout(Duration::from_millis(250), request).await {
             self.redis = None;
         }
@@ -534,7 +541,7 @@ pub(crate) mod tests {
     async fn authenticated_presence_binds_one_route_and_one_opt_in_family() {
         let mut observer = Observer {
             redis: None,
-            owner: Uuid::new_v4(),
+            owner: ResearchOwner::new("route", "generation", Uuid::new_v4(), "alice"),
             current: None,
         };
         let id = Uuid::new_v4();

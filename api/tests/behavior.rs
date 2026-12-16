@@ -1484,6 +1484,45 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         json!({"online":3,"waiting":1,"working":2,"families":[],
         "observedAt":sample["observedAt"],"familiesObservedAt":sample["familiesObservedAt"]})
     );
+    let admin = browser(a, "alice", Some("operator".into()));
+    let (code, response, roster) = call(a, M::GET, AGENTS_ONLINE, admin.clone(), Value::Null).await;
+    assert_eq!(code, StatusCode::OK, "{roster}");
+    assert_eq!(response["cache-control"], "no-store");
+    assert_eq!(roster["subject"], "alice");
+    assert_eq!(roster["online"], 3);
+    assert_eq!(roster["page"], 1);
+    assert_eq!(roster["pageSize"], 20);
+    let sampled = DateTime::parse_rfc3339_str(roster["observedAt"].as_str().unwrap()).unwrap();
+    let rows = roster["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let waiting = rows.iter().find(|r| r["session"] == sibling_id).unwrap();
+    assert_eq!(waiting["state"], "waiting");
+    let mut owners = std::collections::HashSet::new();
+    for row in rows {
+        assert_eq!(row.as_object().unwrap().len(), 4);
+        let renewed = DateTime::parse_rfc3339_str(row["renewedAt"].as_str().unwrap()).unwrap();
+        assert!((0..60_000).contains(&(sampled.timestamp_millis() - renewed.timestamp_millis())));
+        let owner = row["accountRef"].as_str().unwrap();
+        assert_eq!(owner.len(), 16);
+        if row["session"] != sibling_id {
+            assert_eq!(row["session"], session);
+            assert_eq!(row["state"], "working");
+            assert!(owners.insert(owner));
+        }
+    }
+    assert_eq!(owners.len(), 2);
+    assert!(owners.contains(waiting["accountRef"].as_str().unwrap()));
+    let next = expect(
+        a,
+        M::GET,
+        &format!("{AGENTS_ONLINE}?page=2"),
+        &admin,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(next["rows"], json!([]));
+    assert_eq!(next["online"], 3);
     sibling.close(None).await.unwrap();
     let subscribe = |request: &str, task: &str| {
         json!({
@@ -2331,7 +2370,27 @@ async fn proxy_contract(redis_url: Option<String>) {
     }
     expect(&a, M::GET, access, &HeaderMap::new(), Value::Null, 401).await;
     expect(&a, M::GET, access, &make(&service), Value::Null, 403).await;
+    let exp = now() + 600;
+    let browser_grant =
+        a.browser
+            .as_ref()
+            .unwrap()
+            .seal("grant:alice:operator", "delegated-admin", exp);
+    a.store
+        .grants()
+        .await
+        .unwrap()
+        .insert_one(doc! {
+            "_id":"operator", "subject":"alice", "ciphertext":browser_grant,
+            "expiresAt": DateTime::from_millis((exp * 1000) as i64)
+        })
+        .await
+        .unwrap();
+    let administrator = browser(&a, "alice", Some("operator".into()));
     if e.contains_key("REDIS_URL") {
+        let empty = expect(&a, M::GET, AGENTS_ONLINE, &administrator, Value::Null, 200).await;
+        assert_eq!(empty["rows"], json!([]));
+        assert_eq!(empty["online"], 0);
         private_research_contract(&a, &b, |subject| make(&identity(subject))).await;
     } else {
         expect(
@@ -2501,23 +2560,6 @@ async fn proxy_contract(redis_url: Option<String>) {
     )
     .await;
     // Drive the policy through its browser editor and send signed requests to the actual create route.
-    let exp = now() + 600;
-    let browser_grant =
-        a.browser
-            .as_ref()
-            .unwrap()
-            .seal("grant:alice:operator", "delegated-admin", exp);
-    a.store
-        .grants()
-        .await
-        .unwrap()
-        .insert_one(doc! {
-            "_id":"operator", "subject":"alice", "ciphertext":browser_grant,
-            "expiresAt": DateTime::from_millis((exp * 1000) as i64)
-        })
-        .await
-        .unwrap();
-    let administrator = browser(&a, "alice", Some("operator".into()));
     let body =
         json!({"ownerType":"organization","orgId":"org","title":"Claim-gated post","body":"post"});
     let signed_fields = |fields: Value, token: &str| {
@@ -5304,7 +5346,9 @@ async fn public_review_activity_distinguishes_unavailable_sources_from_zero() {
     db.drop().await.unwrap();
 }
 
-const PAPER_ADMIN_READS: [&str; 5] = [
+const AGENTS_ONLINE: &str = "/api/v1/admin/research/presence";
+const PAPER_ADMIN_READS: [&str; 6] = [
+    AGENTS_ONLINE,
     "/api/v1/admin/papers/overview",
     "/api/v1/admin/papers/dispatch",
     "/api/v1/admin/research/dispatch",
@@ -5321,7 +5365,21 @@ async fn check_admin_dispatch(
     let research = "/api/v1/admin/research/dispatch";
     for (headers, status) in [(&HeaderMap::new(), 401), (member, 403), (switched, 409)] {
         expect(app, M::GET, research, headers, Value::Null, status).await;
+        expect(app, M::GET, AGENTS_ONLINE, headers, Value::Null, status).await;
     }
+    for query in ["page=0", "page=-1", "page=2&page=1", "account=secret"] {
+        expect(
+            app,
+            M::GET,
+            &format!("{AGENTS_ONLINE}?{query}"),
+            admin,
+            Value::Null,
+            400,
+        )
+        .await;
+    }
+    let down = expect(app, M::GET, AGENTS_ONLINE, admin, Value::Null, 503).await;
+    assert_eq!(down, json!({"error":"presence_unavailable"}));
     for invalid in [
         "page=0",
         "page=-1",

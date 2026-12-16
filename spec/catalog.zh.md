@@ -284,6 +284,8 @@ AI <-> research-watch 0.8.0 <-> 核对代次后投递 <--- researchDeliveries
 
 历史的 `windowStart` 是统计窗口下界，`since` 是开始采集时间。未满 26 小时或起点未知、已知记录缺口、记录可能截断分别在 `coverage` 中标出，可以同时发生。四类任务按事件分别展示 `lastEventAt`。核验的 `lastReviewAt` 包含到期及撤销。时间取窗口内已观测事件的最大值，无记录为 null。同一时刻保留并列事件，不用不同任务的时间拼接一次执行。客户端报告完成与正式交回独立核对。
 
+[管理员在线名单 #1632](https://github.com/the-omega-institute/lean4human/issues/1632) 在中英文论文管理页显示当前有效的科研会话。只读 `GET /api/v1/admin/research/presence` 复用当前组织管理员的浏览器会话与预期主体校验，或本人的 NyxID `account:read` 委托。响应禁止缓存。只接受可选的正整数 `page`，默认 1，每页 20 条。返回查询者 `subject`、Redis 采样时间 `observedAt`、全局 `online`、`page`、`pageSize` 和 `rows`。每行由专用脱敏账号代号 `accountRef` 和接收器会话 UUID `session` 共同标识，`state` 为持有待办的 working 或空闲的 waiting，`renewedAt` 是最近续租时间。工作状态不表示持续推理。每页独立采样，续租不影响顺序。失联最长保留 60 秒。读取失败或本页明细不完整返回 503，页面清空旧样本。原调度监控和公开汇总均不返回此名单、账号代号或会话 UUID。
+
 [路线图 #1260](https://github.com/the-omega-institute/lean4human/issues/1260) 在现有论文管理页提供只读监控。浏览器管理员使用 `GET /api/v1/admin/research/dispatch`，校验当前组织权限与预期主体。接口不缓存，不获取调度权、领取、延长或撤销任务。可选参数 `task` 按四类订阅筛选，`state` 取 waiting、offered、received、accepted、lost 或 unknown，`page` 从 1 开始，每页 20 行。筛选只影响明细和匹配数。用连接期随机代号排序，不披露其他账号、票据、操作凭证或原始消息。
 
 | 来源 | 管理员可以核对的结果 | 边界 |
