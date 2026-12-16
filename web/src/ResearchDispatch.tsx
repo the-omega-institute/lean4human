@@ -155,6 +155,20 @@ function Recent({ history, units, locale }: { history: History; units: Units; lo
   </details>
 }
 
+export function SessionPages({ label, page, hasNext, loading, onPage, copy, number }: {
+  label: string; page: number; hasNext: boolean; loading: boolean; onPage: (page: number) => void
+  copy: Units['copy']; number: (page: number) => string
+}) {
+  if (page === 1 && !hasNext) return null
+  return <nav className="admin-page-links" aria-label={label}>
+    <button type="button" className="secondary-button" disabled={loading || page === 1}
+      onClick={() => onPage(page - 1)}><ArrowLeft size={15} aria-hidden="true" />{copy.previousPage}</button>
+    <span>{copy.taskPage.replace('{page}', number(page))}</span>
+    <button type="button" className="secondary-button" disabled={loading || !hasNext}
+      onClick={() => onPage(page + 1)}>{copy.nextPage}<ArrowRight size={15} aria-hidden="true" /></button>
+  </nav>
+}
+
 function Sessions({ data, units, filters, onFilter, loading }: Filters & { data: Data; units: Units; loading: boolean }) {
   const { copy, stamp, number } = units
   const { subscriptions, page, pageSize } = data
@@ -178,13 +192,8 @@ function Sessions({ data, units, filters, onFilter, loading }: Filters & { data:
         </li>
       })}
     </ol>
-    {(page > 1 || total > pageSize) && <nav className="admin-page-links" aria-label={copy.sessionPages}>
-      <button type="button" className="secondary-button" disabled={loading || page === 1}
-        onClick={() => onFilter({ ...filters, page: page - 1 })}><ArrowLeft size={15} aria-hidden="true" />{copy.previousPage}</button>
-      <span>{copy.taskPage.replace('{page}', number(page))}</span>
-      <button type="button" className="secondary-button" disabled={loading || page * pageSize >= total}
-        onClick={() => onFilter({ ...filters, page: page + 1 })}>{copy.nextPage}<ArrowRight size={15} aria-hidden="true" /></button>
-    </nav>}
+    <SessionPages label={copy.sessionPages} page={page} hasNext={page * pageSize < total} loading={loading}
+      onPage={page => onFilter({ ...filters, page })} copy={copy} number={number} />
   </>
 }
 

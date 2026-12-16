@@ -575,12 +575,12 @@ pub(crate) fn redis_span(operation: &'static str) -> Span {
 }
 
 /// A Redis command name such as `GET` or `EVAL`. Keys and arguments are never read.
-// verus-boundary 489a030d663a11ab289c84f726c62950e5ae68f3a893f29dd4e0bedc809cd736 Reads the first Redis argument and keeps it only when it looks like a command name.
+// verus-boundary 2c2c1bfbf7ea125caa884ade362c330ced65d5fd13dcc677c8aeaf952bf5cb9b Reads the first Redis argument and keeps it only when it looks like a command name.
 pub(crate) fn redis_command(cmd: &redis::Cmd) -> &'static str {
-    const KNOWN: [&str; 24] = [
-        "DEL", "EVAL", "EVALSHA", "EXISTS", "EXPIRE", "GET", "HGET", "HGETALL", "HSET", "INCR",
-        "INCRBY", "MGET", "PEXPIRE", "PING", "PUBLISH", "SADD", "SET", "SMEMBERS", "SREM", "XADD",
-        "XRANGE", "ZADD", "ZRANGE", "ZREM",
+    const KNOWN: [&str; 27] = [
+        "DEL", "EVAL", "EVAL_RO", "EVALSHA", "EXISTS", "EXPIRE", "GET", "GETRANGE", "HMGET",
+        "HGET", "HGETALL", "HSET", "INCR", "INCRBY", "MGET", "PEXPIRE", "PING", "PUBLISH", "SADD",
+        "SET", "SMEMBERS", "SREM", "XADD", "XRANGE", "ZADD", "ZRANGE", "ZREM",
     ];
     let first = match cmd.args_iter().next() {
         Some(redis::Arg::Simple(bytes)) => bytes,
@@ -594,18 +594,35 @@ pub(crate) fn redis_command(cmd: &redis::Cmd) -> &'static str {
 }
 
 /// Records one Redis command made through the shared connection manager.
-// verus-boundary d0ab3c683b13baf43bb90ce91774d7c67530912250280bc7033c132fd2f620e8 Records the database client histogram for a Redis command and its error flag.
-pub(crate) fn redis(operation: &'static str, failed: bool, elapsed: Duration) {
-    let mut attributes = vec![
-        KeyValue::new("db.system.name", "redis"),
-        KeyValue::new("db.operation.name", operation),
-    ];
-    if failed {
-        attributes.push(KeyValue::new("error.type", "redis"));
+// verus-boundary 3ce9426d62abb5acca41e050bb6cf2933f8cac15315d1b588d059553ea485e16 Records the database client histogram for a Redis command and its error flag.
+pub(crate) fn redis(
+    operation: &'static str,
+    purpose: &'static str,
+    failed: bool,
+    elapsed: Duration,
+) {
+    instruments().redis(operation, purpose, failed, elapsed);
+}
+
+impl Instruments {
+    // verus-boundary 8eff5e4cd073d13b91cce1412df503b7c762a9d4f01f2340e16676d140270f7a Records a fixed set of operation labels on the supplied meter.
+    fn redis(
+        &self,
+        operation: &'static str,
+        purpose: &'static str,
+        failed: bool,
+        elapsed: Duration,
+    ) {
+        let mut attributes = vec![
+            KeyValue::new("db.system.name", "redis"),
+            KeyValue::new("lean4human.redis.purpose", purpose),
+            KeyValue::new("db.operation.name", operation),
+        ];
+        if failed {
+            attributes.push(KeyValue::new("error.type", "redis"));
+        }
+        self.db_duration.record(elapsed.as_secs_f64(), &attributes);
     }
-    instruments()
-        .db_duration
-        .record(elapsed.as_secs_f64(), &attributes);
 }
 
 /// Process-local slot labels keep server addresses out of telemetry. Keep ready

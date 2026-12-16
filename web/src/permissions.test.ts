@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { claimReplyRows, dispatchSchema, latestDelivery, overviewQuery, overviewSchema, presenceSchema, researchPath, researchSchema, researchTasks } from './adminPapers.ts'
+import {
+  claimReplyRows, dispatchSchema, latestDelivery, overviewQuery, overviewSchema, presenceSchema, researchPath,
+  researchPresencePath, researchPresenceSchema, researchPresenceView, researchSchema, researchTasks,
+} from './adminPapers.ts'
 import { readAccountSample } from './account.ts'
 import { taskCountdown } from './paperAssignmentModel.ts'
 import { expectedSubjectHeader } from './account.ts'
@@ -285,6 +288,70 @@ test('administrator observations bind requests to the active account and preserv
   }
   await assert.rejects(readAccountSample(path, presenceSchema, subject, signal, async () => Response.json({ ...zero, activeAccounts: null })))
   assert.equal(presenceSchema.safeParse({ ...zero, observedAt: 'local noon' }).success, false)
+})
+
+const onlineSession = {
+  session: 'df3b4c30-82ec-46bc-987f-e963fc3404ff', accountRef: 'Hf_X-290bc3a0481',
+  state: 'working', renewedAt: '2026-12-16T11:59:45Z',
+}
+const onlinePage = {
+  subject, observedAt: '2026-12-16T12:00:00Z', page: 2, pageSize: 20, online: 21, rows: [onlineSession],
+}
+
+test('online research sessions use a fresh admin sample bound to the current account on each page', async () => {
+  const read = (page: number, request: typeof fetch) =>
+    readAccountSample(researchPresencePath(page), researchPresenceSchema, subject, signal, request)
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    ...onlineSession, session: onlineSession.session.slice(0, -2) + String(i).padStart(2, '0'), state: 'waiting',
+  }))
+  const first = await read(1, async (url, init) => {
+    assert.equal(url, '/api/v1/admin/research/presence?page=1')
+    assert.equal(init?.signal, signal)
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.deepEqual(init?.headers, { Accept: 'application/json', ...expectedSubjectHeader(subject) })
+    return Response.json({ ...onlinePage, page: 1, rows })
+  })
+  assert.deepEqual(first.rows, rows)
+  assert.equal(researchPresenceView(1, { data: first, loading: false }).hasNext, true)
+  const second = await read(2, async url => {
+    assert.equal(url, '/api/v1/admin/research/presence?page=2')
+    return Response.json(onlinePage)
+  })
+  assert.deepEqual(second, onlinePage)
+  assert.equal(researchPresenceView(2, { data: second, loading: false }).hasNext, false)
+  await assert.rejects(read(2, async () => Response.json({ ...onlinePage, subject: 'other' })), /accountChanged/)
+  for (const [status, message] of [[401, 'signedOut'], [403, 'denied'], [409, 'accountChanged'], [503, 'unavailable']] as const) {
+    await assert.rejects(read(2, async () => new Response(null, { status })), { message })
+  }
+})
+
+test('online research sessions can share a client UUID across different accounts', () => {
+  const rows = [onlineSession, { ...onlineSession, accountRef: '0123456789abcdef', state: 'waiting' }]
+  const sample = researchPresenceSchema.parse({ ...onlinePage, online: 22, rows })
+  assert.deepEqual(researchPresenceView(2, { data: sample, loading: false }).data?.rows, rows)
+})
+
+test('online research sessions distinguish refresh, an empty page, confirmed zero and unreadable details', () => {
+  const data = researchPresenceSchema.parse(onlinePage)
+  const empty = { ...data, rows: [], online: 20 }
+  const refreshed = researchPresenceView(2, { data, loading: true })
+  assert.equal(refreshed.message, 'loading')
+  assert.equal(refreshed.data, undefined)
+  for (const stale of [undefined, { ...data, page: 1 }]) {
+    const failed = researchPresenceView(2, { data: stale, loading: false })
+    assert.equal(failed.message, 'onlineAgentsUnavailable')
+    assert.equal(failed.data, undefined)
+  }
+  assert.equal(researchPresenceView(2, { data: researchPresenceSchema.parse(empty), loading: false }).message, 'emptyAgentPage')
+  const zero = researchPresenceSchema.parse({ ...empty, page: 1, online: 0 })
+  assert.equal(researchPresenceView(1, { data: zero, loading: false }).message, 'noOnlineAgents')
+  for (const patch of [
+    { rows: [] }, { online: 20 }, { pageSize: 10 }, { observedAt: 'missing' },
+    { online: 22, rows: [onlineSession, onlineSession] },
+    ...[{ session: 'token' }, { session: onlineSession.session.toUpperCase() }, { accountRef: subject }, { accountRef: 'abc@example.test' },
+      { state: 'lost' }, { renewedAt: null }].map(fields => ({ rows: [{ ...onlineSession, ...fields }] })),
+  ]) assert.equal(researchPresenceSchema.safeParse({ ...onlinePage, ...patch }).success, false)
 })
 
 test('round observation keeps private titles and unknown receipt counts distinguishable from public rows and zero', async () => {

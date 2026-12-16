@@ -49,6 +49,17 @@ pub(crate) fn dispatch_offset(page: u32) -> Option<i64> {
     Some((page as i64 - 1) * DISPATCH_PAGE_SIZE)
 }
 
+/// A partial or oversized lease page cannot identify every requested session.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (if online <= offset { rows == 0 }
+           else if online - offset > 20 { rows == 20 }
+           else { rows == online - offset }),
+))]
+pub(crate) fn complete_presence_page(online: u64, offset: u64, rows: usize) -> bool {
+    let remaining = online.saturating_sub(offset);
+    rows as u64 == remaining.min(DISPATCH_PAGE_SIZE as u64)
+}
+
 /// The DB filters eligible rows before random sampling. Recompute their capacity
 /// from the stored inputs for the reservation that the actor will actually use.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
