@@ -119,7 +119,7 @@ pub struct PublicProblems {
 }
 
 impl PublicProblems {
-    // verus-boundary 938ec12bf34ea699a4931004bcec2571d79acd5ef72ac3e25f7569bb9208825b Open the majority-read MongoDB collection and initialize its public catalog indexes.
+    // verus-boundary a7a16fa122b0530f0af65d23e072b606a55dbf6df86ed52000b7e2d8838ab77b Open the majority-read MongoDB collection and initialize its public catalog indexes.
     pub(crate) async fn collection(
         &self,
         store: &store::Store,
@@ -136,7 +136,7 @@ impl PublicProblems {
                     ("public_ready_problem_id_order", doc! {"stage":1, "problemId":-1}),
                     ("public_hot_recent", doc! {"stage":1, "publicEvidence.status":1, "publishedAt":-1, "problemId":-1}),
                     ("public_status_problem_id_order", doc! {"stage":1, "publicEvidence.status":1, "problemId":-1}),
-                    ("public_resolved_order", doc! {"stage":1, "publicEvidence.resolvedAt":-1, "problemId":-1}),
+                    ("public_resolved_order", doc! {"stage":1, "resolvedAt":-1, "problemId":-1}),
                     ("public_tag_problem_id_order", doc! {"stage":1, "tags.key":1, "tags.category":1, "problemId":-1}),
                     ("public_alias_problem_id_order", doc! {"stage":1, "tagKeyAliases.alias":1, "tagKeyAliases.category":1, "problemId":-1}),
                 ].map(|(name, keys)| IndexModel::builder()
@@ -470,7 +470,7 @@ impl Browse {
         Ok(browse)
     }
 
-    // verus-boundary e1ad9d736f20f3bb68e107726507c49c05342b6e0403da2e0badf802b58aa0b7 Encode excluded_solution_roles, selected tags, locale and literal search text as MongoDB predicates.
+    // verus-boundary 4ff8b629aa0ec77cd9255e2d94c35327cfe2e14fdef13285c11354ace8985ad0 Encode excluded_solution_roles, selected tags, locale and literal search text as MongoDB predicates.
     fn filter(&self) -> Document {
         let mut filter = published_evidence();
         if let Some((proof, solution)) =
@@ -493,7 +493,7 @@ impl Browse {
             );
         }
         if self.by_resolution {
-            filter.insert("publicEvidence.resolvedAt", doc! {"$type":"date"});
+            filter.insert("resolvedAt", doc! {"$type":"date"});
         }
         if !self.tags.groups.is_empty() {
             filter.extend(self.tags.catalog_match());
@@ -530,8 +530,8 @@ impl Browse {
             };
             let bound = match at {
                 Some(time) => doc! {"$or":[
-                    {"publicEvidence.resolvedAt":{op:time}},
-                    {"publicEvidence.resolvedAt":time, "problemId":{op:id}}
+                    {"resolvedAt":{op:time}},
+                    {"resolvedAt":time, "problemId":{op:id}}
                 ]},
                 None => doc! {"problemId": {op:id}},
             };
@@ -896,12 +896,12 @@ struct ProblemPage {
     previous_after: Option<String>,
 }
 
-// verus-boundary 52743bc2555a9e7ec512f18b945cb4a4adc58cb2e1d7a0e9b7295c4391da3580 Select the published evidence and localized fields in a single MongoDB find projection.
+// verus-boundary 430a9c4451e389d7bcbb954b83676ce0aad2eabd7c8b17c51046d2d644814ea1 Select the published evidence and localized fields in a single MongoDB find projection.
 fn summary_projection(locale: &str) -> Document {
     doc! {
         "_id": 0, "problemId": 1, "title": plain_candidates(locale, "title", "$title"),
         "publishedAt": publication_time(),
-        "resolvedAt": "$publicEvidence.resolvedAt",
+        "resolvedAt": 1,
         "subjectKeys": {"$cond":["$tagMigrationError",[],{"$ifNull":["$subjects",[]]}]},
         "subjects": {"$cond":["$tagMigrationError",[],translated_subjects(locale)]},
         "tags": {"$cond":["$tagMigrationError",[],{"$ifNull":["$tags",[]]}]},
@@ -934,7 +934,7 @@ fn summary_projection(locale: &str) -> Document {
     ),
     responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 6e8e1b380d6ed067bda6a76c00689663689ab9df94c4b1ea8816eeeb0bf40f71 Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
+// verus-boundary 4894e7401658e7395dfdc409c8934859f146baf9f3f0f6fe7352b76443be8e50 Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref()).map_err(|e| CatalogFailure::data("query", e))?;
     let read = crate::telemetry::phase("problems", "read");
@@ -945,7 +945,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<
         -1
     };
     let order = if browse.by_resolution {
-        doc! {"publicEvidence.resolvedAt":sort, "problemId":sort}
+        doc! {"resolvedAt":sort, "problemId":sort}
     } else {
         doc! {"problemId":sort}
     };

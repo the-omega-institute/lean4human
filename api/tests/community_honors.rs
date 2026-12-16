@@ -2173,7 +2173,7 @@ async fn catalog_latest_results_follow_decisions_even_without_an_inscription() {
         (4, 13, "disproved", "conjecture"),
         (5, 14, "proved", "other"),
     ] {
-        let (mut problem, proof) =
+        let (mut problem, mut proof) =
             proof_pair(seq, second, &catalog_scale_id(seq), "42", &[form], verdict);
         problem.insert(
             "tags",
@@ -2181,6 +2181,10 @@ async fn catalog_latest_results_follow_decisions_even_without_an_inscription() {
         );
         if seq == 1 {
             problem.remove("acceptedSolution");
+        }
+        if seq == 2 {
+            problem.remove("proofDecision");
+            proof.remove("problemId");
         }
         if seq == 4 {
             problem.insert(
@@ -2218,6 +2222,22 @@ async fn catalog_latest_results_follow_decisions_even_without_an_inscription() {
     assert_eq!(older["problems"][0]["problemId"], catalog_scale_id(2));
     assert!(older["nextBefore"].is_null());
     let after = older["previousAfter"].as_str().unwrap();
+    let catalog = db.collection::<Document>("proofProblems");
+    let filter = doc! {"problemId":catalog_scale_id(2)};
+    let original = catalog.find_one(filter.clone()).await.unwrap().unwrap();
+    catalog
+        .update_many(doc! {}, doc! {"$unset":{"resolvedAt":""}})
+        .await
+        .unwrap();
+    problems::public_evidence::backfill(&app.store)
+        .await
+        .unwrap();
+    let restored = catalog.find_one(filter).await.unwrap().unwrap();
+    assert_eq!(restored, original);
+    assert_eq!(
+        expect(&app, M::GET, &path, &headers, Value::Null, 200).await,
+        page
+    );
     let newer = expect(
         &app,
         M::GET,
