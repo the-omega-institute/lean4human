@@ -114,15 +114,23 @@ impl Timeline {
         Ok(())
     }
 
-    // verus-boundary 10a1528516fce7ac399c692482f056eb81f2e84d220bcb8d9657cfab7e22a965 Map selected Paper source, publication and verified decision documents to public event DTOs.
-    fn merge(&mut self, filter: &Filter, work: &Work) -> Result<()> {
-        let Some(hit) = select(&filter.search, work, &mut Facets::default())? else {
-            return Ok(());
+    // verus-boundary 8aa015c7c04f27df6cfee221121ee69455b2e6cbd61e908bb0ab58e9b8d99c61 Serialize the current authorized source links and decision events using compact_events or full catalog matching.
+    fn merge(&mut self, filter: &Filter, work: &Work, compact: bool) -> Result<()> {
+        let problems = if compact {
+            if work.records.is_empty() {
+                return Ok(());
+            }
+            work.problems.values().collect()
+        } else {
+            let Some(hit) = select(&filter.search, work, &mut Facets::default())? else {
+                return Ok(());
+            };
+            hit.problems
         };
-        let summary = work.summary();
-        let link = json!({"id":work.id,"title":summary["title"],"sourceUrl":summary["sourceUrl"]});
+        let head = work.head();
+        let link = json!({"id":work.id,"title":head["title"],"sourceUrl":head["url"]});
         self.add(filter, "collected", None, &link, work.collected.as_deref())?;
-        for p in hit.problems {
+        for p in problems {
             self.add(
                 filter,
                 "problem",
@@ -172,7 +180,7 @@ impl Timeline {
     }
 }
 
-// verus-boundary b947d2196f375f060a31bfaea2ec15f6a60ff4bb354a86614944b6d5ef531688 Read public MongoDB evidence once and encode matching event pages for the requested filters.
+// verus-boundary 43af184143fce8c10d1a98736f69881bb42b0c4919ea55a67bb7d4e58df8ee57 Load authorized MongoDB rows with compact_events and encode the requested event page.
 pub(crate) async fn updates(
     app: &App,
     filters: &[String],
@@ -209,13 +217,22 @@ pub(crate) async fn updates(
             candidates.push(ids);
         }
         let keys = (!all).then(|| union.into_iter().collect::<Vec<_>>());
-        for work in catalog::load(app, &search, None, keys.as_deref()).await? {
+        let compact = policy::compact_events(
+            filters.len(),
+            filters.iter().any(|f| !f.search.params.is_empty()),
+        );
+        let view = if compact {
+            catalog::View::Events
+        } else {
+            catalog::View::Full
+        };
+        for work in catalog::read_catalog(app, &search, None, keys.as_deref(), view).await? {
             for (filter, ids) in filters.iter().zip(&candidates) {
                 if ids
                     .as_ref()
                     .is_none_or(|ids| ids.binary_search(&work.id).is_ok())
                 {
-                    timeline.merge(filter, &work)?;
+                    timeline.merge(filter, &work, compact)?;
                 }
             }
         }
