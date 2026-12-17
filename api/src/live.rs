@@ -1,8 +1,6 @@
 //! Public latest-value streams. A slow reader retains one snapshot per feed.
 use super::{App, State};
-use crate::stats_redis::{
-    ResearchLease, ResearchOwner, ResearchPresence, SiteRedis, RESEARCH_FAMILIES,
-};
+use crate::stats_redis::{ResearchLease, ResearchOwner, ResearchPresence, SiteRedis};
 use axum::{
     extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
     response::Response,
@@ -361,9 +359,9 @@ pub(crate) async fn research_snapshot(
 }
 
 #[utoipa::path(get,path="/api/v1/research/presence",operation_id="readResearchPresence",
-    responses((status=200,description="Self-reported research sessions and opt-in family groups of five or more",body=ResearchPresence),
+    responses((status=200,description="Authenticated sessions, the public family list and listed groups of five or more",body=ResearchPresence),
     (status=400,description="No query parameters allowed"),(status=503,description="Session counts unavailable")))]
-// verus-boundary 721e9c03ed9b07361c6fa70a320235b296f79a139b9187f357de6e07b1ae06fc Reject filters and serialize the fixed public counters from the deployment's Redis clock.
+// verus-boundary bea28c910ff77fac0fdd817a3226c70bf991de81b81a18d6d48483766cb77d43 Reject filters and serialize the fixed public counters from the deployment's Redis clock.
 pub(crate) async fn research_presence(
     State(app): State<App>,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
@@ -394,16 +392,15 @@ struct Observer {
 }
 
 impl Observer {
-    // verus-boundary dcf2870474d51ce4759fd39eee9526b230fc44fc2fca629ec4c5e4e31aaa456e Apply valid_research_update to the authenticated route, then update its Redis presence.
+    // verus-boundary 3524a5041b016bfda9b330d0bd3b791070e8264d9d130294b471cf979d8a4092 Apply valid_research_update to the authenticated route, then update its Redis presence.
     async fn declare(&mut self, id: Uuid, family: &str, working: bool) -> bool {
-        if family != "undisclosed" && !RESEARCH_FAMILIES.contains(&family) {
-            return false;
-        }
+        let family = family.trim();
         let current = self.current.as_ref();
         if !crate::runtime_policy::valid_research_update(
+            !family.is_empty(),
             current.is_some(),
             current.is_some_and(|(session, _, _)| *session == id),
-            current.is_some_and(|(_, _, previous)| previous == family),
+            current.is_some_and(|(_, _, previous)| previous.eq_ignore_ascii_case(family)),
         ) {
             return false;
         }
@@ -538,20 +535,21 @@ pub(crate) mod tests {
     pub(crate) type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
     #[tokio::test]
-    async fn authenticated_presence_binds_one_route_and_one_opt_in_family() {
+    async fn authenticated_presence_binds_one_route_and_one_custom_family() {
         let mut observer = Observer {
             redis: None,
             owner: ResearchOwner::new("route", "generation", Uuid::new_v4(), "alice"),
             current: None,
         };
         let id = Uuid::new_v4();
-        assert!(!observer.declare(id, "private-model-9", false).await);
+        assert!(!observer.declare(id, "  ", false).await);
         assert!(observer.current.is_none());
-        assert!(observer.declare(id, "undisclosed", false).await);
-        assert!(observer.declare(id, "undisclosed", true).await);
+        assert!(observer.declare(id, "  Custom Model  ", false).await);
+        assert!(observer.declare(id, "custom model", true).await);
         assert!(matches!(observer.current, Some((_, true, _))));
         assert!(!observer.declare(id, "claude", true).await);
-        assert!(!observer.declare(Uuid::new_v4(), "undisclosed", true).await);
+        assert!(!observer.declare(id, "different custom model", true).await);
+        assert!(!observer.declare(Uuid::new_v4(), "custom model", true).await);
     }
 
     pub(crate) async fn frame(client: &mut Client) -> Value {

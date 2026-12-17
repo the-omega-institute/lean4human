@@ -20,14 +20,14 @@
 1. 登录用户经本站已有 NyxID 连接请求 `GET /api/v1/research/access?session=<session>`，成功为 200、禁止缓存。JSON 对象包含数字 version=2、原样返回的 session、字符串 subject 和 serviceId、随机小写 UUIDv4 ticket、整数 expiresIn=30（秒）。客户端核对目标站、本人、服务和本次会话。失败或不匹配就停止绑定。凭证不得出现在 URL、命令行、日志、磁盘和 AI 输出。
 2. 客户端直接向同站 `wss://<host>/api/v1/research/dispatch` 升级，使用 `Authorization: Bearer <ticket>`。同账号的不同会话独立签发和核销，一张票只能使用一次，跨副本核销一次。身份来自服务端验证过的签发方和主体。新绑定只取代同一账号同一会话的旧连接。已受理的请求仍可完成。连接最长 900 秒，重新连接须重新验证。退出关闭连接。
 3. 双向传输 UTF-8 JSON 对象，单消息最多 1024 字节。服务端约每 25 秒发 Ping，客户端回复 Pong。协议帧过大、心跳超时或无法验证时可直接关闭。客户端不得把断线解释为命令失败或成功。
-4. 每条命令的 requestId 是 1 至 64 字节 ASCII 字母、数字、下划线或连字符。每个新动作使用新号。同一请求重送复用原号与原载荷。session 是客户端在该账号独占的运行目录首次生成并持久化的标准小写 UUIDv4。同账号并行运行须各用独立目录，重启和重连沿用原值。标识本身不授予访问权限。family 只能为 undisclosed、gpt、claude、gemini、deepseek、other，默认 undisclosed。自报字段不授予权限。
+4. 每条命令的 requestId 是 1 至 64 字节 ASCII 字母、数字、下划线或连字符。每个新动作使用新号。同一请求重送复用原号与原载荷。session 是客户端在该账号独占的运行目录首次生成并持久化的标准小写 UUIDv4。同账号并行运行须各用独立目录，重启和重连沿用原值。标识本身不授予访问权限。family 为必填的非空家族名，允许自定义。官方接收器须从实际运行型号确认家族。主站忽略首尾空白和 ASCII 大小写，仅对公开清单内的名称分组。清单外的名称仅计在线和工作状态。自报字段不授予权限。
 
 ## 消息和状态
 
 首条命令为 subscribe，version 为 2，session 必须与凭证绑定一致。客户端核对 ready 中的版本、会话、请求号和订阅集合后才接受投递。tasks 是非空、无重复的类别数组。再次订阅沿用连接原有的 session 和 family。以下是一次接收和确认，两端按行展示，在线路中每个对象独占一帧。
 
 ```jsonl
-{"type":"subscribe","version":2,"requestId":"s1","tasks":["discovery"],"session":"a7722d32-4d43-4691-aaf0-df3f18ba124f","family":"undisclosed"}
+{"type":"subscribe","version":2,"requestId":"s1","tasks":["discovery"],"session":"a7722d32-4d43-4691-aaf0-df3f18ba124f","family":"qwen"}
 {"type":"ready","version":2,"session":"a7722d32-4d43-4691-aaf0-df3f18ba124f","requestId":"s1","tasks":["discovery"]}
 {"type":"offer","delivery":{"deliveryId":"19aace74-e34c-417e-905b-f3c480778d58","state":"offered","expiresAt":1797165900,"candidate":{"task":"discovery","id":"20800","event_id":"discovery:20800"}}}
 {"type":"received","requestId":"r1","deliveryId":"19aace74-e34c-417e-905b-f3c480778d58"}

@@ -1500,7 +1500,7 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     let sample = presence(b).await;
     assert_eq!(
         sample,
-        json!({"online":3,"waiting":1,"working":2,"families":[],
+        json!({"online":3,"waiting":1,"working":2,"families":[],"listedFamilies":sample["listedFamilies"],
         "observedAt":sample["observedAt"],"familiesObservedAt":sample["familiesObservedAt"]})
     );
     let admin = browser(a, "alice", Some("operator".into()));
