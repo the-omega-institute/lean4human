@@ -58,6 +58,13 @@ pub(crate) fn ledger_waits_for_boundary(
     matches!(published, Some(p) if p >= current) || matches!(claimed, Some(c) if c > current)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (published >= requested && sequence > previous && previous >= 0),
+))]
+pub(crate) fn ledger_handoff(published: i64, requested: i64, sequence: i64, previous: i64) -> bool {
+    published >= requested && sequence > previous && previous >= 0
+}
+
 /// Each modern publication increments its sequence; an older API can advance
 /// the window while preserving the sequence during a rolling deployment.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
