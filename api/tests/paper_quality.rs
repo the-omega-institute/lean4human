@@ -219,7 +219,7 @@ async fn profiled<T>(
     let reads: Vec<Document> = profile
         .find(doc! {})
         .projection(doc! {
-            "ns":1,"op":1,"keysExamined":1,"docsExamined":1,"planSummary":1,
+            "ns":1,"op":1,"command.aggregate":1,"keysExamined":1,"docsExamined":1,"planSummary":1,
             "hasSortStage":1,"usedDisk":1,"millis":1
         })
         .await
@@ -228,6 +228,89 @@ async fn profiled<T>(
         .await
         .unwrap();
     (result, reads)
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_MONGODB_URI"]
+async fn empty_work_search_reads_sources_once_across_the_page_boundary() {
+    let batches = std::env::var("WORKS_BATCHES")
+        .ok()
+        .map(|s| s.parse::<usize>().unwrap());
+    assert!(batches.is_none_or(|n| (1..=100).contains(&n)));
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for rows in [20, 21, 10_000] {
+        if rows == 10_000 && batches.is_none() {
+            break;
+        }
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        app.store.initialize_catalog_indexes().await.unwrap();
+        seed(&app, 0, rows).await;
+        crate::papers::work_sources::prepare(&app).await.unwrap();
+        let server = MockServer::start(crate::router(app.clone()).await.unwrap()).await;
+        let search = Page {
+            url: server
+                .url
+                .join(&format!("{WORKS}?locale=zh&q=AbsentArticle"))
+                .unwrap(),
+            expected: &[],
+            offset: 0,
+        };
+        let mut ids: Vec<_> = (0..rows).map(work_id).collect();
+        ids.sort_unstable();
+        let order = db.collection::<Document>("paperWorkOrder");
+        for phase in ["cold", "warm", "repeat"] {
+            if phase == "warm" {
+                Page {
+                    url: server.url.join(&format!("{WORKS}?locale=zh")).unwrap(),
+                    expected: &ids,
+                    offset: 0,
+                }
+                .read(&client)
+                .await
+                .unwrap();
+            }
+            search.read(&client).await.unwrap();
+            let keys: Vec<_> = order
+                .find(doc! {})
+                .sort(doc! {"_id":1})
+                .await
+                .unwrap()
+                .map_ok(|row| row.get_str("_id").unwrap().to_owned())
+                .try_collect()
+                .await
+                .unwrap();
+            assert_eq!(keys, if phase == "cold" { &[][..] } else { &ids[..] });
+            let (response, reads) = profiled(&db, search.read(&client)).await;
+            response.unwrap();
+            let sources = reads
+                .iter()
+                .filter(|r| {
+                    r.get_document("command")
+                        .and_then(|c| c.get_str("aggregate"))
+                        .ok()
+                        == Some("proofProblems")
+                })
+                .count();
+            println!("empty_search {rows} {phase} {}", json!(reads));
+            assert_eq!(sources, 1, "{rows} {phase}");
+            if rows == 10_000 {
+                let mut times = Vec::new();
+                for _ in 0..batches.unwrap() {
+                    for result in join_all((0..8).map(|_| search.read(&client))).await {
+                        times.push(result.unwrap().0);
+                    }
+                }
+                times.sort_unstable();
+                println!(
+                    "empty_search {phase} n={} p95_us={}",
+                    times.len(),
+                    times[(times.len() * 95).div_ceil(100) - 1]
+                );
+            }
+        }
+        db.drop().await.unwrap();
+    }
 }
 
 const SEARCH_INDEXES: [(&str, &str); 3] = [
