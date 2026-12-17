@@ -224,8 +224,8 @@ pub(crate) struct Upload {
 
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/pdf",operation_id="preparePaperPdf",
     params(("id"=String,Path)),request_body=Upload,security(("BrowserSession"=[]),("NyxIDProxy"=[])),
-    responses((status=200,description="Owner receipt for an explicitly public PDF. Send its bytes with the same owner's browser session."),(status=409,description="Edition, digest or request conflict.")))]
-// verus-boundary dd6bc9c42b9f51874803074078980f6cd3d17701d3267befef5d145f10bad209 Authenticates the owner, validates upload and edition facts with pdf_upload and pdf_edition, then inserts or replays a durable request.
+    responses((status=200,description="Owner receipt for an explicitly public PDF. Use uploadId with uploadPaperPdf as the same author."),(status=409,description="Edition, digest or request conflict.")))]
+// verus-boundary 7ffc51ee60122909df6e553f6dce6ad596c98af2712a32441a84cc3bbae0a675 Authenticates the owner, validates upload and edition facts with pdf_upload and pdf_edition, then inserts or replays a durable request.
 pub(crate) async fn prepare(
     State(a): State<App>,
     h: HeaderMap,
@@ -324,18 +324,20 @@ fn inspect(bytes: &[u8], size: i64, sha: &str) -> Result<i64> {
 }
 
 #[utoipa::path(put,path="/api/paper-files/{upload}",operation_id="uploadPaperPdf",
-    params(("upload"=String,Path)),request_body(content=String,content_type="application/pdf"),security(("BrowserSession"=[])),
-    responses((status=200,description="Author's verified PDF receipt."),(status=400,description="Unreadable PDF."),(status=413,description="PDF exceeds the object storage limit.")))]
-// verus-boundary 39d14352cd14d199741082f494c46ce96c1226ee2cad51a524e11ae91f5d401f Accepts bounded browser bytes, runs the PDF parser and reconciles the conditional storage update with current authorization.
+    params(("upload"=String,Path,description="uploadId returned by preparePaperPdf")),
+    request_body(content_type="application/pdf",description="Raw bytes of the fixed PDF. Agent disclosure belongs on the JSON request to preparePaperPdf."),
+    security(("BrowserSession"=[]),("NyxIDProxy"=[])),
+    responses((status=200,description="Verified ready receipt for the same author."),(status=400,description="Invalid PDF, media type or byte count."),
+        (status=403,description="Author credentials required."),(status=404,description="No active public edition for this author and upload."),
+        (status=409,description="Edition or digest mismatch."),(status=413,description="PDF exceeds the object storage limit."),
+        (status=503,description="Transfer unavailable. Check readPaperPdfReceipt with the original request ID.")))]
+// verus-boundary 4972171d1f2fa77a24145334cb5726e7ce8c1c90c0f32db4fdd108a2b5ebead8 Authenticates the owner via paper_principal, parses bounded PDF bytes and reconciles the conditional store update with public consent.
 pub(crate) async fn send_bytes(
     State(a): State<App>,
     h: HeaderMap,
     Path(upload): Path<String>,
     body: Body,
 ) -> Result<Json<Value>> {
-    if auth::proxy_request(&h) {
-        return Err(DENIED);
-    }
     let (issuer, sub, _) = auth::paper_principal(&a, &h, &Method::PUT, false).await?;
     if h.get("content-type").and_then(|v| v.to_str().ok()) != Some("application/pdf") {
         return Err(INVALID);
@@ -771,10 +773,16 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
     async fn owner_retries_recover_the_same_file_and_withdrawal_hides_old_links() {
-        use crate::auth::tests::{browser, defaults, mongo_fixture};
+        use crate::auth::tests::{
+            browser, mongo_fixture,
+            paper_community::{agent, fixture_on},
+        };
+        use crate::test_http::{call, raw_call};
+        use axum::http::Request;
+        use tower::ServiceExt;
         let (mut env, db) = mongo_fixture().await;
         env.insert("PAPER_PDF_STORAGE".into(), "local".into());
-        let a = Application::new(defaults(), &env).await.unwrap();
+        let (a, _keys) = fixture_on(env).await;
         let tree = ObjectId::new().to_hex();
         let owner = account_key("https://issuer.test", "author");
         let mut bytes = one_page();
@@ -785,6 +793,7 @@ mod tests {
         bytes.resize(17 * 1024 * 1024, b' ');
         bytes.push(b'\n');
         bytes.extend(tail);
+        let bytes = Bytes::from(bytes);
         let sha = hash(&bytes);
         let req = uuid::Uuid::new_v4().to_string();
         let args = || {
@@ -831,27 +840,35 @@ mod tests {
             .update_one(doc! {"owner":&owner}, doc! {"$set":{"manifest.pins":{}}})
             .await
             .unwrap();
-        let applied = register().await.unwrap().0;
+        let path = format!("/api/v1/account/paper-trees/{tree}/pdf");
+        let metadata = json!(args().0);
+        let rejected = raw_call(&a, Method::POST, &path, agent("author"), metadata.clone()).await;
+        assert_eq!(rejected.0, StatusCode::BAD_REQUEST);
+        assert_eq!(rejected.2["error"], "agent_disclosure_required");
+        let (status, headers, applied) =
+            call(&a, Method::POST, &path, agent("author"), metadata).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.contains_key("x-agent-disclosure-id"));
+        assert_eq!(applied["status"], "pending");
         assert_eq!(register().await.unwrap().0, applied);
         let upload = applied["uploadId"].as_str().unwrap().to_owned();
-        let send = |subject, bytes: Vec<u8>| {
-            let mut headers = browser(&a, subject, None);
-            headers.insert("content-type", "application/pdf".parse().unwrap());
-            send_bytes(
-                State(a.clone()),
-                headers,
-                Path(upload.clone()),
-                Body::from(bytes),
-            )
+        let service = crate::router(a.clone()).await.unwrap();
+        let send = |headers: HeaderMap, bytes: Bytes| {
+            let mut request = Request::put(format!("/api/paper-files/{upload}"))
+                .header("content-type", "application/pdf")
+                .body(Body::from(bytes))
+                .unwrap();
+            request.headers_mut().extend(headers);
+            service.clone().oneshot(request)
         };
         assert_eq!(
-            send("other", bytes.clone()).await.unwrap_err().0,
+            send(agent("other"), bytes.clone()).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
-        let mut wrong = bytes.clone();
+        let mut wrong = bytes.to_vec();
         wrong[9] ^= 1;
         assert_eq!(
-            send("author", wrong).await.unwrap_err().0,
+            send(agent("author"), wrong.into()).await.unwrap().status(),
             StatusCode::CONFLICT
         );
         let url = object_url(&a, &sha);
@@ -861,7 +878,18 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
         release(&a, lease).await.unwrap();
-        let ready = send("author", bytes.clone()).await.unwrap().0;
+        let response = send(agent("author"), bytes.clone()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key("x-agent-disclosure-id"));
+        let ready: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(ready["status"], "ready");
+        assert_eq!(ready["pdf"]["sha256"], sha);
+        assert_eq!(ready["uploadId"], upload);
+        assert_eq!(
+            send(h(), bytes.clone()).await.unwrap().status(),
+            StatusCode::OK
+        );
         assert_eq!(ready["pdf"]["url"], format!("/api/paper-files/{sha}"));
         assert_eq!(ready["pdf"]["pageCount"], 1);
         assert_eq!(register().await.unwrap().0, ready);
@@ -886,8 +914,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(read().await.unwrap_err().0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            send(agent("author"), bytes.clone()).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
         revoke(&a, &owner, &tree, 1).await.unwrap();
         revoke(&a, &owner, &tree, 1).await.unwrap();
+        assert_eq!(
+            send(agent("author"), bytes.clone()).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
         assert!(a
             .store
             .db

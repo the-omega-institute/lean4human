@@ -2298,7 +2298,7 @@ async fn private_tree_same_batch_race_recovers_the_original_receipt_after_restar
     assert_eq!(current["pointPins"]["root"]["count"], 1);
 }
 
-fn agent(name: &str) -> HeaderMap {
+pub(crate) fn agent(name: &str) -> HeaderMap {
     let claims = json!({"iss":"https://issuer.test","aud":"portal","sub":name,"nyx_service_id":"service",
         "iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()});
     let mut h = HeaderMap::new();
@@ -2313,7 +2313,7 @@ fn moderator() -> HeaderMap {
 async fn fixture() -> (App, MockServer) {
     fixture_on(mongo_settings()).await
 }
-async fn fixture_on(mut env: Settings) -> (App, MockServer) {
+pub(crate) async fn fixture_on(mut env: Settings) -> (App, MockServer) {
     let server = MockServer::start(
         Router::new()
             .route("/oauth/userinfo", get(|| async { Json(json!({"sub":"receipt-reviewer"})) }))

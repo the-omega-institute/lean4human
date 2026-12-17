@@ -123,7 +123,7 @@ Point 的 derive 与 cite 各按有序键数组提交。树内用同版唯一的
 | 入口 | 输入和可核对结果 |
 | --- | --- |
 | `POST /api/v1/account/paper-trees/{id}/pdf` | 提交 `requestId`、`revision`、`size`、`sha256`、`authorization` 以及适用的 Agent 披露。原 JSON 仍受 1 MiB 限制。大小以字节计，服从 chrono-cd 单对象上限，网页不另设上限。返回 `uploadId`、申请号、版号、摘要和状态。作者同键同输入重放取回原记录，同键异内容或本版已有另一有效申请返回 409。 |
-| `PUT /api/paper-files/{uploadId}` | 同一作者经网页会话提交 `application/pdf` 原始字节。授权不明、摘要不符、超限、文件打不开或加密均不能确认。仅 `ready` 表明已关联，并返回 `pdf` 中的 `uploadId`、`url`、`sha256` 和 `pageCount`。 |
+| `PUT /api/paper-files/{uploadId}` | Agent 默认用申请作者本人的 NyxID 代理直接上传，无需浏览器。网页仍用同源会话。请求体只含 `application/pdf` 原始字节，Agent 在上一步的 JSON 中提交 `agentDisclosure.agents`。按原申请校验同一作者、当前公开授权、版次、大小和摘要，拒绝服务账号、已撤回、超限、损坏或加密的文件。仅 `ready` 表明已关联，并返回 `pdf` 中的 `uploadId`、`url`、`sha256` 和 `pageCount`。 |
 | `GET /api/v1/account/paper-trees/{id}/pdf/requests/{requestId}` | 中断后按原申请查回。状态包括等待字节 `pending`、待确认传输 `transferring`、已就绪 `ready`、已撤回 `withdrawn`。本人之外不提供申请记录。 |
 | `POST /api/v1/account/paper-trees/{id}/pdf/{uploadId}/withdraw` | 本人单独撤回附件，原稿和题目保留。[撤销根公开](../api/src/papers/tree/review.rs)也撤回该版附件。先停止新读，再处理原对象删除，未完成时可按原记录补偿。 |
 
