@@ -23,7 +23,7 @@ async fn works_visibility_between_pages() {
         let mut row = doc! {
             "problemId":&id,"stage":"ready","title":"Question","revision":1,
             "publicEvidence":{"status":"unproved","version":1_i64},
-            "tags":[{"category":"source","key":"research-paper"}],
+            "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],
             "references":[{"role":"open-as-of","citation":format!("Article {i}"),
                 "url":format!("https://doi.org/10.1234/visibility{i}")}]
         };
@@ -177,7 +177,7 @@ async fn works_distribution_comparison() {
                 let mut row = doc! {
                     "problemId":problem_id(i),"stage":"ready","title":"Question","revision":1,
                     "publicEvidence":{"status":"unproved","version":1_i64},
-                    "tags":[{"category":"source","key":"research-paper"}],
+                    "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],
                     "references":sources
                 };
                 crate::papers::work_sources::write_problem_sources(&mut row);
