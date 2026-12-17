@@ -379,6 +379,61 @@ pub fn inscription_visible(
     settled && has_accepted_proof && valid_repository
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (open_form && settled && same_verdict && receipt && merged)
+))]
+pub(crate) fn note_eligible(
+    open_form: bool,
+    settled: bool,
+    same_verdict: bool,
+    receipt: bool,
+    merged: bool,
+) -> bool {
+    open_form && settled && same_verdict && receipt && merged
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(show => ensures show == (solver || shared)))]
+pub(crate) fn note_visible(solver: bool, shared: bool) -> bool {
+    solver || shared
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (valid_ids && !includes_solver && count == distinct && count <= 50)
+))]
+pub(crate) fn note_invites(
+    valid_ids: bool,
+    includes_solver: bool,
+    count: usize,
+    distinct: usize,
+) -> bool {
+    valid_ids && !includes_solver && count == distinct && count <= 50
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (shared && invited && !solver)
+))]
+pub(crate) fn note_can_credit(shared: bool, invited: bool, solver: bool) -> bool {
+    shared && invited && !solver
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (solver && same_evidence && title_len > 0 && title_len <= 512
+           && text_len > 0 && text_len <= 131072 && valid_doi)
+))]
+pub(crate) fn note_edit(
+    solver: bool,
+    same_evidence: bool,
+    title_len: usize,
+    text_len: usize,
+    valid_doi: bool,
+) -> bool {
+    solver
+        && same_evidence
+        && (1..=512).contains(&title_len)
+        && (1..=131072).contains(&text_len)
+        && valid_doi
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(consistent =>
     ensures consistent <==> total as int == unproved as int + proved as int + disproved as int,
 ))]

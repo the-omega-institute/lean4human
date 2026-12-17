@@ -268,6 +268,18 @@
   tab-size: 2;
 }
 .problem-paper pre { margin: 0 0 8px; }
+.resolution-note { scroll-margin-top: 6rem; overflow-wrap: anywhere; }
+.resolution-note summary { cursor: pointer; color: var(--text-accent); font-weight: 600; padding: 8px 0; }
+.resolution-note fieldset { min-width: 0; padding: 0; margin: 1rem 0; border: 0; }
+.resolution-note label { display: block; font-size: .875rem; margin-block: .75rem; }
+.resolution-note fieldset input, .resolution-note textarea {
+  display: block; width: 100%; box-sizing: border-box; padding: 10px; margin-top: .375rem;
+  color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+  font: inherit; line-height: 1.5;
+}
+.resolution-note textarea { resize: vertical; }
+.resolution-note .skill-invocation pre { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
+.resolution-note article { white-space: pre-wrap; line-height: 1.65; }
 .problem-references { margin: 8px 0 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .problem-references li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5em; }
 .problem-references li:target { background: var(--gold-soft); }

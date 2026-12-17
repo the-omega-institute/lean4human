@@ -131,6 +131,16 @@
 
 - `GET /api/v1/account/honors` 的本人证据仅在已验证的 `BrowserSession` 内可读。个人中心把已确认科研成果与当前参与资格分区显示。八项已达成里程碑有可读回执时，通过可选的 `milestones[].evidence` 一跳打开题目验证记录、论文轮次或本人论文活动。`papers.latestEvidence` 指向最近确认的测绘、纠错、核验或异议回执，`papers.chartedEdges` 按 `create`、`local`、`external`、`derived` 汇总本人获采纳清单的核定边。缺历史证据时省略对应链接。Verus 的 `activity_context` 限定题名和定位的可见范围，缺少上下文时省略 `title` 与 `locator`。独立核验与成立异议的证据只走私有活动路径。[API #1003](https://github.com/the-omega-institute/lean4human/issues/1003) · [网页 #1004](https://github.com/the-omega-institute/lean4human/issues/1004)
 
+## 从首解撰写研究短文
+
+猜想和开放问题有已验收的证明或否证，且首解者、题仓 PR、合入提交和验证回执可核对时，首解者可在题目详情生成底稿。按原文分类识别题型，保留补充标签。原文已证、未合入、分类冲突和无法核对归属时不开通。首解只说明本站验收顺序。原猜想的范围、既有解答与新颖性另查文献。论文提取和建题的支持票不算解题核验。
+
+底稿保留原题和假设、来源、首解与固定 Lean 文件。使用[研究短文技能](../.agents/skills/lean4human-resolution-note/SKILL.md)核对原文和证明，写出可独立阅读的推导。作者由实际贡献和本人同意确定。默认致谢 Chrono AI 旗下的 The Omega Institute，可编辑。解题者可另行调用自己的 Zenodo 账号预留 DOI，复用同一草稿，核对草稿回执。本站不收 Zenodo 密钥，个人填写的预留号不证明注册，正式发布由解题者另行发起。
+
+题目页以 GET、PUT `/api/v1/problems/{problemId}/note` 读取和保存。浏览器声明当前账号，写入核对来源和 GitHub 绑定。MongoDB 按题号、首解、合入提交、解题者和题面摘要保存当前稿件，标题至多 512 字节，正文至多 131072 字节。使用同一版本并发保存只接受一次，冲突或中断后重读。默认私人，明确公开后，读者可从首解者主页的 `GET /api/v1/contributors/{githubId}/notes` 每页按题号查看最多 20 篇，传末项题号作 `after`。预留号字段仅本人可见。撤下或回执失效后停止展示。公开文稿不代表已在 Zenodo 发表。
+
+首解者按 GitHub 数字 ID 邀请共同作者。受邀人登录后可在公开稿下确认该版署名或撤回，使用 `PUT /api/v1/problems/{problemId}/note/credit`。邀请名单只对首解者可见。个人主页只列本人确认的公开版本，首次公开时只列在首解者主页，更新时共同作者重新确认。核验与致谢不产生署名。
+
 ## 按被接纳的首解题数比较贡献者
 
 `lean4human/proof-contributor-leaderboard`
