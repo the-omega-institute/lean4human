@@ -3093,10 +3093,22 @@ mod oidc_renewal {
                     .route("/keys", get(jwks))
                     .route("/token", post(token))
                     .route("/oauth/userinfo", get(userinfo))
+                    .route(
+                        "/api/v1/orgs",
+                        get(|h: HeaderMap| async move {
+                            assert_eq!(h["authorization"], "Bearer fixture-access-1");
+                            Json(json!({"orgs":[{"id":"org","slug":"Team","your_role":"viewer"}]}))
+                        }),
+                    )
                     .with_state(provider.clone()),
             )
             .await;
-            let env = mongo_settings();
+            let mut env = mongo_settings();
+            env.insert("GITHUB_APP_CLIENT_ID".into(), "github-app-client".into());
+            env.insert(
+                "GITHUB_APP_CLIENT_SECRET".into(),
+                "github-app-test-secret".into(),
+            );
             let mut app = Application::new(defaults(), &env).await.unwrap();
             configure_oidc(&mut app, &server);
             let before = now();
@@ -3190,6 +3202,51 @@ mod oidc_renewal {
             let data = expect(&self.app, M::GET, SESSION, &self.headers, Value::Null, 200).await;
             assert_eq!(data.get("user"), Some(&Value::Null));
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn rotation_preserves_github_flow_and_updates_organization_grant() {
+        let login = Login::new(Reply::Rotate).await;
+        let start = expect(
+            &login.app,
+            M::POST,
+            "/api/auth/github/start?lang=zh&delegate=true&renew=true",
+            &login.headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        let url = Url::parse(start["authorizeUrl"].as_str().unwrap()).unwrap();
+        let state = url
+            .query_pairs()
+            .find(|(name, _)| name == "state")
+            .unwrap()
+            .1;
+        login.due().await;
+        // A provider cancellation consumes the original state without calling GitHub.
+        let callback = format!("/api/auth/github/callback?state={state}&error=access_denied");
+        let (_, reply, _) = call(
+            &login.app,
+            M::GET,
+            &callback,
+            login.headers.clone(),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(reply[LOCATION], "/zh/account?github=cancelled");
+        let context = expect(
+            &login.app,
+            M::GET,
+            "/api/v1/discussions/context",
+            &login.headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(context["organizations"][0]["role"], "viewer");
+        assert_eq!(login.provider.refreshes.load(SeqCst), 1);
+        login.app.store.db.drop().await.unwrap();
     }
 
     #[tokio::test]
