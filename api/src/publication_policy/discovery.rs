@@ -214,6 +214,15 @@ pub(crate) fn key_page(id_order: bool, supplement_facets: bool, text: bool) -> b
     id_order && supplement_facets && !text
 }
 
+/// Kind and day select events after authorization. Any catalog predicate in
+/// any of the requested feeds still needs the full set of matching fields.
+#[cfg_attr(verus_keep_ghost, verus_spec(compact => ensures
+    compact == (feeds > 0 && !catalog_predicate),
+))]
+pub(crate) fn compact_events(feeds: usize, catalog_predicate: bool) -> bool {
+    feeds > 0 && !catalog_predicate
+}
+
 /// A bounded index window needs a lookahead unless the live query is empty.
 #[cfg_attr(verus_keep_ghost, verus_spec(complete => ensures
     complete == (unmatched == 0 && (!bounded || returned > limit || empty)),
