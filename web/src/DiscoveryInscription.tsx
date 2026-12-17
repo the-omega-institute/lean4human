@@ -62,22 +62,23 @@ export function VerdictBadge({ locale, verdict }: { locale: Locale; verdict: Pro
   </span>
 }
 
-export function InlineInscriptionBadge({ locale, status, inscription }: {
-  locale: Locale; status: ProofStatus; inscription?: ProofInscription
+export function InlineInscriptionBadge({ locale, status, inscription, showLocalTime }: {
+  locale: Locale; status: ProofStatus; inscription?: ProofInscription; showLocalTime?: boolean
 }) {
   const display = inscriptionDisplay(status !== 'unproved', Boolean(inscription), Boolean(inscription?.author))
   if (display === 'hidden' || !inscription) return null
   const copy = messages(locale, 'problems')
-  if (display === 'commit') {
-    return <span className="inscription-badge" data-display={display}>
+  return <span className="inscription-badge" data-display={display}>
+    {display === 'commit' ? <>
       <BadgeCheck size={14} aria-hidden="true" />
       <span>{fillTemplate(copy.verifiedBadge, 'sha', <code>{shortSha(inscription.proofSha)}</code>)}</span>
-    </span>
-  }
-  return <span className="inscription-badge" data-display={display}>
-    <Award size={14} aria-hidden="true" />
-    <span>{fillTemplate(copy.inscribedBadge, 'login', <span className="inscription-badge-name"><FirstAuthorLogin locale={locale} author={inscription.author!} /></span>)}</span>
-    <time className="inscription-badge-date" dateTime={inscription.verifiedAt}>{inscriptionDate(inscription)}</time>
+    </> : <>
+      <Award size={14} aria-hidden="true" />
+      <span>{fillTemplate(copy.inscribedBadge, 'login', <span className="inscription-badge-name"><FirstAuthorLogin locale={locale} author={inscription.author!} /></span>)}</span>
+    </>}
+    {(showLocalTime || display !== 'commit') && <time className="inscription-badge-date" dateTime={inscription.verifiedAt}>
+      {inscriptionDate(inscription, showLocalTime ? 'local-time' : 'utc-date')}
+    </time>}
   </span>
 }
 
