@@ -216,15 +216,24 @@ async fn paper_discovery_updates_read_only_current_public_supplements() {
     assert_eq!(matched["total"], 1);
     let mark = &matched["events"][0]["position"];
     assert!(mark.is_string());
-    expect(
+    let other = || agent("other-reader");
+    let unread = expect(
         &app,
         M::POST,
         follows,
-        &reader(),
-        json!({"expectedVersion":2,"readThrough":mark}),
+        &other(),
+        json!({"expectedVersion":0,"follow":"category=math.NT"}),
         200,
     )
     .await;
+    assert_eq!(
+        unread,
+        json!({"version":1,"filters":["category=math.NT"],"readThrough":null})
+    );
+    let visible = expect(&app, M::GET, inbox, &other(), Value::Null, 200).await;
+    assert_eq!(visible["events"][0]["position"], *mark);
+    let edit = |version| json!({"expectedVersion":version,"readThrough":mark});
+    let saved = expect(&app, M::POST, follows, &reader(), edit(2), 200).await;
     let reread = expect(&app, M::GET, inbox, &reader(), Value::Null, 200).await;
     assert_eq!(reread["readThrough"], *mark);
     assert_eq!(reread["version"], 3);
@@ -233,10 +242,26 @@ async fn paper_discovery_updates_read_only_current_public_supplements() {
     input["expectedVersion"] = json!(1);
     input.as_object_mut().unwrap().remove("metadata");
     expect(&app, M::POST, path, &agent("author"), input, 200).await;
-    assert_eq!(
-        expect(&app, M::GET, inbox, &reader(), Value::Null, 200).await["total"],
-        0
+    for headers in [reader(), other()] {
+        assert_eq!(
+            expect(&app, M::GET, inbox, &headers, Value::Null, 200).await["total"],
+            0
+        );
+    }
+    // Withdrawal permits replaying a saved position but prevents advancing to it.
+    let (a, b) = (reader(), other());
+    let (replay, rejected) = tokio::join!(
+        expect(&app, M::POST, follows, &a, edit(2), 200),
+        expect(&app, M::POST, follows, &b, edit(1), 400)
     );
+    assert_eq!(replay, saved);
+    assert_eq!(rejected["error"], "invalid_paper_follow");
+    for (headers, state) in [(reader(), saved), (other(), unread)] {
+        assert_eq!(
+            expect(&app, M::GET, follows, &headers, Value::Null, 200).await,
+            state
+        );
+    }
     for url in [updates, query] {
         assert_eq!(
             expect(&app, M::GET, url, &h, Value::Null, 200).await["total"],
