@@ -196,7 +196,7 @@ impl Replica {
         Ok(())
     }
 
-    // verus-boundary aed613520049feda5acc84eb2b691f3f32d6f9d16acd3ebbb01bf8d88d39a177 Refresh local data on Redis failure under the verified advances_window rule.
+    // verus-boundary 3ef817e7f3523369ddc402b9ed673c630285fd16af8a6e99db212e55ee2cbe99 Refresh local data on Redis failure under the verified advances_window rule.
     async fn disconnected(&mut self, app: &App, kind: FeedKind) -> Result<()> {
         let window = DateTime::now()
             .timestamp_millis()
