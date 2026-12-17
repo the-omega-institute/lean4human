@@ -2869,7 +2869,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 [[package]]
 name = "mathesis-proof-harness"
 version = "0.1.0"
-source = "git+https://github.com/the-omega-institute/mathesis?rev=9ebd5e3e3494e276c4c74e688621f41d66ed0f49#9ebd5e3e3494e276c4c74e688621f41d66ed0f49"
+source = "git+https://github.com/the-omega-institute/mathesis?rev=823039f81f40306bc9598ff6a7b7f120f5102cc2#823039f81f40306bc9598ff6a7b7f120f5102cc2"
 dependencies = [
  "chrono",
  "mathesis-verifier",
@@ -2886,7 +2886,7 @@ dependencies = [
 [[package]]
 name = "mathesis-verifier"
 version = "0.1.0"
-source = "git+https://github.com/the-omega-institute/mathesis?rev=9ebd5e3e3494e276c4c74e688621f41d66ed0f49#9ebd5e3e3494e276c4c74e688621f41d66ed0f49"
+source = "git+https://github.com/the-omega-institute/mathesis?rev=823039f81f40306bc9598ff6a7b7f120f5102cc2#823039f81f40306bc9598ff6a7b7f120f5102cc2"
 dependencies = [
  "axum",
  "chrono",

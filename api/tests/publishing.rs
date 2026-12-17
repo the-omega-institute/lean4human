@@ -3228,6 +3228,17 @@ async fn admin_publication(scenario: PublicationPath) {
             let error = expect(&restarted, M::POST, &endpoint, &h, extra, 400).await;
             assert_eq!(error["path"], rejected);
         }
+        if scenario == PublicationPath::SourceReview {
+            let mut short = submission.clone();
+            short["audit"]["clauses"][0]["nonvacuity"] = json!("  自然数含零  ");
+            let error = expect(&restarted, M::POST, &endpoint, &h, short, 400).await;
+            assert_eq!(error["error"], "invalid_source_review");
+            assert_eq!(error["path"], "/audit/clauses/0/nonvacuity");
+            assert!(error["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("30 UTF-8 bytes"));
+        }
         let mut unanchored = submission.clone();
         unanchored["proposal"]["clauses"][0]["excerpt"] = json!("a different statement");
         expect(&restarted, M::POST, &endpoint, &h, unanchored, 400).await;
