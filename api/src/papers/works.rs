@@ -163,7 +163,7 @@ fn direct_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     direct_projection(locale, work, Document::new())
 }
 
-// verus-boundary de2d0efd7d5cf07dab13be4e75f0379aa9b6d072b973d3afc5c599bdec3ff60d Build the ready-reference MongoDB projection with optional fields for the Paper discovery reader.
+// verus-boundary bcd47b6c72c187597382c796452491a0447264902c07c840994d8e86ce4beb06 Build the ready-reference MongoDB projection with optional fields for the Paper discovery reader.
 fn direct_projection(locale: &str, work: Option<&str>, extra: Document) -> Vec<Document> {
     let mut filter = problems::ready();
     if let Some(id) = work {
@@ -192,7 +192,7 @@ fn direct_projection(locale: &str, work: Option<&str>, extra: Document) -> Vec<D
 
 // The proof lookup filters receipt targets against the authoritative ready
 // catalog. Only public rounds can supply edges and searchable titles here.
-// verus-boundary 9d6260988b7b640188c2b5d769fc36a906e593df1580f0eb2f3158488e178e5a Builds the public round pipeline with the shared visibility predicate and a ready problem lookup for each local receipt.
+// verus-boundary 7e32ba01fccc0a80f2d93724a73bbeb339759ffb446730fda119117abf72c74c Builds the public round pipeline with the shared visibility predicate and a ready problem lookup for each local receipt.
 fn round_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     let mut filter = corrections::public_filter(&["changes-requested"]);
     if let Some(id) = work {
@@ -582,6 +582,7 @@ fn visible_entities(locale: &str, id: Option<&str>, query: &str, paused: bool) -
     group_sources(rows, id, query, group)
 }
 
+// verus-boundary acdb25efdfed8e66054621e1eb1809ec7fff4d2ca75e16b735edb45d2225209f Encodes the MongoDB date type check for publication records.
 fn published_date() -> Document {
     doc! {"$cond":[{"$eq":[{"$type":"$publishedAt"},"date"]},"$publishedAt",Bson::Null]}
 }
@@ -589,6 +590,7 @@ fn published_date() -> Document {
 // The index sorts ascending. All site timestamps (Unix epoch through year
 // 9999) have a 15-digit complement. '!' precedes every base64url ID, so an
 // undated work retains its plain ID and sorts after all known dates.
+// verus-boundary f46db5bde37cb14ece34d1e47a9545ca5877f1300daa79815958d818185da387 Encodes MongoDB's descending millisecond and work ID index expression for the grouped source date.
 fn collection_key() -> Document {
     doc! {"$cond":[{"$ne":["$added",Bson::Null]},
     {"$concat":["!",{"$toString":{"$subtract":[999_999_999_999_999_i64,{"$toLong":"$added"}]}},":","$_id"]},
@@ -598,7 +600,7 @@ fn collection_key() -> Document {
 // Unfiltered pages only need distinct public identities to determine order
 // and total. A visible round or edition contributes its own identity even
 // without ready receipts. Keep the visibility predicates shared with discovery.
-// verus-boundary d157296608a3675b57fc53b30aed3535276dead03f3cb6074390e3167e647513 Projects MongoDB identity rows from ready problems, public rounds and tree_access-authorized editions.
+// verus-boundary eb7d620c86f04599ada3bcbc01ec9d084c694f3522d9f4c0c4ef52022afbfaea Projects MongoDB identity rows from ready problems, public rounds and tree_access-authorized editions.
 fn visible_keys(locale: &str, paused: bool) -> Vec<Document> {
     let mut stages = vec![
         doc! {"$match":problems::ready()},
@@ -663,7 +665,7 @@ fn page_summaries(locale: &str, paused: bool) -> Vec<Document> {
 // Both list readers validate the indexed window against the same live
 // aggregation that computes the total. An unseen key inside that window, or
 // too few surviving keys, forces a repair before any page is published.
-// verus-boundary 54fe1d1ed6073cb7fa86c024a01a04f5658f260fc67fb653c971091c7ff33408 Joins the MongoDB index range to current authorized aggregation rows, requerying the index on incomplete coverage.
+// verus-boundary 5e358602a9eb9fafeae4c8e331ab1b7d4528a790d1fb326c586a6b24a09ff74d Joins MongoDB order keys to authorized summaries and rechecks the index when complete_window rejects the result.
 async fn indexed_page(
     app: &App,
     locale: &str,
@@ -799,7 +801,7 @@ async fn indexed_page(
 #[utoipa::path(get,path="/api/v1/paper-works",operation_id="listPaperWorks",
 params(("q"=Option<String>, Query, description="Search by title, citation, DOI, arXiv identifier or RFC number, such as RFC 9000."),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
 responses((status=200,description="Public works grouped by bibliographic identity, newest first by earliest known collection among visible sources. Ties use ascending work ID. Undated works come last. Pass nextCursor unchanged. Counts use distinct ready problem IDs and current public rounds. Each work includes edgeCounts for create, local, external and derived receipts from its latest charted public round.")))]
-// verus-boundary 2874291290345a7acebcf34aca9d360e186f726505cea99aa40768be6ee9cb8b Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
+// verus-boundary c0550759eff4f5e4a9b79be1641998f6dc4819c0e93e2c60b67f85c0273aebeb Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
 pub(super) async fn list(
     State(app): State<App>,
     Query(query): Query<Browse>,

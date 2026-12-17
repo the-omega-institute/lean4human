@@ -59,7 +59,7 @@ pub(in crate::papers) fn roots(
     ]
 }
 
-// verus-boundary bebc88b27a39c1355ae897b6e481560f8d7da0223100010548f725b23512b128 Converts consenting root editions and their ready receipts to the existing work entity grouping keys.
+// verus-boundary 94b4521769aa8cbe6f21b173c02d17c68d6b61613e9c35055e0227fe2ea9c606 Converts consenting root editions and their ready receipts to the existing work entity grouping keys.
 pub(super) fn entries(locale: &str, work: Option<&str>) -> Vec<Document> {
     let mut stages = roots(work, None, locale);
     stages.extend([
