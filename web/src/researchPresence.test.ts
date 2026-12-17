@@ -21,7 +21,7 @@ test('the home page reads one public snapshot without an account and preserves a
 })
 
 test('family counts reflect their own sample even after sessions leave', async () => {
-  const earlier = { ...sample, families: [{ family: 'gpt', sessions: 10 }, { family: 'newfamily', sessions: 5 }] }
+  const earlier = { ...sample, families: [{ family: 'gpt', sessions: 8 }, { family: 'newfamily', sessions: 5 }] }
   assert.deepEqual(await readResearchPresence(signal, async () => Response.json(earlier)), earlier)
 })
 
@@ -32,8 +32,8 @@ test('missing, inconsistent or unredacted statistics cannot become visible count
   for (const patch of [
     { online: 2 }, { working: -1, waiting: 4 }, { working: 1.5, waiting: 1.5 },
     { observedAt: 'yesterday' }, { familiesObservedAt: null }, { session: 'private' },
-    { families: [{ family: 'gpt', sessions: 3 }] },
-    { families: [{ family: 'gemini', sessions: 7 }] },
+    { families: [{ family: 'gpt', sessions: 4 }] },
+    { families: [{ family: 'gemini', sessions: 5.5 }] },
     { families: [{ family: 'private-model', sessions: 10 }] },
     { listedFamilies: ['GPT', 'gpt'] },
     { families: [{ family: 'other', sessions: 5 }] },

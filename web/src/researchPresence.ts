@@ -11,7 +11,7 @@ const presence = z.strictObject({
   // Families use the first sample of the minute, independently of the current totals.
   familiesObservedAt: timestamp,
   listedFamilies: z.array(label).nonempty(),
-  families: z.array(z.strictObject({ family: label, sessions: count.min(5).multipleOf(5) }))
+  families: z.array(z.strictObject({ family: label, sessions: count.min(5) }))
     .refine(rows => new Set(rows.map(row => row.family)).size === rows.length),
 }).refine(row => {
   const ids = new Set(row.listedFamilies.map(name => name.toLowerCase()))
