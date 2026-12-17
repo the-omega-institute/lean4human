@@ -838,6 +838,7 @@ async fn update_pull_access(
     Ok(())
 }
 
+// verus-boundary 73d828c2d9b0353016d64141435ce6d678935c4d714a6e2c1636f041ee63c070 Builds the MongoDB lookup on the repository and stage index, capped at two matching rows.
 fn repository_rows(
     problems: &Collection<Document>,
     repository: u64,
@@ -852,6 +853,7 @@ fn repository_rows(
         .limit(2)
 }
 
+// verus-boundary 93c87f87b2e80d1025429b7ada2d7486ce74b0c62ab09f8414885543f757e617 Opens the indexed MongoDB collection and reads the cursor, reporting an ambiguous registration on a second match.
 async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>> {
     let mut rows = repository_rows(app.store.problems().await?, repository).await?;
     let first = rows.try_next().await?;
