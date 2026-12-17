@@ -260,6 +260,10 @@ async fn empty_work_search_reads_sources_once_across_the_page_boundary() {
         ids.sort_unstable();
         let order = db.collection::<Document>("paperWorkOrder");
         for phase in ["cold", "warm", "repeat"] {
+            // Separate measurements across the one-second catalog admission windows.
+            if rows == 10_000 && phase != "cold" {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
             if phase == "warm" {
                 Page {
                     url: server.url.join(&format!("{WORKS}?locale=zh")).unwrap(),
@@ -296,7 +300,10 @@ async fn empty_work_search_reads_sources_once_across_the_page_boundary() {
             assert_eq!(sources, 1, "{rows} {phase}");
             if rows == 10_000 {
                 let mut times = Vec::new();
-                for _ in 0..batches.unwrap() {
+                for batch in 0..batches.unwrap() {
+                    if batch > 0 && batch % 5 == 0 {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
                     for result in join_all((0..8).map(|_| search.read(&client))).await {
                         times.push(result.unwrap().0);
                     }
