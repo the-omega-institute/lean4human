@@ -293,6 +293,20 @@ async fn nyxid_discovery_describes_proxy_calls() {
     )
     .await;
     let paths = &doc["paths"];
+    let upload = "/api/paper-files/{upload}";
+    let put = &paths[upload]["put"];
+    assert_eq!(put["security"], json!([{"NyxIDProxy":[]}]));
+    let content = &put["requestBody"]["content"];
+    assert_eq!(content.as_object().unwrap().len(), 1);
+    // OpenAPI 3.1 describes unencoded binary by media type alone.
+    assert_eq!(content["application/pdf"], json!({}));
+    let prepare = &paths["/api/v1/account/paper-trees/{id}/pdf"]["post"];
+    assert!(
+        prepare["requestBody"]["content"]["application/json"]["schema"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("agentDisclosure"))
+    );
     let policy = "/api/v1/admin/permissions";
     assert!(paths.get(policy).is_none());
     for route in PAPER_ADMIN_READS {
@@ -312,6 +326,10 @@ async fn nyxid_discovery_describes_proxy_calls() {
         200,
     )
     .await;
+    assert_eq!(
+        full["paths"][upload]["put"]["security"],
+        json!([{"BrowserSession":[]},{"NyxIDProxy":[]}])
+    );
     let conditions = full["components"]["schemas"]["ProxyCondition"]["oneOf"]
         .as_array()
         .unwrap();
@@ -6576,7 +6594,7 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
 }
 
 #[path = "paper_community.rs"]
-mod paper_community;
+pub(crate) mod paper_community;
 #[path = "works_distribution.rs"]
 mod works_distribution;
 
