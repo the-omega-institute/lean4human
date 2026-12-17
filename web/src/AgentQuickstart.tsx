@@ -39,7 +39,7 @@ function ResearchSessions({ locale, copy }: { locale: Locale, copy: Record<strin
   const numbers = new Intl.NumberFormat(locale)
   const clock = new Intl.DateTimeFormat(locale, { timeStyle: 'medium', hour12: false })
   const time = (stamp: string) => <time dateTime={stamp}>{clock.format(new Date(stamp))}</time>
-  const names = { gpt: 'GPT', claude: 'Claude', gemini: 'Gemini', deepseek: 'DeepSeek', other: copy.sessionsOther }
+  const names = new Map(sample.listedFamilies.map(name => [name.toLowerCase(), name]))
   return <div className="research-sessions">
     <div className="session-counts">
       <span><Radio size={16} aria-hidden="true" />{copy.sessionsTitle}</span>
@@ -54,7 +54,7 @@ function ResearchSessions({ locale, copy }: { locale: Locale, copy: Record<strin
       {sample.families.length ? <>
         <span>{copy.sessionsModels}</span>
         {sample.families.map(row => <span key={row.family}>
-          {names[row.family]} <strong>{numbers.format(row.sessions)}+</strong>
+          {names.get(row.family)} <strong>{numbers.format(row.sessions)}</strong>
         </span>)}
       </> : <span>{copy.sessionsHidden}</span>}
       {time(sample.familiesObservedAt)}
@@ -62,6 +62,7 @@ function ResearchSessions({ locale, copy }: { locale: Locale, copy: Record<strin
     <details>
       <summary>{copy.sessionsHelp}</summary>
       <p>{copy.sessionsRule}</p>
+      <p><strong>{copy.sessionsListed}</strong> {sample.listedFamilies.join(locale === 'zh' ? '、' : ', ')}</p>
     </details>
   </div>
 }

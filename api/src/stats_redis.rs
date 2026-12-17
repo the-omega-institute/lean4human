@@ -14,7 +14,42 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
 const LEASE: Duration = Duration::from_secs(15);
 const MAX_VOTE_IDS: usize = 64;
 
-pub(crate) const RESEARCH_FAMILIES: [&str; 5] = ["gpt", "claude", "gemini", "deepseek", "other"];
+// Only these labels can become public. Their lowercase names are the wire IDs.
+const RESEARCH_FAMILIES: &[&str] = &[
+    "GPT",
+    "Claude",
+    "Gemini",
+    "DeepSeek",
+    "Qwen",
+    "GLM",
+    "Kimi",
+    "MiniMax",
+    "Grok",
+    "Llama",
+    "Mistral",
+    "Codestral",
+    "Devstral",
+    "Gemma",
+    "Phi",
+    "Command",
+    "Nova",
+    "Nemotron",
+    "Granite",
+    "gpt-oss",
+    "Doubao",
+    "Seed",
+    "ERNIE",
+    "Hunyuan",
+    "Step",
+    "MiMo",
+    "Yi",
+    "InternLM",
+    "Baichuan",
+    "Ling",
+    "Ring",
+    "LongCat",
+    "DeepSeekMath",
+];
 
 #[derive(Clone, Copy)]
 pub(crate) enum ResearchLease {
@@ -51,6 +86,7 @@ pub(crate) struct ResearchPresence {
     pub(crate) waiting: u64,
     pub(crate) observed_at: String,
     pub(crate) families_observed_at: String,
+    pub(crate) listed_families: &'static [&'static str],
     pub(crate) families: Vec<FamilyCount>,
 }
 
@@ -139,7 +175,7 @@ return {now, online, rows}
 "#;
 
 // Numbers of online and working sessions are current. Model families use the
-// first sample in each UTC minute, suppressed and rounded before caching.
+// first sample in each UTC minute, keeping exact counts only for groups of five or more.
 const RESEARCH_SAMPLE: &str = r#"
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
@@ -153,10 +189,10 @@ if snapshot then
 else
     families = {now}
     for i = 4, #KEYS do
-        local rounded = math.floor(count(i) / 5) * 5
-        if rounded > 0 then
+        local sessions = count(i)
+        if sessions >= 5 then
             table.insert(families, ARGV[i - 3])
-            table.insert(families, rounded)
+            table.insert(families, sessions)
         end
     end
     redis.call('SET', KEYS[1], cjson.encode(families), 'PX', 60000 - now % 60000)
@@ -383,16 +419,20 @@ impl SiteRedis {
         self.recent_accounts("review-agents", owner).await
     }
 
-    // verus-boundary 5d7db90f04340a8d9e9308700cf1ac581be8b3599548a9814630a0c0eeb67fc6 Route all per-session and aggregate keys to this deployment's existing Redis hash tag.
+    // verus-boundary 40c63170820acdbb006ceba93bfb0016bc49ec9dbfcafec8a2760912a376240d Route all per-session and aggregate keys to this deployment's existing Redis hash tag.
     fn research_command(&self, script: &str, suffix: &str, route: Option<&str>) -> redis::Cmd {
         let mut cmd = redis::cmd("EVAL");
         cmd.arg(script)
             .arg(3 + RESEARCH_FAMILIES.len() + if route.is_some() { 2 } else { 0 });
         for key in [suffix, "online", "working"]
             .into_iter()
-            .chain(RESEARCH_FAMILIES)
+            .chain(RESEARCH_FAMILIES.iter().copied())
         {
-            cmd.arg(format!("{}:research:{key}", self.channel));
+            cmd.arg(format!(
+                "{}:research:{}",
+                self.channel,
+                key.to_ascii_lowercase()
+            ));
         }
         if let Some(route) = route {
             cmd.arg(format!("{}:research:order", self.channel))
@@ -401,7 +441,7 @@ impl SiteRedis {
         cmd
     }
 
-    // verus-boundary 24604a9a0207110c6a198c0fd9989abfd52a7e19a325f65b67e697ad1b49ce92 Encode the socket operation and invoke the atomic Redis owner check and lease update.
+    // verus-boundary 428caa2742c416539ef5d89587e474d327d03cbe97601659e302181f7778ddcf Encode the socket operation and invoke the atomic Redis owner check and lease update.
     pub(crate) async fn research_lease(
         &self,
         session: Uuid,
@@ -422,22 +462,28 @@ impl SiteRedis {
                     ResearchLease::Release => "release",
                 })
                 .arg(u8::from(working))
-                .arg(family)
-                .arg(&RESEARCH_FAMILIES[..])
+                .arg(
+                    RESEARCH_FAMILIES
+                        .iter()
+                        .copied()
+                        .find(|label| label.eq_ignore_ascii_case(family.trim()))
+                        .unwrap_or(""),
+                )
+                .arg(RESEARCH_FAMILIES)
                 .arg(format!("{}:{}", owner.session, owner.account_ref))
                 .arg(RESEARCH_TTL_MS),
         )
         .await
     }
 
-    // verus-boundary 2491cdbb03fbe8d518384c7a47a314c226354b604cc459c4531496e2d9d80ff1 Decode the two Redis-clock samples into public counts and RFC3339 observation times.
+    // verus-boundary 3482d5b7618207007a1c4f74aac4084a2c4175fe4f1be5b04063e12a022806f3 Decode the two Redis-clock samples into public counts and RFC3339 observation times.
     pub(crate) async fn research_presence(&self) -> RedisResult<ResearchPresence> {
         type Sample = (u64, u64, u64, i64, i64, Vec<(String, u64)>);
         let (online, working, waiting, now, sampled, families): Sample = self
             .execute_as(
                 "presence",
-                self.research_command(RESEARCH_SAMPLE, "families", None)
-                    .arg(&RESEARCH_FAMILIES[..]),
+                self.research_command(RESEARCH_SAMPLE, "families:exact", None)
+                    .arg(RESEARCH_FAMILIES),
             )
             .await?;
         let timestamp = |ms| {
@@ -451,9 +497,19 @@ impl SiteRedis {
             waiting,
             observed_at: timestamp(now)?,
             families_observed_at: timestamp(sampled)?,
+            listed_families: RESEARCH_FAMILIES,
             families: families
                 .into_iter()
-                .map(|(family, sessions)| FamilyCount { family, sessions })
+                // A sample cached during rollout can still contain a retired group.
+                .filter(|(family, _)| {
+                    RESEARCH_FAMILIES
+                        .iter()
+                        .any(|label| label.eq_ignore_ascii_case(family))
+                })
+                .map(|(family, sessions)| FamilyCount {
+                    family: family.to_ascii_lowercase(),
+                    sessions,
+                })
                 .collect(),
         })
     }
@@ -1036,9 +1092,9 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_REDIS_URL"]
-    async fn research_session_public_families_are_opt_in_thresholded_and_rounded() {
+    async fn research_session_public_families_show_exact_counts_from_five() {
         let (a, b) = replicas();
-        for (family, count) in [("gpt", 9), ("claude", 4), ("other", 5), ("undisclosed", 10)] {
+        for (family, count) in [("gpt", 8), ("claude", 4), ("QwEn", 5), ("unlisted", 10)] {
             for _ in 0..count {
                 let owner = activate(&a, "alice", Uuid::new_v4()).await;
                 assert!(a
@@ -1054,11 +1110,11 @@ mod tests {
             }
         }
         let sample = b.research_presence().await.unwrap();
-        assert_eq!(sample.online, 28);
+        assert_eq!(sample.online, 27);
         assert_eq!(
             serde_json::to_value(sample.families).unwrap(),
             serde_json::json!([
-                {"family": "gpt", "sessions": 5}, {"family": "other", "sessions": 5}
+                {"family": "gpt", "sessions": 8}, {"family": "qwen", "sessions": 5}
             ])
         );
         assert_eq!(sample.families_observed_at, sample.observed_at);

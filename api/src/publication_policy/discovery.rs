@@ -214,6 +214,20 @@ pub(crate) fn key_page(id_order: bool, supplement_facets: bool, text: bool) -> b
     id_order && supplement_facets && !text
 }
 
+/// A bounded index window needs a lookahead unless the live query is empty.
+#[cfg_attr(verus_keep_ghost, verus_spec(complete => ensures
+    complete == (unmatched == 0 && (!bounded || returned > limit || empty)),
+))]
+pub(crate) fn complete_window(
+    unmatched: usize,
+    bounded: bool,
+    returned: usize,
+    limit: usize,
+    empty: bool,
+) -> bool {
+    unmatched == 0 && (!bounded || returned > limit || empty)
+}
+
 /// The ordered key page and supplement candidates are disjoint. Recompute
 /// if any counted work stopped matching between the two reads.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures

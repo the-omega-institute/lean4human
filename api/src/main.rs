@@ -342,20 +342,15 @@ impl Application {
         Ok(app)
     }
 }
-// verus-boundary 168b5e420330b067661e6f680f66d3b2bc4c74bf7c4018e6b4273179ee221e1a Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary df2612755fe927565d28d260312013ca0502fe0296bb3639c89f68e61f2b74c5 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
-    let routes = catalog::routes()
-        .route("/api/auth/nyxid/login", get(auth::login))
-        .route(auth::AUTHORIZE_PATH, get(auth::authorize))
-        .route("/api/auth/nyxid/callback", get(auth::callback))
+    let routes = Router::new()
         .route("/api/auth/nyxid/session", get(auth::session))
-        .route("/api/auth/nyxid/logout", post(auth::logout))
         .route("/api/auth/nyxid/service", post(auth::service_setup::start))
         .merge(github::routes())
         .merge(research_org::routes())
         .merge(discussions::routes())
         .merge(agent_disclosures::routes())
-        .merge(problems::routes())
         .merge(votes::routes())
         .merge(publishing::routes())
         .merge(papers::routes(app.paper_trees_paused))
@@ -368,6 +363,13 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route("/api/v1/admin/presence", get(presence::read))
         .route("/api/v1/account/contributions", get(contributions::list))
         .route("/api/v1/account/honors", get(honors::read))
+        .merge(proofs::routes())
+        .route_layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            auth::resume,
+        ))
+        .merge(catalog::routes())
+        .merge(problems::routes())
         .route("/api/v1/contributors/{githubId}", get(contributors::read))
         .route("/api/v1/leaderboard/live", get(live::leaderboard))
         .route("/api/v1/research/live", get(live::research))
@@ -377,7 +379,11 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route("/api/v1/problems/overview/live", get(live::overview))
         .route("/api/v1/problems/hot/live", get(live::hot))
         .route("/api/v1/leaderboard", get(leaderboard::read))
-        .merge(proofs::routes())
+        // Login and logout must also work when the old grant cannot be refreshed.
+        .route("/api/auth/nyxid/login", get(auth::login))
+        .route(auth::AUTHORIZE_PATH, get(auth::authorize))
+        .route("/api/auth/nyxid/callback", get(auth::callback))
+        .route("/api/auth/nyxid/logout", post(auth::logout))
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
         .layer(axum::middleware::from_fn_with_state(

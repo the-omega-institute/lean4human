@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-const family = z.enum(['gpt', 'claude', 'gemini', 'deepseek', 'other'])
+const label = z.string().regex(/^[A-Za-z][A-Za-z0-9-]*$/)
 const count = z.int().nonnegative()
 const timestamp = z.iso.datetime({ offset: true })
 const presence = z.strictObject({
@@ -10,10 +10,14 @@ const presence = z.strictObject({
   observedAt: timestamp,
   // Families use the first sample of the minute, independently of the current totals.
   familiesObservedAt: timestamp,
-  families: z.array(z.strictObject({ family, sessions: count.min(5).multipleOf(5) }))
-    .max(family.options.length)
+  listedFamilies: z.array(label).nonempty(),
+  families: z.array(z.strictObject({ family: label, sessions: count.min(5) }))
     .refine(rows => new Set(rows.map(row => row.family)).size === rows.length),
-}).refine(row => row.online === row.working + row.waiting)
+}).refine(row => {
+  const ids = new Set(row.listedFamilies.map(name => name.toLowerCase()))
+  return row.online === row.working + row.waiting && ids.size === row.listedFamilies.length
+    && row.families.every(group => ids.has(group.family))
+})
 
 export type ResearchPresence = z.infer<typeof presence>
 

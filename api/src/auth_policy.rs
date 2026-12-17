@@ -283,6 +283,45 @@ pub fn grant_expiry(session: u64, now: u64, lifetime: Option<u64>) -> u64 {
     session.min(now.saturating_add(lifetime.unwrap_or(3600)))
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(expiry => ensures
+    expiry >= login, expiry as int <= login as int + 2592000,
+    expiry == u64::MAX || expiry as int == login as int + 2592000,
+))]
+pub fn login_deadline(login: u64) -> u64 {
+    login.saturating_add(30 * 24 * 60 * 60)
+}
+
+/// Allow the two provider calls (8 seconds each) and the database commit.
+/// An abandoned claim never permits a second exchange.
+#[cfg_attr(verus_keep_ghost, verus_spec(active => ensures
+    active == ((now as int - claimed as int) < 30000),
+))]
+pub fn claim_in_flight(claimed: i64, now: i64) -> bool {
+    (now as i128 - claimed as i128) < 30_000
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(expiry => ensures
+    expiry <= deadline, expiry as int <= now as int + 3600,
+    expiry as int <= now as int + lifetime,
+    expiry == deadline || expiry as int == now as int + 3600 || expiry as int == now as int + lifetime,
+))]
+pub fn renewal_end(deadline: u64, now: u64, lifetime: u64) -> u64 {
+    deadline.min(now.saturating_add(lifetime.min(3600)))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (bearer && access_len > 0 && refresh_len > 0 && rotated && lifetime > 0),
+))]
+pub fn rotated_tokens(
+    bearer: bool,
+    access_len: usize,
+    refresh_len: usize,
+    rotated: bool,
+    lifetime: u64,
+) -> bool {
+    exchange_token(bearer, access_len) && refresh_len > 0 && rotated && lifetime > 0
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (bearer && token_length > 0),
 ))]

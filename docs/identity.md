@@ -22,9 +22,16 @@ After signing in to the site, select **Use services with Nyx Assistant** and rev
 
 ### Follow the session from callback to sign-out
 
-The API exchanges the authorization code using PKCE S256, checks state and nonce, and verifies the ID token signature, issuer, audience and expiry. It takes the subject and optional display name from the verified claims, sets an encrypted HttpOnly session cookie and serves the profile through `GET /api/auth/nyxid/session`. The session lasts at most one hour and expires earlier if the ID token does.
+The API exchanges the authorization code using S256 PKCE, checks state and nonce, and verifies the ID token signature, issuer, audience and expiry. `GET /api/auth/nyxid/session` returns the verified subject and optional display name. The browser gets an encrypted HttpOnly cookie. OAuth tokens stay on the server.
 
-The API keeps an encrypted OAuth access grant in MongoDB for organization lookups. It expires when the browser session or access token expires, whichever comes first. **Sign out** deletes the grant and clears this site's session. If grant deletion fails, sign-out returns 503 and can be retried after recovery. Rotating the cookie key invalidates existing browser sessions. [Browser OAuth setup and grant lifetime](../api/oauth.md)
+**How long you stay signed in** depends on what NyxID issues at sign-in.
+
+- If NyxID issues a refresh token and the API saves the encrypted credentials in MongoDB, the cookie expires **30 days after sign-in**. Each successful renewal keeps the original deadline. The first renewal is due when the ID token expires, the access token expires or one hour passes, whichever happens first. After that, each access token is used for at most one hour.
+- Without a refresh token or confirmation that the credentials were saved, sign-in lasts up to one hour and ends sooner if the ID token expires.
+
+The site renews only when a request needs your session. It checks that NyxID still returns the same account ID. You may need to sign in again before day 30. For example, with NyxID's default seven-day refresh token lifetime, returning eight days after the last token was issued is too late. Revoking the current refresh token takes effect here at the next renewal.
+
+Choose **Sign out** to delete this site's grant and clear its cookie. If deletion fails, sign-out returns 503 and you can retry after recovery. Rotating the cookie key invalidates existing browser sessions. [Browser OAuth setup and grant lifetime](../api/oauth.md)
 
 ### Check discussion access
 
