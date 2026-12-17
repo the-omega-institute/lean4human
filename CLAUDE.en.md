@@ -52,7 +52,7 @@ When handing work to a newcomer, start with who did what and what the reader can
 
 ## candidate.isolation
 
-Protect existing work. Use authorized isolated workspaces. For dev, create feature/integration from latest dev; check stability/rule/gate edits in fresh integration first. Pin baseline and net changes; moving checkouts give no fixed evidence. Immediately before authorized deletion, recheck target identity, locks and declared eligibility.
+Protect existing work in an authorized isolated workspace. In the dev workflow, branch from the latest dev and choose by impact. Default to feature/ for a single feature, fix or documentation change that can be verified and shipped independently, including independent parts of cross-repository work. Use a fresh integration/ branch first to validate changes to stability, rules or gates, or to verify changes that must be checked together. A repository name or routine check alone does not determine the branch. Reassess when scope changes. If integration becomes necessary, move the affected changes to a fresh integration/ branch for validation. Run all required checks on either branch. Pin the baseline and net changes. A moving checkout provides no fixed evidence. Immediately before authorized deletion, recheck target identity, locks and declared eligibility.
 
 ## reuse.search
 

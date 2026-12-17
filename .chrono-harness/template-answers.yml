@@ -1,4 +1,4 @@
-_commit: 8877cd0abd3eb5ce58bf7ab7382f26f8e68cb176
+_commit: v0.2.3
 _src_path: gh:chrono-harness/chrono-harness-copier
 check_landed_dependencies: false
 dependabot_auto_merge: true
@@ -86,9 +86,14 @@ release_plan: {}
 repository: "the-omega-institute/lean4human"
 required_check: check
 roadmap_actions_lock: false
+rust_contracts: true
 strict_host_adapters: {}
 tool_install_channels: pinned
 tool_versions:
-    chrono-instructions: v0.1.20
-    chrono-judge-registration: v0.1.43
-    chrono-pr: v0.2.1
+    chrono-ci: v0.1.42
+    chrono-host-release: v0.2.2
+    chrono-instructions: v0.1.23
+    chrono-judge-registration: v0.1.54
+    chrono-judge-workflow: v0.1.17
+    chrono-pr: v0.2.2
+worktree_maintenance: false
