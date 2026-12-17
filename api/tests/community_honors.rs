@@ -2618,6 +2618,53 @@ async fn catalog_scale_10000_problems_indexed_pages() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn catalog_scan_keeps_unread_solutions_during_resolution_backfill() {
+    use futures_util::TryStreamExt;
+    let (_, db) = mongo_fixture().await;
+    let collection = db.collection::<Document>("proofProblems");
+    let ids = [FORMAL, OPEN, CONFLICT, OTHER_FORM];
+    collection
+        .insert_many(
+            ids.iter()
+                .enumerate()
+                .map(|(i, id)| proof_pair(i as u64 + 1, 4, id, "42", &[], "proved").0),
+        )
+        .await
+        .unwrap();
+    collection
+        .create_index(
+            mongodb::IndexModel::builder()
+                .keys(doc! {"stage":1,"resolvedAt":-1,"problemId":-1})
+                .build(),
+        )
+        .await
+        .unwrap();
+    let mut cursor = proofs::catalog_scan(&collection, true)
+        .batch_size(1)
+        .await
+        .unwrap();
+    let first = cursor.try_next().await.unwrap().unwrap();
+    // The startup backfill moves unresolved rows before the cursor in public_resolved_order.
+    collection
+        .update_many(
+            doc! {},
+            vec![doc! {"$set":{"resolvedAt":{"$toDate":"$proofDecision"}}}],
+        )
+        .await
+        .unwrap();
+    let mut rows: Vec<Document> = cursor.try_collect().await.unwrap();
+    rows.push(first);
+    let mut actual: Vec<_> = rows
+        .iter()
+        .map(|row| row.get_str("problemId").unwrap())
+        .collect();
+    actual.sort_unstable();
+    assert_eq!(actual, ids);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn honors_mixed_readers_keep_warm_indexes_during_unrelated_writes() {
     use crate::test_http::public_stats::Replica;
     use futures_util::future::join_all;
