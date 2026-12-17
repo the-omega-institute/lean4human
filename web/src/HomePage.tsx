@@ -53,11 +53,11 @@ function VerifiedExample({ locale, status, example, retry }: { locale: Locale; s
   return <VerifiedRow locale={locale} example={example} />
 }
 
-function VerifiedRow({ locale, example }: { locale: Locale; example: ProblemSummary }) {
+function VerifiedRow({ locale, example, showLocalTime }: { locale: Locale; example: ProblemSummary; showLocalTime?: boolean }) {
   return <li className="home-example">
     <a className="home-problem-title" href={problemHref(locale, example.problemId)}>{example.title}</a>
     <OriginByline locale={locale} literature={example.literature} articleHref={problemHref(locale, example.problemId)} />
-    <InlineInscriptionBadge locale={locale} status={example.status} inscription={example.inscription} />
+    <InlineInscriptionBadge locale={locale} status={example.status} inscription={example.inscription} showLocalTime={showLocalTime} />
     <ProblemContext literature={example.literature} locale={locale} status={example.status} />
     <ProblemTags locale={locale} tags={example.tags} literature={example.literature} />
   </li>
@@ -84,7 +84,7 @@ function LatestResults({ locale }: { locale: Locale }) {
         {t.noMatches} <a className="catalog-text-link" href={catalogHref(locale, allProblems)}>{t.viewAll}</a>
       </p>
       : <ol className="home-example-list">{result.data.problems.map(problem =>
-        <VerifiedRow key={problem.problemId} locale={locale} example={problem} />)}</ol>}
+        <VerifiedRow key={problem.problemId} locale={locale} example={problem} showLocalTime />)}</ol>}
   </section>
 }
 

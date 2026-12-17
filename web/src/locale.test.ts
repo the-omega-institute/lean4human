@@ -686,6 +686,13 @@ test('inscription metadata uses the UTC calendar day and the first 12 SHA charac
   assert.equal(shortSha(proofSha), '0123456789ab')
 })
 
+test('latest inscriptions show the same local date, time to the second and zone across offsets', () => {
+  const local = new Date('2026-12-07T00:15:30Z').toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'long' })
+  assert.equal(inscriptionDate(inscription, 'local-time'), local)
+  assert.equal(inscriptionDate({ verifiedAt: '2026-12-06T19:15:30-05:00' }, 'local-time'), local)
+  assert.notEqual(inscriptionDate({ verifiedAt: '2026-12-07T00:15:31Z' }, 'local-time'), local)
+})
+
 test('catalog list and detail accept the initial status and both terminal outcomes', async () => {
   const signal = new AbortController().signal
   for (const status of ['unproved', 'proved', 'disproved'] as const) {

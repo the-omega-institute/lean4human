@@ -219,9 +219,11 @@ export function validInscription(value: unknown, status: unknown): boolean {
   return typeof githubId === 'string' && typeof login === 'string' && login.length > 0
 }
 
-// The UTC calendar day of the verifying receipt, e.g. 2026-12-07.
-export function inscriptionDate(inscription: Pick<ProofInscription, 'verifiedAt'>) {
-  return new Date(inscription.verifiedAt).toISOString().slice(0, 10)
+const localInscriptionTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' })
+
+export function inscriptionDate(inscription: Pick<ProofInscription, 'verifiedAt'>, format: 'utc-date' | 'local-time' = 'utc-date') {
+  const instant = new Date(inscription.verifiedAt)
+  return format === 'local-time' ? localInscriptionTime.format(instant) : instant.toISOString().slice(0, 10)
 }
 
 export function shortSha(sha: string) {
