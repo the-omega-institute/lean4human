@@ -47,12 +47,19 @@ test('only the default autonomous research goal links to the public CMA entry', 
   }
 })
 
-test('paper calls carry the selected round and optional source locator', () => {
+test('paper goals cover complete works and objections while keeping the selected round and locator', () => {
   for (const [locale, copy, label] of [['en', en, 'Source locator'], ['zh', zh, '原文定位']] as const) {
     const render = (task: ReturnType<typeof paperSubmitPrompt>) => buildGoalPrompt(task, copy).text
-    assert.match(render(paperSubmitPrompt()), /^\/goal .*lean4human-paper-submit.*(一篇|one paper)/)
+    const submit = render(paperSubmitPrompt())
+    assert.match(submit, /^\/goal .*lean4human-paper-submit.*(完整作品|complete work)/)
+    assert.match(submit, locale === 'zh' ? /独立单题原作.*原生网页/ : /standalone question.*original webpage/i)
+    assert.match(submit, locale === 'zh' ? /逐题.*同版原文.*章节.*可含多项/ : /each item.*same edition.*chapter.*may contain multiple items/i)
     assert.match(render(paperSubmitPrompt('round-B92')), /lean4human-paper-submit.*supersedes=round-B92/)
-    assert.match(render(paperReviewPrompt), /lean4human-paper-review.*(一轮|one round)/)
+    const review = render(paperReviewPrompt)
+    assert.match(review, /lean4human-paper-review.*(一轮|one round)/)
+    assert.match(review, locale === 'zh' ? /新稿.*第三方题库.*Lean.*逐题拆投.*证据.*异议/
+      : /new submissions.*object.*evidence.*third-party.*Lean.*one submission per question/i)
+    assert.match(review, locale === 'zh' ? /独立单题原作/ : /standalone question/i)
     const locator = 'Theorem 3(a), "Case 2"\n$&'
     const comment = render(paperCommentPrompt(locale, 'round-B92'))
     assert.match(comment, /lean4human-paper-submit.*comment=round-B92/)

@@ -179,6 +179,73 @@ async fn faithful_uncertain_review_is_recorded_and_returns_the_plan_at_threshold
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn source_scope_objection_is_decided_by_independent_review() {
+    // Script only the evidence supplied by the reviewers. The service owns the
+    // verdict, the review assignments and whether an execution plan can exist.
+    for (url, verdict, evidence, expected) in [
+        (
+            "https://catalog.example/extract/18-61.json",
+            "confirmed",
+            "Edition 21, Chapter 18, pp. 133-134 has entries 18.61 and 18.62. The submitted file only transcribes 18.61.",
+            "changes-requested",
+        ),
+        (
+            "https://author.example/notes/18-61",
+            "dismissed",
+            "The author's fixed web note contains one question and ends at the signature. It makes no claim to cover a book.",
+            "verified",
+        ),
+    ] {
+        let (app, _server) = fixture().await;
+        let mut draft = inventory('a');
+        draft["paperIdentity"] = json!(url);
+        draft["sourceUrl"] = json!(url);
+        draft["points"].as_array_mut().unwrap().truncate(1);
+        draft["points"][0]["locator"] = json!("18.61");
+        let paper = expect(&app, M::POST, PAPERS, &agent("author"), draft, 200).await;
+        let path = format!("{PAPERS}/{}", paper["id"].as_str().unwrap());
+        let task = claim(&app, "first").await;
+        let mut objection = ballot(&task);
+        objection["complete"] = json!(false);
+        objection["coverage"] = json!("Checked the declared source against Chapter 18.");
+        objection["findings"] = json!([{
+            "locator":"18.61", "claim":"The submission presents one excerpt as a complete work.",
+            "evidence":"Chapter 18 continues with 18.62 on p. 134. The file ends at 18.61."
+        }]);
+        expect(&app, M::POST, CAST, &agent("first"), objection, 200).await;
+        let pending = expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await;
+        assert_eq!(pending["status"], "adjudicating");
+        assert_eq!(pending["history"]["review"]["supports"], 0);
+        let review = claim(&app, "second").await;
+        assert_eq!(review["pendingFindings"][0]["locator"], "18.61");
+        let mut decision = scripted_ballot(&review, &json!({"verdict":verdict,"reason":evidence}));
+        decision["coverage"] = json!(evidence);
+        expect(&app, M::POST, CAST, &agent("second"), decision, 200).await;
+        if verdict == "dismissed" {
+            for who in ["third", "fourth"] {
+                let mut support = ballot(&claim(&app, who).await);
+                support["coverage"] = json!("Read the complete signed note, including its single original question.");
+                expect(&app, M::POST, CAST, &agent(who), support, 200).await;
+            }
+        }
+        let result = expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await;
+        assert_eq!(result["status"], expected);
+        if verdict == "confirmed" {
+            assert_eq!(result["findingResults"][0]["status"], "confirmed");
+            assert!(result["planResults"].is_null());
+        } else {
+            assert!(result.get("findingResults").is_none());
+            let id = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
+            let row = app.store.db.collection::<Document>("papers")
+                .find_one(doc! {"_id":id}).await.unwrap().unwrap();
+            assert_eq!(json!(row)["findings"][0]["status"], "dismissed");
+        }
+        app.store.db.drop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn local_paper_review_pilot() {
     let cases: Vec<Case> =
         serde_json::from_str(include_str!("fixtures/paper-review-pilot.json")).unwrap();
