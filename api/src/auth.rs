@@ -1067,15 +1067,16 @@ pub(crate) async fn paper_principal(
     }
     Ok((session.issuer, session.subject, "browser"))
 }
-// verus-boundary b7ad7ba45d68f413430e014fbd3d23204882eef18624b4fbfb80afdf290d7800 Makes the bearer-authenticated HTTP request and translates the response with org_reply before decoding its JSON.
-async fn read_org(a: &App, path: &str, token: &str, membership: bool) -> Result<Value> {
-    let reply = a
-        .http
-        .get(a.org_base.join(path).map_err(|_| ORG_DOWN)?)
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(|_| ORG_DOWN)?;
+// verus-boundary a0ed6692884ca2bcbef480df12d375ee1c050a60654ac6ec6f319e0899aab0c6 Makes the bearer-authenticated HTTP request and translates the response with org_reply before decoding its JSON.
+async fn read_org(
+    a: &App,
+    operation: &'static str,
+    path: &str,
+    token: &str,
+    membership: bool,
+) -> Result<Value> {
+    let url = a.org_base.join(path).map_err(|_| ORG_DOWN)?;
+    let reply = identity::read_headers(&a.http, &url, Some(token), operation, ORG_DOWN).await?;
     match policy::org_reply(reply.status().as_u16(), membership) {
         policy::OrgReply::SignIn => Err(ORG_LOGIN),
         policy::OrgReply::NoMembership => Ok(Value::Null),
@@ -1083,18 +1084,25 @@ async fn read_org(a: &App, path: &str, token: &str, membership: bool) -> Result<
         policy::OrgReply::Unavailable => Err(ORG_DOWN),
     }
 }
-// verus-boundary 2fb7f25e13b87b9d4847918948fd94ddec205f926ec7bc688733f96ec7ca0e40 Fetches the provider's userinfo JSON and requires its subject to match the current user.
+// verus-boundary 51ba7c5666a9c688f80212908d2d36d3047f6a52c20e395da99dc8a1405db81c Fetches the provider's userinfo JSON and requires its subject to match the current user.
 async fn verify_userinfo(a: &App, user: &User, token: &str) -> Result<Value> {
-    let profile = read_org(a, "/oauth/userinfo", token, false).await?;
+    let profile = read_org(a, "userinfo", "/oauth/userinfo", token, false).await?;
     if profile["sub"] != user.subject {
         return Err(BAD);
     }
     Ok(profile)
 }
 
-// verus-boundary 4f9fa4b68a2b2da9eb614157fe4dc801c09459e6f16f8913bade918f9034488b Fetches the matching organization's live membership from the provider and decodes its role with known_role.
+// verus-boundary 1140a1016a3466ebd049e9bf9d89a977db455192379436190545af4c37bad966 Fetches the matching organization's live membership from the provider and decodes its role with known_role.
 async fn org_role(a: &App, id: &str, token: &str) -> Result<Option<String>> {
-    let row = read_org(a, &format!("/api/v1/orgs/{id}/authorization"), token, true).await?;
+    let row = read_org(
+        a,
+        "org_role",
+        &format!("/api/v1/orgs/{id}/authorization"),
+        token,
+        true,
+    )
+    .await?;
     if row.is_null() {
         return Ok(None);
     }
@@ -1169,7 +1177,7 @@ pub(crate) async fn monitoring_administrator(a: &App, h: &HeaderMap, org: &str) 
     Ok(subject)
 }
 
-// verus-boundary 874847fb8b5f412eedd0b6fc244b681c8d94b06dbc6e8d1f7c868a74861d69ad Verifies the delegation and fetches the exact live administrator membership for an already authenticated proxy assertion.
+// verus-boundary fbacbad6b544681cc94c36778b7a749f1e00a7939d320f7de5643462592b5ec5 Verifies the delegation and fetches the exact live administrator membership for an already authenticated proxy assertion.
 async fn verified_grant_administrator<'a>(
     a: &'a App,
     org: &str,
@@ -1211,7 +1219,7 @@ async fn verified_grant_administrator<'a>(
     if !trusted_delegation {
         return Err(DENIED);
     }
-    let profile = read_org(a, "/api/v1/users/me", delegation, true).await?;
+    let profile = read_org(a, "profile", "/api/v1/users/me", delegation, true).await?;
     current_administrator(
         a,
         org,
@@ -1224,7 +1232,7 @@ async fn verified_grant_administrator<'a>(
     Ok((&provider.issuer, subject.to_owned()))
 }
 
-// verus-boundary 785d4ab7555b6eb99470e2d5186b44d941e001927fff30044499db27cccbd629 Fetch the current exact organization membership for a verified delegation and bind the returned identity, role and revocation to the checked profile.
+// verus-boundary 2e3e03a35b1aee1af7853b9ade5dfce33a6c8345c8d949390585339571df11db Fetch the current exact organization membership for a verified delegation and bind the returned identity, role and revocation to the checked profile.
 async fn current_administrator(
     a: &App,
     org: &str,
@@ -1235,6 +1243,7 @@ async fn current_administrator(
 ) -> Result<()> {
     let membership = read_org(
         a,
+        "membership",
         &format!("/api/v1/orgs/{org}/members/{subject}/authorization"),
         delegation,
         true,
@@ -1302,7 +1311,7 @@ impl Actor {
         }
     }
 
-    // verus-boundary 33c34333dc5349958f30b985596f4038cf29930d5f3580b040c81987c5295e7b Fetches the named account over authenticated HTTP and passes the returned identity, owner, purpose and status into service_owner.
+    // verus-boundary 762ffa073a5499b4c1aedba12eb5446acb8e4968b1122387acb94fa8a9922d20 Fetches the named account over authenticated HTTP and passes the returned identity, owner, purpose and status into service_owner.
     pub(crate) async fn verify_service_account_owner(
         &self,
         a: &App,
@@ -1312,6 +1321,7 @@ impl Actor {
         let token = self.verified_token(a).await?;
         let account = read_org(
             a,
+            "service_account",
             &format!("/api/v1/admin/service-accounts/{subject}"),
             &token,
             true,
@@ -1384,7 +1394,7 @@ impl Actor {
     }
 
     /// Resolve the current person's direct membership, including rejoin time.
-    // verus-boundary 01cd5a80d947094091c45c77b71b61d614a3e7d4225497052da3b53b8dc02d62 Read membership authorization evidence with the verified browser token for this exact principal.
+    // verus-boundary e0f78910071da402b3d45be1fdf937ce36608927638b72f38e2ec1884718c6b3 Read membership authorization evidence with the verified browser token for this exact principal.
     pub(crate) async fn own_membership(&self, a: &App, org: &str) -> Result<Value> {
         let subject = &self.user.subject;
         if !org_id(org) || !org_id(subject) || org == subject {
@@ -1393,6 +1403,7 @@ impl Actor {
         let token = self.verified_token(a).await?;
         read_org(
             a,
+            "membership",
             &format!("/api/v1/orgs/{org}/members/{subject}/authorization"),
             &token,
             true,
@@ -1400,10 +1411,17 @@ impl Actor {
         .await
     }
 
-    // verus-boundary 5228ce878a952567ef5c3f9a41cf430823d756f84800de15680a037ff31d1d59 Checks delegated accounts with delegated_profile, loads browser grants when needed, and verifies other token subjects through provider userinfo.
+    // verus-boundary 5ecee8b63db312e73c6e7c9d438bffba9324f37511b772a306aa7755a48af43c Checks delegated accounts with delegated_profile, loads browser grants when needed, and verifies other token subjects through provider userinfo.
     async fn verified_token(&self, a: &App) -> Result<String> {
         if let Some(ProxyCredential::Delegated(token)) = &self.token {
-            let account = read_org(a, "/api/v1/users/me/authorization", token, true).await?;
+            let account = read_org(
+                a,
+                "authorization",
+                "/api/v1/users/me/authorization",
+                token,
+                true,
+            )
+            .await?;
             if !policy::delegated_profile(
                 account["id"] == self.user.subject,
                 account["is_active"] == true,
@@ -1424,9 +1442,16 @@ impl Actor {
     pub async fn organizations(&self, a: &App) -> Result<Vec<Value>> {
         self.organization_rows(a, false).await
     }
-    // verus-boundary 60bdf37ebe7ec47413c21f556dd1d6a3e0db2b6a8cb5dbf460a779b938077e7d Decode the verified NyxID organization list and optionally include avatar data for administrator settings.
+    // verus-boundary e306f6f30a7d24e87c014fdca89474668e7d64a88d127d7a9356527d234877f5 Decode the verified NyxID organization list and optionally include avatar data for administrator settings.
     pub(crate) async fn organization_rows(&self, a: &App, with_avatar: bool) -> Result<Vec<Value>> {
-        let data = read_org(a, "/api/v1/orgs", &self.verified_token(a).await?, false).await?;
+        let data = read_org(
+            a,
+            "orgs",
+            "/api/v1/orgs",
+            &self.verified_token(a).await?,
+            false,
+        )
+        .await?;
         data["orgs"]
             .as_array()
             .ok_or(ORG_DOWN)?
