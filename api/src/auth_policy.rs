@@ -135,6 +135,14 @@ pub fn refresh_jwks(age_secs: u64, missing_key: bool) -> bool {
     age_secs >= 300 || (missing_key && age_secs >= 5)
 }
 
+/// Only a stalled first identity GET may consume the remaining time.
+#[cfg_attr(verus_keep_ghost, verus_spec(retry => ensures
+    retry == (attempt == 1 && header_timeout && time_left),
+))]
+pub fn retry_identity_get(attempt: u8, header_timeout: bool, time_left: bool) -> bool {
+    attempt == 1 && header_timeout && time_left
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (elapsed.is_none() || (elapsed matches Some(age) && age >= 5)),
 ))]
