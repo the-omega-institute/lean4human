@@ -39,6 +39,8 @@
     {"path": ".chrono-harness/ci/github.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/config.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-contract-inventory"}], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/install-tools.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": []},
+    {"path": ".chrono-harness/installer/fetch.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": []},
+    {"path": ".chrono-harness/installer/request.json", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": []},
     {"path": ".chrono-harness/judges.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/licenses/methodology-attribution.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/licenses/methodology-attribution.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
