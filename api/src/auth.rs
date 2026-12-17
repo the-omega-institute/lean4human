@@ -40,7 +40,7 @@ pub struct Browser {
     key: aead::LessSafeKey,
     provider: OnceCell<Provider>,
     keys: Keys,
-    renewal_locks: [tokio::sync::Mutex<()>; 256],
+    renewal_locks: Box<[tokio::sync::Mutex<()>]>,
 }
 #[derive(Deserialize)]
 struct Provider {
@@ -111,7 +111,7 @@ fn cookie(r: &mut Response, value: String) {
         .append(SET_COOKIE, value.parse().expect("ASCII cookie"));
 }
 impl Browser {
-    // verus-boundary 890b155b4fc4fbff4a2b0f144f08ae2de99dea640ae3516f0e44832539c0156b Reads environment settings, parses endpoints through trusted_endpoint, selects cookie_flags for the parsed origin, and constructs the ring AES key from base64.
+    // verus-boundary 8b371ff55228e1faa1010ee5eeee81405671bf377a466fb86c70541c5a7b719a Reads environment settings, parses endpoints through trusted_endpoint, selects cookie_flags for the parsed origin, and constructs the ring AES key from base64.
     pub fn new(env: &Settings) -> std::result::Result<Option<Self>, Box<dyn Error>> {
         if !env.keys().any(|k| k.starts_with("NYXID_OAUTH_")) {
             return Ok(None);
@@ -143,7 +143,7 @@ impl Browser {
             key: aead::LessSafeKey::new(key),
             provider: OnceCell::new(),
             keys: Keys::new(),
-            renewal_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
+            renewal_locks: (0..=u8::MAX).map(|_| tokio::sync::Mutex::new(())).collect(),
         }))
     }
     // verus-boundary ec13a7b59f4e23826e743dca6632bef1eb21d72d5b106c63029a90b6d4d756c0 Fetches the discovery JSON in a Tokio OnceCell and validates the issuer, authorization endpoint, token endpoint and JWKS URL individually through endpoint/trusted_endpoint; any invalid URL aborts initialization.
