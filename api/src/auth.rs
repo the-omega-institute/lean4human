@@ -40,6 +40,7 @@ pub struct Browser {
     key: aead::LessSafeKey,
     provider: OnceCell<Provider>,
     keys: Keys,
+    renewal_locks: Box<[tokio::sync::Mutex<()>]>,
 }
 #[derive(Deserialize)]
 struct Provider {
@@ -110,7 +111,7 @@ fn cookie(r: &mut Response, value: String) {
         .append(SET_COOKIE, value.parse().expect("ASCII cookie"));
 }
 impl Browser {
-    // verus-boundary b9035b68e2cbb9ea7b07fc86767db08736229b8e3953b484cbf9d6897090397d Reads environment settings, parses endpoints through trusted_endpoint, selects cookie_flags for the parsed origin, and constructs the ring AES key from base64.
+    // verus-boundary 8b371ff55228e1faa1010ee5eeee81405671bf377a466fb86c70541c5a7b719a Reads environment settings, parses endpoints through trusted_endpoint, selects cookie_flags for the parsed origin, and constructs the ring AES key from base64.
     pub fn new(env: &Settings) -> std::result::Result<Option<Self>, Box<dyn Error>> {
         if !env.keys().any(|k| k.starts_with("NYXID_OAUTH_")) {
             return Ok(None);
@@ -142,6 +143,7 @@ impl Browser {
             key: aead::LessSafeKey::new(key),
             provider: OnceCell::new(),
             keys: Keys::new(),
+            renewal_locks: (0..=u8::MAX).map(|_| tokio::sync::Mutex::new(())).collect(),
         }))
     }
     // verus-boundary ec13a7b59f4e23826e743dca6632bef1eb21d72d5b106c63029a90b6d4d756c0 Fetches the discovery JSON in a Tokio OnceCell and validates the issuer, authorization endpoint, token endpoint and JWKS URL individually through endpoint/trusted_endpoint; any invalid URL aborts initialization.
@@ -348,10 +350,11 @@ pub async fn authorize(
 struct Tokens {
     id_token: String,
     access_token: String,
+    refresh_token: Option<String>,
     expires_in: Option<u64>,
     token_type: String,
 }
-// verus-boundary df9bf9669e0e23d6e58a5c4db1cd47a57cbe8342605c73a1ff569612cf8f7afa Posts to the OAuth provider, reads cryptographically signed claims, checks OIDC values, stores the encrypted MongoDB grant, and issues the session using exchange_token, login_subject, login_claims, session_end and grant_expiry. display_chars selects at most the first 120 Unicode scalar values of the signed name.
+// verus-boundary 0389c4ea48ec771ebfbcf664cc1549a7ea6283d0eeb9e79a29cce713b6b63ce0 Posts to the OAuth provider, reads cryptographically signed claims, checks OIDC values, stores the encrypted MongoDB grant, and issues the session using exchange_token, login_subject, login_claims, session_end and grant_expiry. display_chars selects at most the first 120 Unicode scalar values of the signed name.
 async fn exchange(
     a: &App,
     b: &Browser,
@@ -433,20 +436,34 @@ async fn exchange(
     let id = secret();
     let exp = policy::grant_expiry(until, now, tok.expires_in);
     let cipher = b.seal(&format!("grant:{sub}:{id}"), tok.access_token, exp);
-    let grant=async{a.store.grants().await?.insert_one(doc!{"_id":&id,"subject":sub,"ciphertext":cipher,"expiresAt":DateTime::from_millis(exp as i64 *1000)}).await?;Ok::<_,ApiError>(id)}.await.ok();
-    Ok(b.cookie(
-        "session",
-        &b.seal(
+    let mut row = doc! {"_id":&id,"subject":sub,"ciphertext":cipher,"expiresAt":timestamp(exp)};
+    let deadline = policy::login_deadline(now);
+    let refresh = tok.refresh_token.filter(|s| !s.trim().is_empty());
+    if let Some(token) = &refresh {
+        row.insert(
+            "refresh",
+            b.seal(&format!("refresh:{sub}:{id}"), token, deadline),
+        );
+        row.insert("renewAfter", timestamp(exp));
+        row.insert("expiresAt", timestamp(deadline));
+    }
+    let stored = match a.store.grants().await {
+        Ok(grants) => grants.insert_one(row).await.is_ok(),
+        Err(_) => false,
+    };
+    let session = Session {
+        user,
+        grant: stored.then_some(id),
+        issuer: Some(p.issuer.clone()),
+    };
+    if stored && refresh.is_some() {
+        return Ok(b.cookie(
             "session",
-            Session {
-                user,
-                grant,
-                issuer: Some(p.issuer.clone()),
-            },
-            until,
-        ),
-        until - now,
-    ))
+            &b.seal("resume", (session, deadline), deadline),
+            deadline - now,
+        ));
+    }
+    Ok(b.cookie("session", &b.seal("session", session, until), until - now))
 }
 // verus-boundary 907b7d8843571cf758fd4cf8dd3fc259450b7916eddca88f4dede8df1412ddd0 Reads the backwards-compatible four-field LoginFlow and maps login_reply, its destination flag and the OAuth exchange to redirects.
 pub async fn callback(
@@ -538,13 +555,253 @@ fn encoded_subject(subject: &str) -> String {
         .collect()
 }
 
+const RENEW_DOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "session_unavailable");
+
+// verus-boundary 22fd8f218fcd9297afc45d5601d420faa75f8aae3b24b7d2498714ad9ba075e8 Converts the bounded Unix deadline to a BSON UTC date.
+fn timestamp(seconds: u64) -> DateTime {
+    DateTime::from_millis((seconds * 1000) as i64)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Rotation {
+    access_token: String,
+    refresh_token: String,
+    expires_in: u64,
+    token_type: String,
+}
+
+impl Browser {
+    // verus-boundary c79a0ebbc95fa711bf4023ae3207d85d14cac8d7a500b18c008606af8226bf8a Opens only the resume purpose from the single browser cookie.
+    fn resume_cookie(&self, headers: &HeaderMap) -> Option<(Session, u64)> {
+        self.open("resume", self.cookie_value(headers, "session")?)
+    }
+
+    // verus-boundary f78aeb21a6d0be7d6446c6cd321ed71506424c63aa591524ad04408f80c54ac9 Exchanges the claimed token with NyxID, validates rotated_tokens and compares the live userinfo subject.
+    async fn rotate(
+        &self,
+        a: &App,
+        provider: &Provider,
+        refresh: &str,
+    ) -> Result<Option<Rotation>> {
+        let response = a
+            .http
+            .post(provider.token_endpoint.clone())
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("client_id", &self.client),
+                ("client_secret", &self.secret),
+                ("refresh_token", refresh),
+            ])
+            .send()
+            .await
+            .map_err(|_| RENEW_DOWN)?;
+        if response.status() == StatusCode::BAD_REQUEST {
+            let error: Value = response.json().await.map_err(|_| RENEW_DOWN)?;
+            if error["error"] == "invalid_grant" {
+                return Ok(None);
+            }
+            return Err(RENEW_DOWN);
+        }
+        let token: Rotation = response
+            .error_for_status()
+            .map_err(|_| RENEW_DOWN)?
+            .json()
+            .await
+            .map_err(|_| RENEW_DOWN)?;
+        if !policy::rotated_tokens(
+            token.token_type.eq_ignore_ascii_case("bearer"),
+            token.access_token.trim().len(),
+            token.refresh_token.trim().len(),
+            token.refresh_token != refresh,
+            token.expires_in,
+        ) {
+            return Ok(None);
+        }
+        Ok(Some(token))
+    }
+
+    // verus-boundary 42f638c01110e2e4a6a52e338fa82c204a828855c1d416be44fd46ac3ad498de Checks the rotated access token against the provider userinfo subject before admitting a renewal.
+    async fn confirm_rotation(
+        &self,
+        a: &App,
+        provider: &Provider,
+        sub: &str,
+        token: &Rotation,
+    ) -> Result<bool> {
+        let url = provider
+            .token_endpoint
+            .join("/oauth/userinfo")
+            .map_err(|_| RENEW_DOWN)?;
+        let profile: Value = a
+            .http
+            .get(url)
+            .bearer_auth(&token.access_token)
+            .send()
+            .await
+            .map_err(|_| RENEW_DOWN)?
+            .error_for_status()
+            .map_err(|_| RENEW_DOWN)?
+            .json()
+            .await
+            .map_err(|_| RENEW_DOWN)?;
+        Ok(profile["sub"] == sub)
+    }
+
+    // verus-boundary a2a999b127b24fe07575f274506086d4a2599444d87874bb8ddf061f6cffcfc6 Reads and conditionally claims one MongoDB grant, uses claim_in_flight and renewal_end, then publishes only for the same owner.
+    async fn resume_grant(&self, a: &App, session: &Session, deadline: u64) -> Result<bool> {
+        let id = session.grant.as_deref().ok_or(LOGIN)?;
+        let sub = &session.user.subject;
+        let provider = self.provider(&a.http).await.map_err(|_| RENEW_DOWN)?;
+        if session.issuer.as_deref() != Some(provider.issuer.as_str()) {
+            return Ok(false);
+        }
+        let grants = a.store.grants().await.map_err(|_| RENEW_DOWN)?;
+        let filter = doc! {"_id":id, "subject":sub, "expiresAt":timestamp(deadline)};
+        let Some(row) = grants
+            .find_one(filter.clone())
+            .projection(doc! {"_id":0, "renewAfter":1})
+            .await
+            .map_err(|_| RENEW_DOWN)?
+        else {
+            return Ok(false);
+        };
+        let due = *row.get_datetime("renewAfter").map_err(|_| RENEW_DOWN)?;
+        if due > DateTime::now() {
+            return Ok(true);
+        }
+        // Serialize only expired grants locally. MongoDB arbitrates across replicas.
+        let stripe = id.as_bytes().first().copied().ok_or(LOGIN)?;
+        let _guard = self.renewal_locks[stripe as usize].lock().await;
+        let mut claim = filter.clone();
+        claim.insert("renewAfter", due);
+        claim.insert("claim", doc! {"$exists":false});
+        let claim_id = secret();
+        let started = now();
+        if !policy::unexpired(deadline, started) {
+            return Ok(false);
+        }
+        // Consume before sending. Even a lost response cannot cause token replay.
+        let take = doc! {
+            "$unset":{"refresh":"", "pending":""}, "$set":{"claim":&claim_id,"claimedAt":timestamp(started)}
+        };
+        let Some(previous) = grants
+            .find_one_and_update(claim, take)
+            .projection(doc! {"refresh":1, "pending":1})
+            .await
+            .map_err(|_| RENEW_DOWN)?
+        else {
+            let Some(current) = grants.find_one(filter).await.map_err(|_| RENEW_DOWN)? else {
+                return Ok(false);
+            };
+            if let Ok(claimed) = current.get_datetime("claimedAt") {
+                if policy::claim_in_flight(
+                    claimed.timestamp_millis(),
+                    DateTime::now().timestamp_millis(),
+                ) {
+                    return Err(RENEW_DOWN);
+                }
+                return Ok(false);
+            }
+            return Ok(
+                *current.get_datetime("renewAfter").map_err(|_| RENEW_DOWN)? > DateTime::now()
+            );
+        };
+        let purpose = format!("refresh:{sub}:{id}");
+        let mut owner = filter;
+        owner.insert("claim", claim_id);
+        let pending = format!("pending:{sub}:{id}");
+        let (token, end) = if let Ok(sealed) = previous.get_str("pending") {
+            let Some(pair) = self.open::<(Rotation, u64)>(&pending, sealed) else {
+                grants.delete_one(owner).await.map_err(|_| RENEW_DOWN)?;
+                return Ok(false);
+            };
+            pair
+        } else {
+            let refresh: String = self
+                .open(
+                    &purpose,
+                    previous.get_str("refresh").map_err(|_| RENEW_DOWN)?,
+                )
+                .ok_or(RENEW_DOWN)?;
+            match self.rotate(a, provider, &refresh).await {
+                Ok(Some(token)) => {
+                    let end = policy::renewal_end(deadline, started, token.expires_in);
+                    (token, end)
+                }
+                other => {
+                    grants.delete_one(owner).await.map_err(|_| RENEW_DOWN)?;
+                    return other.map(|_| false);
+                }
+            }
+        };
+        let confirmed = match self.confirm_rotation(a, provider, sub, &token).await {
+            Ok(same_user) => same_user,
+            Err(error) => {
+                // Retry only the read-only identity check, never the token exchange.
+                let sealed = self.seal(&pending, (token, end), end);
+                grants
+                    .update_one(
+                        owner,
+                        doc! {
+                            "$set":{"pending":sealed}, "$unset":{"claim":"","claimedAt":""}
+                        },
+                    )
+                    .await
+                    .map_err(|_| RENEW_DOWN)?;
+                return Err(error);
+            }
+        };
+        if !confirmed || !policy::unexpired(end, now()) {
+            grants.delete_one(owner).await.map_err(|_| RENEW_DOWN)?;
+            return Ok(false);
+        }
+        let updated = grants
+            .update_one(
+                owner,
+                doc! {
+                    "$set":{
+                        "ciphertext":self.seal(&format!("grant:{sub}:{id}"),token.access_token,end),
+                        "refresh":self.seal(&purpose,token.refresh_token,deadline),
+                        "renewAfter":timestamp(end)
+                    },
+                    "$unset":{"claim":"","claimedAt":""}
+                },
+            )
+            .await
+            .map_err(|_| RENEW_DOWN)?;
+        Ok(updated.matched_count == 1)
+    }
+}
+
+// A long-lived credential cannot be opened by any ordinary session reader.
+// Only this request receives a short envelope, never the client.
+// verus-boundary 5ae7c30980bf7021ef377d998e88ea1b3605a658a046c42571d7993298f4aed8 Exchanges an authenticated resume cookie for a short request-local session header after checking the grant.
+pub async fn resume(
+    State(a): State<App>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response> {
+    if let Some(b) = &a.browser {
+        if let Some((session, deadline)) = b.resume_cookie(request.headers()) {
+            if b.resume_grant(&a, &session, deadline).await? {
+                let value = b.seal("session", session, deadline.min(now() + 60));
+                let cookie = format!("{}session={value}", b.cookie_flags.prefix);
+                request
+                    .headers_mut()
+                    .insert("cookie", cookie.parse().map_err(|_| RENEW_DOWN)?);
+            }
+        }
+    }
+    Ok(next.run(request).await)
+}
+
 pub(crate) struct VerifiedBrowserSession {
     pub issuer: String,
     pub subject: String,
     pub fingerprint: String,
 }
 
-// verus-boundary 8bf288db40389a90d8b43d46f00144e9390e2069094f1d073f58d599151a1bd7 Applies cookie_session_allowed, opens the issuer-bound session and compares the expected-subject header before hashing the source cookie.
+// verus-boundary 1f59c3452f93ebac5f60cc32ea5483fc5e45e3a9f97d9f5ff655c5da9ee503c0 Applies cookie_session_allowed, opens the issuer-bound session and compares the expected-subject header before hashing the stable grant ID or source cookie.
 pub(crate) fn verified_browser_session<'a>(
     app: &'a App,
     headers: &HeaderMap,
@@ -573,7 +830,8 @@ pub(crate) fn verified_browser_session<'a>(
         VerifiedBrowserSession {
             issuer,
             subject,
-            fingerprint: sha256(session_cookie),
+            // Renewed requests get a fresh internal envelope for the same random grant.
+            fingerprint: sha256(session.grant.as_deref().unwrap_or(session_cookie)),
         },
     ))
 }
@@ -588,13 +846,14 @@ pub async fn session(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> 
         json!({"enabled":a.browser.is_some(),"hostedNyxID":a.browser.as_ref().is_some_and(Browser::hosted),"user":s.map(|s|s.user)}),
     ))
 }
-// verus-boundary f48c89586d57337974cff11083162b06f2ffa55b18f69c37dd00d3ae07438843 Checks the HTTP origin and expected account, revokes the exact session grant in MongoDB and expires browser cookies.
+// verus-boundary 7727f689ec23f1807accc657bba148988cdd21f2387450b37777a6ed242e6d66 Checks the HTTP origin and expected account, revokes the exact session grant in MongoDB and expires browser cookies.
 pub async fn logout(State(a): State<App>, h: HeaderMap) -> Result<Response> {
     let mut r = Json(json!({"enabled":a.browser.is_some(),"user":null})).into_response();
-    let session = a
-        .browser
-        .as_ref()
-        .and_then(|b| b.read::<Session>(&h, "session"));
+    let session = a.browser.as_ref().and_then(|b| {
+        b.resume_cookie(&h)
+            .map(|(s, _)| s)
+            .or_else(|| b.read::<Session>(&h, "session"))
+    });
     if let Some(b) = &a.browser {
         b.origin(&h)?;
     }

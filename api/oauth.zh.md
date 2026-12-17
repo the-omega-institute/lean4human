@@ -49,15 +49,41 @@ nyxid developer-app create --name 'My Nyx app' --client-type confidential \
 
 打开 `/zh/account` 完成登录，账户页会显示已核验的账号。本地开发可以使用 `PUBLIC_BASE_URL=http://localhost:5173`，并在测试客户端登记完全相同的回调地址。
 
+## 浏览器会话有效期
+
+如果换发成功后身份查询暂时不可用，API 加密暂存新凭据，返回 503。下次请求只重试身份查询。核对成功前暂停认证，暂存凭据到期后需要重新登录。若换发请求本身的结果无法确认，本站终止此次登录，避免重复使用同一刷新令牌。
+
+保密客户端保留 `openid profile`。NyxID `8248bf96` 的[普通授权码交换与刷新](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/handlers/oauth.rs#L3053-L3111)都会返回刷新令牌，均不要求 `offline_access`。[Broker 分支](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/handlers/oauth.rs#L2892-L2929)会先检查该权限再决定是否向调用方返回刷新令牌。下文的 GitHub 授权有独立的权限要求。
+
+| 凭据 | 固定版 NyxID 源码中的有效期 | 本站 API 的用法 |
+| --- | --- | --- |
+| [ID 令牌](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/crypto/jwt.rs#L1258-L1286) | 3600 秒 | 登录时验证，到期时间限制首段有效期。 |
+| [访问令牌](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/config.rs#L1478-L1483) | `JWT_ACCESS_TTL_SECS` 默认 900 秒 | 以实际返回的 `expires_in` 为准，每段最长一小时。 |
+| [刷新令牌](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/services/token_service.rs#L1138-L1159) | `JWT_REFRESH_TTL_SECS` 默认从每次签发起 604800 秒（七天） | 长期未访问可能在 30 天内就需要重新登录。部署时可调整这两项默认值。 |
+
+回调时，API 将凭据加密存入 MongoDB 的 `discussionOAuthGrants` 集合。加密的 HttpOnly Cookie 保存已核验的个人资料，入库成功时还包含指向授权记录的随机标识。OAuth 令牌只留在服务端。仅在收到非空刷新令牌且确认写入成功后，才签发**登录满 30 天**到期的 Cookie。否则沿用短登录，至 ID 令牌到期或登录满一小时，以较早者为准。短登录下的授权也受访问令牌有效期限制。
+
+对于可续期会话，API 使用前先核对对应记录和截止时间。ID 令牌到期、访问令牌到期、登录满一小时，三者中最早的时刻结束首段有效期。此后首个需要该会话的请求才会触发换发。无人访问时不发请求。
+
+```text
+API 副本 -> MongoDB    同一会话的同一版凭据只领取一次
+         -> NyxID      POST /oauth/token 提交 grant_type=refresh_token、
+                       refresh_token、client_id 和 client_secret
+         -> NyxID      GET /oauth/userinfo 使用新的 Bearer 访问令牌
+            | sub 相同 -> 在 MongoDB 中替换已领取的凭据
+            |             -> 沿用原会话，保持原 30 天截止时间
+            | sub 缺失或不符 -> 拒绝访问
+```
+
+NyxID 换发时不返回新 ID 令牌。API 将 [UserInfo](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/handlers/oauth.rs#L3422-L3449) 返回的 `sub` 与登录时验证的主体比较。写回成功后，新访问令牌到期、换发满一小时或原登录满 30 天，任一条件满足即结束本段有效期。换发结果不确定时不重放。记录丢失或无法确认换发成功时不得认证。MongoDB 通过 TTL 索引另行清理过期记录。
+
+选择**退出登录**会删除本站授权并清除 Cookie，在途换发不能重建已删除的记录。删除失败时返回 503，待 MongoDB 恢复后可重试。上游 [`POST /oauth/revoke`](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/handlers/oauth.rs#L4096-L4134) 可撤销本客户端的当前刷新令牌，本站在[下一次换发](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/handlers/oauth.rs#L7757-L7770)收到 `invalid_grant` 时识别撤销。该撤销接口对未知令牌也会返回 200，普通访问令牌 JWT 不会因此立即失效。
+
 ## 使用组织讨论区
 
-打开**讨论区**并选择自己所属的组织。登录时 API 申请 `openid profile`。加密的 HttpOnly Cookie 保存已验证的主体、可用的显示名称和指向服务端授权记录的随机标识。浏览器会话最长一小时，ID token 提前到期时会话随之结束。
-
-API 将 OAuth 访问令牌加密存入 MongoDB 的 `discussionOAuthGrants` 集合。授权绑定主体、客户端和当前部署，有效期取会话与访问令牌中较早到期者。MongoDB 通过 TTL 索引清理过期记录。API 在使用前检查到期时间，向 `/oauth/userinfo` 核对令牌主体，再向 NyxID 读取当前组织列表或角色。仅含个人资料的旧会话可重新登录以打开组织讨论区。NyxID 无法核验角色时，依赖该角色的操作暂停。[讨论区权限](README.zh.md#讨论空间)
+打开**讨论区**并选择自己所属的组织。API 向 `/oauth/userinfo` 核对访问令牌的主体，再向 NyxID 读取当前组织列表或角色。若短登录缺少可用的授权，请重新登录以打开组织讨论区。NyxID 无法核验角色时，依赖该角色的操作暂停。[讨论区权限](README.zh.md#讨论空间)
 
 你在账户页点击「添加到我的 NyxID」时，API 也使用这份授权核对个人连接，并按需申请托管确认链接。[服务目录登记](README.zh.md#为个人用户开放添加入口)
-
-在账户页选择**退出登录**，会删除服务端授权记录并清除本站浏览器会话。若删除授权时 MongoDB 临时不可用，退出操作会返回 503，待数据库恢复后可重新退出。
 
 ## 绑定 GitHub 账户
 

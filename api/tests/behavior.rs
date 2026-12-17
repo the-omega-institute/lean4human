@@ -2831,67 +2831,9 @@ async fn oidc_login_pkce_org_roles_and_logout() {
    .route("/api/v1/orgs",get(||async{Json(json!({"orgs":[{"id":"org","slug":"Team","your_role":"admin"}]}))}))
    .route("/api/v1/orgs/org/authorization",get({let role=role.clone();move||{let r=role.lock().unwrap().clone();async move{if r=="revoked"{return StatusCode::FORBIDDEN.into_response()}Json(json!({"id":"org","your_role":r})).into_response()}}}));
     let srv = MockServer::start(routes).await;
-    Arc::get_mut(&mut a).unwrap().org_base = srv.url.clone();
-    let b = a.browser.as_ref().unwrap();
-    assert!(b
-        .provider
-        .set(Provider {
-            issuer: "https://identity.example".into(),
-            authorization_endpoint: Url::parse("https://identity.example/authorize").unwrap(),
-            token_endpoint: srv.url.join("token").unwrap(),
-            jwks_uri: srv.url.join("keys").unwrap(),
-            introspection_endpoint: None
-        })
-        .is_ok());
-    let mut login_headers = HeaderMap::new();
-    login_headers.insert("host", "portal.example".parse().unwrap());
-    let (_, reply, _) = call(
-        &a,
-        M::GET,
-        "/api/auth/nyxid/login?lang=zh&returnTo=agent-activity",
-        login_headers,
-        Value::Null,
-    )
-    .await;
-    let start = Url::parse(reply[LOCATION].to_str().unwrap()).unwrap();
-    assert_eq!(start.origin().ascii_serialization(), ORIGIN);
-    assert!(!reply.contains_key(SET_COOKIE));
-    let (_, reply, _) = call(
-        &a,
-        M::GET,
-        &start[url::Position::BeforePath..],
-        HeaderMap::new(),
-        Value::Null,
-    )
-    .await;
-    let url = Url::parse(reply["location"].to_str().unwrap()).unwrap();
-    let q: HashMap<_, _> = url.query_pairs().into_owned().collect();
-    assert_eq!(q["code_challenge_method"], "S256");
-    *params.lock().unwrap() = q.clone();
-    let mut h = HeaderMap::new();
-    let flow = reply["set-cookie"]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap();
-    h.insert("cookie", flow.parse().unwrap());
-    let path = format!("/api/auth/nyxid/callback?code=fixture&state={}", q["state"]);
-    let (_, reply, _) = call(&a, M::GET, &path, h, Value::Null).await;
-    assert_eq!(reply["location"], "/zh/account/agent-activity");
-    let session = reply
-        .get_all(SET_COOKIE)
-        .iter()
-        .map(|v| v.to_str().unwrap())
-        .find(|s| s.starts_with("__Host-chrono-session="))
-        .unwrap();
-    assert!(session.contains("HttpOnly") && session.contains("Secure"));
-    let mut h = HeaderMap::new();
-    h.insert(
-        "cookie",
-        session.split(';').next().unwrap().parse().unwrap(),
-    );
-    h.insert("origin", ORIGIN.parse().unwrap());
+    configure_oidc(&mut a, &srv);
+    let (h, age) = oidc_login(&a, &params).await;
+    assert!((1..=600).contains(&age));
     assert_eq!(
         expect(&a, M::GET, "/api/auth/nyxid/session", &h, Value::Null, 200).await["user"],
         json!({"subject":"alice","name":null})
@@ -2961,6 +2903,577 @@ async fn oidc_login_pkce_org_roles_and_logout() {
         .unwrap()
         .is_none());
     a.store.db.drop().await.unwrap();
+}
+
+fn configure_oidc(a: &mut App, srv: &MockServer) {
+    Arc::get_mut(a).unwrap().org_base = srv.url.clone();
+    let b = a.browser.as_ref().unwrap();
+    assert!(b
+        .provider
+        .set(Provider {
+            issuer: "https://identity.example".into(),
+            authorization_endpoint: Url::parse("https://identity.example/authorize").unwrap(),
+            token_endpoint: srv.url.join("token").unwrap(),
+            jwks_uri: srv.url.join("keys").unwrap(),
+            introspection_endpoint: None
+        })
+        .is_ok());
+}
+
+async fn oidc_login(a: &App, params: &Mutex<HashMap<String, String>>) -> (HeaderMap, u64) {
+    let mut login_headers = HeaderMap::new();
+    login_headers.insert("host", "portal.example".parse().unwrap());
+    let (_, reply, _) = call(
+        a,
+        M::GET,
+        "/api/auth/nyxid/login?lang=zh&returnTo=agent-activity",
+        login_headers,
+        Value::Null,
+    )
+    .await;
+    let start = Url::parse(reply[LOCATION].to_str().unwrap()).unwrap();
+    assert_eq!(start.origin().ascii_serialization(), ORIGIN);
+    assert!(!reply.contains_key(SET_COOKIE));
+    let (_, reply, _) = call(
+        a,
+        M::GET,
+        &start[url::Position::BeforePath..],
+        HeaderMap::new(),
+        Value::Null,
+    )
+    .await;
+    let url = Url::parse(reply["location"].to_str().unwrap()).unwrap();
+    let q: HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(q["code_challenge_method"], "S256");
+    *params.lock().unwrap() = q.clone();
+    let mut h = HeaderMap::new();
+    let flow = reply["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    h.insert("cookie", flow.parse().unwrap());
+    let path = format!("/api/auth/nyxid/callback?code=fixture&state={}", q["state"]);
+    let (_, reply, _) = call(a, M::GET, &path, h, Value::Null).await;
+    assert_eq!(reply["location"], "/zh/account/agent-activity");
+    let session = reply
+        .get_all(SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .find(|s| s.starts_with("__Host-chrono-session="))
+        .unwrap();
+    assert!(session.contains("HttpOnly") && session.contains("Secure"));
+    let age = session
+        .split("; ")
+        .find_map(|part| part.strip_prefix("Max-Age="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut h = HeaderMap::new();
+    h.insert(
+        "cookie",
+        session.split(';').next().unwrap().parse().unwrap(),
+    );
+    h.insert("origin", ORIGIN.parse().unwrap());
+    (h, age)
+}
+
+mod oidc_renewal {
+    use super::*;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+        time::Instant,
+    };
+    use tokio::{sync::Notify, time::timeout};
+
+    const SESSION: &str = "/api/auth/nyxid/session";
+    const MONTH: u64 = 30 * 24 * 3600;
+
+    #[derive(Default, PartialEq)]
+    enum Reply {
+        #[default]
+        Rotate,
+        Hold,
+        InvalidGrant,
+        Unavailable,
+        ProfileInterrupted,
+        WrongSubject,
+    }
+
+    #[derive(Default)]
+    struct ProviderState {
+        params: Mutex<HashMap<String, String>>,
+        reply: Reply,
+        refreshes: AtomicUsize,
+        checks: AtomicUsize,
+        started: Notify,
+        resume: Notify,
+    }
+
+    async fn token(
+        State(p): State<Arc<ProviderState>>,
+        Form(form): Form<HashMap<String, String>>,
+    ) -> Response {
+        assert_eq!(form["client_id"], "client");
+        assert_eq!(form["client_secret"], "test-client-secret");
+        let mut tokens = json!({"token_type":"Bearer","expires_in":300});
+        let version = if form["grant_type"] == "authorization_code" {
+            let q = p.params.lock().unwrap();
+            assert_eq!(form["code"], "fixture");
+            assert_eq!(sha256(&form["code_verifier"]), q["code_challenge"]);
+            tokens["id_token"] = json!(signed(&json!({
+                "iss":"https://identity.example","aud":"client","sub":"alice",
+                "exp":now()+600,"iat":now(),"nonce":q["nonce"]
+            })));
+            0
+        } else {
+            let previous = p.refreshes.fetch_add(1, SeqCst);
+            assert_eq!(form["grant_type"], "refresh_token");
+            assert_eq!(form["refresh_token"], format!("fixture-refresh-{previous}"));
+            if p.reply == Reply::Unavailable {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            if p.reply == Reply::InvalidGrant {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid_grant"})),
+                )
+                    .into_response();
+            }
+            if p.reply == Reply::Hold && previous == 0 {
+                p.started.notify_one();
+                p.resume.notified().await;
+            }
+            previous + 1
+        };
+        tokens["access_token"] = json!(format!("fixture-access-{version}"));
+        tokens["refresh_token"] = json!(format!("fixture-refresh-{version}"));
+        Json(tokens).into_response()
+    }
+
+    async fn userinfo(State(p): State<Arc<ProviderState>>, h: HeaderMap) -> Response {
+        let version = p.refreshes.load(SeqCst);
+        assert_eq!(
+            h["authorization"].to_str().unwrap(),
+            format!("Bearer fixture-access-{version}")
+        );
+        if p.checks.fetch_add(1, SeqCst) == 0 && p.reply == Reply::ProfileInterrupted {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        let sub = if version > 0 && p.reply == Reply::WrongSubject {
+            "bob"
+        } else {
+            "alice"
+        };
+        Json(json!({"sub":sub})).into_response()
+    }
+
+    struct Login {
+        app: App,
+        env: Settings,
+        server: MockServer,
+        provider: Arc<ProviderState>,
+        service: Router,
+        headers: HeaderMap,
+    }
+
+    fn assert_private(text: &str) {
+        assert!(!text.contains("fixture-access-") && !text.contains("fixture-refresh-"));
+    }
+
+    impl Login {
+        async fn new(reply: Reply) -> Self {
+            let provider = Arc::new(ProviderState {
+                reply,
+                ..Default::default()
+            });
+            let server = MockServer::start(
+                Router::new()
+                    .route("/keys", get(jwks))
+                    .route("/token", post(token))
+                    .route("/oauth/userinfo", get(userinfo))
+                    .route(
+                        "/api/v1/orgs",
+                        get(|h: HeaderMap| async move {
+                            assert_eq!(h["authorization"], "Bearer fixture-access-1");
+                            Json(json!({"orgs":[{"id":"org","slug":"Team","your_role":"viewer"}]}))
+                        }),
+                    )
+                    .with_state(provider.clone()),
+            )
+            .await;
+            let mut env = mongo_settings();
+            env.insert("GITHUB_APP_CLIENT_ID".into(), "github-app-client".into());
+            env.insert(
+                "GITHUB_APP_CLIENT_SECRET".into(),
+                "github-app-test-secret".into(),
+            );
+            let mut app = Application::new(defaults(), &env).await.unwrap();
+            configure_oidc(&mut app, &server);
+            let before = now();
+            let (headers, age) = oidc_login(&app, &provider.params).await;
+            assert_eq!(age, MONTH);
+            assert_private(headers["cookie"].to_str().unwrap());
+            let browser = app.browser.as_ref().unwrap();
+            let cookie = browser.cookie_value(&headers, "session").unwrap();
+            let (payload, end): (Value, u64) = browser.open("resume", cookie).unwrap();
+            assert_private(&payload.to_string());
+            assert!((before + MONTH..=now() + MONTH).contains(&end));
+            let service = router(app.clone()).await.unwrap();
+            Self {
+                app,
+                env,
+                server,
+                provider,
+                service,
+                headers,
+            }
+        }
+
+        async fn assert_grant(&self, version: usize) {
+            let browser = self.app.browser.as_ref().unwrap();
+            let (session, deadline) = browser.resume_cookie(&self.headers).unwrap();
+            let id = session.grant.unwrap();
+            let grants = self.app.store.grants().await.unwrap();
+            let row = grants
+                .find_one(doc! {"_id":&id,"subject":"alice"})
+                .await
+                .unwrap()
+                .unwrap();
+            assert_private(&row.to_string());
+            assert_eq!(
+                *row.get_datetime("expiresAt").unwrap(),
+                DateTime::from_millis(deadline as i64 * 1000)
+            );
+            assert!(row.get_datetime("renewAfter").unwrap() > &DateTime::now());
+            for (field, purpose, token) in [
+                ("ciphertext", "grant", "access"),
+                ("refresh", "refresh", "refresh"),
+            ] {
+                let plain: String = browser
+                    .open(
+                        &format!("{purpose}:alice:{id}"),
+                        row.get_str(field).unwrap(),
+                    )
+                    .unwrap();
+                assert_eq!(plain, format!("fixture-{token}-{version}"));
+            }
+        }
+
+        async fn due(&self) {
+            let grants = self.app.store.grants().await.unwrap();
+            let changed = grants
+                .update_one(
+                    doc! {"subject":"alice"},
+                    doc! {"$set":{"renewAfter":DateTime::from_millis(0)}},
+                )
+                .await
+                .unwrap();
+            assert_eq!(changed.modified_count, 1);
+        }
+
+        async fn session(&self, service: &Router) -> (StatusCode, Duration) {
+            let mut request = Request::get(SESSION).body(Body::empty()).unwrap();
+            request.headers_mut().extend(self.headers.clone());
+            let start = Instant::now();
+            let (parts, body) = service.clone().oneshot(request).await.unwrap().into_parts();
+            let bytes = to_bytes(body, 8192).await.unwrap();
+            let elapsed = start.elapsed();
+            assert!(!parts.headers.contains_key(SET_COOKIE));
+            let data: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_private(&data.to_string());
+            if parts.status == StatusCode::OK {
+                assert_eq!(data["user"]["subject"], "alice");
+            } else {
+                assert_eq!(parts.status, StatusCode::SERVICE_UNAVAILABLE);
+                assert!(data.get("user").is_none());
+            }
+            (parts.status, elapsed)
+        }
+
+        async fn signed_in(&self, service: &Router) -> Duration {
+            let (status, elapsed) = self.session(service).await;
+            assert_eq!(status, StatusCode::OK);
+            elapsed
+        }
+
+        async fn anonymous(&self) {
+            let data = expect(&self.app, M::GET, SESSION, &self.headers, Value::Null, 200).await;
+            assert_eq!(data.get("user"), Some(&Value::Null));
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn rotation_preserves_github_flow_and_updates_organization_grant() {
+        let login = Login::new(Reply::Rotate).await;
+        let start = expect(
+            &login.app,
+            M::POST,
+            "/api/auth/github/start?lang=zh&delegate=true&renew=true",
+            &login.headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        let url = Url::parse(start["authorizeUrl"].as_str().unwrap()).unwrap();
+        let state = url
+            .query_pairs()
+            .find(|(name, _)| name == "state")
+            .unwrap()
+            .1;
+        login.due().await;
+        // A provider cancellation consumes the original state without calling GitHub.
+        let callback = format!("/api/auth/github/callback?state={state}&error=access_denied");
+        let (_, reply, _) = call(
+            &login.app,
+            M::GET,
+            &callback,
+            login.headers.clone(),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(reply[LOCATION], "/zh/account?github=cancelled");
+        let context = expect(
+            &login.app,
+            M::GET,
+            "/api/v1/discussions/context",
+            &login.headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(context["organizations"][0]["role"], "viewer");
+        assert_eq!(login.provider.refreshes.load(SeqCst), 1);
+        login.app.store.db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn fixed_expiry_rotation_and_logout_replay() {
+        let login = Login::new(Reply::Rotate).await;
+        login.assert_grant(0).await;
+        login.signed_in(&login.service).await;
+        assert_eq!(login.provider.refreshes.load(SeqCst), 0);
+        login.due().await;
+        login.signed_in(&login.service).await;
+        login.assert_grant(1).await;
+        expect(
+            &login.app,
+            M::POST,
+            "/api/auth/nyxid/logout",
+            &login.headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        let grants = login.app.store.grants().await.unwrap();
+        assert_eq!(grants.count_documents(doc! {}).await.unwrap(), 0);
+        login.anonymous().await;
+        assert_eq!(login.provider.refreshes.load(SeqCst), 1);
+        login.app.store.db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn one_refresh_across_local_waiters_and_replicas() {
+        let login = Login::new(Reply::Hold).await;
+        let mut peer = Application::new(defaults(), &login.env).await.unwrap();
+        configure_oidc(&mut peer, &login.server);
+        let peer_router = router(peer.clone()).await.unwrap();
+        login.signed_in(&peer_router).await;
+        login.due().await;
+        let rivals = async {
+            timeout(Duration::from_secs(5), login.provider.started.notified())
+                .await
+                .unwrap();
+            assert_eq!(
+                login.session(&peer_router).await.0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            expect(&peer, M::GET, "/api/app", &login.headers, Value::Null, 200).await;
+            let local = async {
+                // Keep the very same request pending until NyxID releases the first response.
+                let waiter = login.signed_in(&login.service);
+                tokio::pin!(waiter);
+                assert!(timeout(Duration::from_millis(100), &mut waiter)
+                    .await
+                    .is_err());
+                login.provider.resume.notify_one();
+                waiter.await
+            };
+            local.await;
+        };
+        tokio::join!(login.signed_in(&login.service), rivals);
+        login.signed_in(&peer_router).await;
+        assert_eq!(login.provider.refreshes.load(SeqCst), 1);
+        login.app.store.db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn invalid_grant_and_wrong_subject_end_the_session() {
+        for reply in [Reply::InvalidGrant, Reply::WrongSubject] {
+            let login = Login::new(reply).await;
+            let p = &login.provider;
+            let before = p.checks.load(SeqCst);
+            login.due().await;
+            login.anonymous().await;
+            login.anonymous().await;
+            assert_eq!(p.refreshes.load(SeqCst), 1);
+            assert_eq!(
+                p.checks.load(SeqCst) - before,
+                usize::from(p.reply == Reply::WrongSubject)
+            );
+            login.app.store.db.drop().await.unwrap();
+        }
+    }
+
+    #[test]
+    fn renewal_never_slides_past_the_original_login() {
+        let deadline = policy::login_deadline(100);
+        assert_eq!(deadline, 100 + MONTH);
+        assert_eq!(policy::renewal_end(deadline, 100, 600), 700);
+        assert_eq!(policy::renewal_end(deadline, 100, 7200), 3700);
+        assert_eq!(policy::renewal_end(deadline, deadline - 1, 600), deadline);
+        assert!(!policy::unexpired(deadline, deadline));
+        assert!(!policy::rotated_tokens(true, 10, 10, false, 60));
+        assert!(!policy::rotated_tokens(true, 10, 10, true, 0));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn logout_during_refresh_cannot_revive_access() {
+        let login = Login::new(Reply::Hold).await;
+        login.due().await;
+        let logout = async {
+            timeout(Duration::from_secs(5), login.provider.started.notified())
+                .await
+                .unwrap();
+            expect(
+                &login.app,
+                M::POST,
+                "/api/auth/nyxid/logout",
+                &login.headers,
+                Value::Null,
+                200,
+            )
+            .await;
+            login.provider.resume.notify_one();
+        };
+        tokio::join!(login.anonymous(), logout);
+        login.anonymous().await;
+        assert_eq!(
+            login
+                .app
+                .store
+                .grants()
+                .await
+                .unwrap()
+                .count_documents(doc! {})
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(login.provider.refreshes.load(SeqCst), 1);
+        login.app.store.db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn ambiguous_exchange_is_never_replayed() {
+        let login = Login::new(Reply::Unavailable).await;
+        login.due().await;
+        assert_eq!(
+            login.session(&login.service).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        login.anonymous().await;
+        assert_eq!(login.provider.refreshes.load(SeqCst), 1);
+        login.app.store.db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn retry_only_userinfo_after_successful_exchange() {
+        let login = Login::new(Reply::ProfileInterrupted).await;
+        login.due().await;
+        assert_eq!(
+            login.session(&login.service).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let grants = login.app.store.grants().await.unwrap();
+        let row = grants
+            .find_one(doc! {"subject":"alice"})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_private(&row.to_string());
+        assert!(!row.contains_key("refresh"));
+        login.signed_in(&login.service).await;
+        login.assert_grant(1).await;
+        assert_eq!(login.provider.refreshes.load(SeqCst), 1);
+        assert_eq!(login.provider.checks.load(SeqCst), 2);
+        login.app.store.db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn issuer_change_rejects_current_and_due_logins() {
+        let login = Login::new(Reply::Rotate).await;
+        let mut peer = Application::new(defaults(), &login.env).await.unwrap();
+        configure_oidc(&mut peer, &login.server);
+        Arc::get_mut(&mut peer)
+            .unwrap()
+            .browser
+            .as_mut()
+            .unwrap()
+            .provider
+            .get_mut()
+            .unwrap()
+            .issuer = "https://different.example".into();
+        for due in [false, true] {
+            if due {
+                login.due().await;
+            }
+            let result = expect(&peer, M::GET, SESSION, &login.headers, Value::Null, 200).await;
+            assert_eq!(result["user"], Value::Null);
+        }
+        assert_eq!(login.provider.refreshes.load(SeqCst), 0);
+        login.app.store.db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn session_latency_and_provider_calls() {
+        let login = Login::new(Reply::Rotate).await;
+        let p = &login.provider;
+        for (path, due) in [("regular", false), ("refresh", true)] {
+            let mut samples = Vec::new();
+            let (refreshes, checks) = (p.refreshes.load(SeqCst), p.checks.load(SeqCst));
+            for _ in 0..30 {
+                if due {
+                    login.due().await;
+                }
+                samples.push(login.signed_in(&login.service).await.as_micros());
+            }
+            samples.sort_unstable();
+            let n = samples.len();
+            let refreshes = p.refreshes.load(SeqCst) - refreshes;
+            let checks = p.checks.load(SeqCst) - checks;
+            eprintln!(
+                "oidc_session {}",
+                json!({
+                    "path":path,"n":n,"p95_us":samples[(n * 95).div_ceil(100) - 1],
+                    "refreshes":refreshes,"userinfo":checks
+                })
+            );
+            let expected = if due { n } else { 0 };
+            assert_eq!((refreshes, checks), (expected, expected));
+        }
+        login.app.store.db.drop().await.unwrap();
+    }
 }
 
 #[tokio::test]

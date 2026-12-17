@@ -49,15 +49,41 @@ Move the secrets you need to keep to your secrets manager, then remove the tempo
 
 Open `/en/account` and sign in. The page shows the verified account. For local development, register the exact callback on a test client and set `PUBLIC_BASE_URL=http://localhost:5173`.
 
+## Browser session lifetime
+
+If UserInfo is temporarily unavailable after a successful rotation, the API stores the new credentials encrypted and returns 503. The next request retries only UserInfo. Authentication stays suspended until verification succeeds. If the pending credentials expire or the exchange itself has an unknown outcome, sign in again. The API never replays the original refresh token.
+
+Keep `openid profile` for this confidential client. In NyxID `8248bf96`, the [ordinary authorization code exchange and refresh](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/handlers/oauth.rs#L3053-L3111) both return a refresh token without requiring `offline_access`. The [broker branch](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/handlers/oauth.rs#L2892-L2929) checks that scope before returning a refresh token to the caller. The GitHub grant below has its own scope rules.
+
+| Credential | Lifetime in the pinned NyxID source | How the API uses it |
+| --- | --- | --- |
+| [ID token](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/crypto/jwt.rs#L1258-L1286) | 3,600 seconds | Verify at sign-in and use its expiry to bound the first interval. |
+| [Access token](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/config.rs#L1478-L1483) | `JWT_ACCESS_TTL_SECS` defaults to 900 seconds | Use the returned `expires_in`, capped at one hour per interval. |
+| [Refresh token](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/services/token_service.rs#L1138-L1159) | `JWT_REFRESH_TTL_SECS` defaults to 604,800 seconds (seven days) from each issuance | A long idle period can require a new sign-in before day 30. Deployment settings can change both defaults. |
+
+At callback the API encrypts the credentials in MongoDB's `discussionOAuthGrants`. The encrypted HttpOnly cookie carries the verified profile and, when saved, a random grant reference. OAuth tokens stay on the API. Only a nonempty refresh token and a confirmed insert enable a cookie with a fixed deadline of **30 days from sign-in**. Otherwise, the short login ends at ID token expiry or after one hour, whichever comes first. Any access grant for that short login also ends when its access token expires.
+
+For a renewable session, the API checks the matching record and deadline before use. The first interval ends at the earliest of ID token expiry, access token expiry and one hour after sign-in. The next request needing the session triggers renewal. Idle time causes no requests.
+
+```text
+API replica -> MongoDB    claim this session's credential version once
+            -> NyxID      POST /oauth/token with grant_type=refresh_token,
+                          refresh_token, client_id and client_secret
+            -> NyxID      GET /oauth/userinfo with the new Bearer access token
+               | sub matches -> replace the claimed credentials in MongoDB
+               |                -> same session, same 30-day deadline
+               | missing or different sub -> deny access
+```
+
+NyxID returns no new ID token on refresh. Compare [UserInfo](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/handlers/oauth.rs#L3422-L3449) `sub` with the original verified subject. After a successful write, use the new grant until its access token expires, one hour elapses or the fixed deadline arrives, whichever comes first. An uncertain exchange must not be replayed. A missing record or unconfirmed renewal cannot authorize a request. MongoDB's TTL index cleans up expired records independently.
+
+**Sign out** deletes this site's grant and clears its cookie. A late refresh cannot recreate the record. If deletion fails, retry after MongoDB recovers (HTTP 503). Upstream [`POST /oauth/revoke`](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/handlers/oauth.rs#L4096-L4134) can revoke the current refresh token for its client. The site detects this at the [next exchange](https://github.com/ChronoAIProject/NyxID/blob/8248bf96a143f1bab8115c1d4fba29bac0da9dee/backend/src/handlers/oauth.rs#L7757-L7770) (`invalid_grant`). A 200 response from revocation also covers unknown tokens and does not invalidate an ordinary access JWT immediately.
+
 ## Use organization discussions
 
-Open **Discussions** and select one of your organizations. The API requests `openid profile` at sign-in. Its encrypted HttpOnly cookie holds the verified subject, optional display name and an opaque reference to a server-side grant. The browser session lasts at most one hour and expires sooner if the ID token expires.
-
-The API encrypts the OAuth access token in MongoDB’s `discussionOAuthGrants` collection. The grant is bound to the subject, client and deployment, and expires by the earlier of the session and access-token expiries. MongoDB removes expired records through a TTL index. The API checks expiration before use, verifies the token’s subject at `/oauth/userinfo` and requests the current organization list or role from NyxID. If an earlier session has only a profile, sign in again to use organization spaces. If NyxID cannot verify a role, operations that require it are unavailable. [Discussion permissions](README.md#discussion-spaces)
+Open **Discussions** and select one of your organizations. The API verifies the access token's subject at `/oauth/userinfo` and requests the current organization list or role from NyxID. If your short login lacks a usable grant, sign in again to use organization spaces. If NyxID cannot verify a role, operations that require it are unavailable. [Discussion permissions](README.md#discussion-spaces)
 
 Account also uses this grant when you click **Add to my NyxID**. The API reads your personal connections and requests a hosted confirmation link when needed. [Service registration](README.md#let-people-add-the-deployment-to-their-own-nyxid)
-
-Choose **Sign out** in Account to delete the server-side grant and clear this site's browser session. If MongoDB is temporarily unavailable when deleting the grant, sign-out returns 503 and can be retried after recovery.
 
 ## Link a GitHub account
 
