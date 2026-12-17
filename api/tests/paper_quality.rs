@@ -744,6 +744,101 @@ async fn directory_index_recovers_without_republishing_hidden_works() {
     app.store.db.drop().await.unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires isolated TEST_MONGODB_URI"]
+async fn directory_orders_first_visible_collection_before_paging() {
+    let (app, _server) = fixture_on(mongo_settings()).await;
+    seed(&app, 0, 24).await;
+    let problems = app.store.durable_collection("proofProblems");
+    let collected = |i: i64| DateTime::from_millis(1_700_000_000_000 + i);
+    for i in 0..23 {
+        let time = collected(i.min(21) as i64);
+        problems
+            .update_one(
+                doc! {"workSources.id":work_id(i)},
+                doc! {"$set":{"publishedAt":time}},
+            )
+            .await
+            .unwrap();
+    }
+    // A later citation cannot move the oldest work ahead of new arrivals.
+    let mut duplicate = problems
+        .find_one(doc! {"workSources.id":work_id(0)})
+        .await
+        .unwrap()
+        .unwrap();
+    duplicate.remove("_id");
+    duplicate.insert("problemId", "L4H-20261211-145831-ABCDEF-AnotherCitation");
+    duplicate.insert("publishedAt", collected(100));
+    problems.insert_one(duplicate).await.unwrap();
+    let mut expected = [work_id(21), work_id(22)].to_vec();
+    expected.sort();
+    expected.extend((0..21).rev().map(work_id));
+    expected.push(work_id(23));
+    let headers = HeaderMap::new();
+    let read = |url| expect(&app, M::GET, url, &headers, Value::Null, 200);
+    let first = read(WORKS).await;
+    assert_eq!(first["total"], 24);
+    let cursor = first["nextCursor"].as_str().unwrap();
+    let next_url = format!("{WORKS}?cursor={cursor}");
+    let second = read(&next_url).await;
+    let ids = |page: &Value| {
+        page["works"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|work| work["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&first), expected[..20]);
+    assert_eq!(ids(&second), expected[20..]);
+    assert!(second["nextCursor"].is_null());
+    assert_eq!(
+        ids(&read("/api/v1/paper-works?q=Geometry").await),
+        [work_id(20), work_id(10), work_id(0)]
+    );
+    problems
+        .update_many(
+            doc! {"workSources.id":&expected[19]},
+            doc! {"$set":{"stage":"draft"}},
+        )
+        .await
+        .unwrap();
+    app.store
+        .durable_collection("paperWorkOrder")
+        .drop()
+        .await
+        .unwrap();
+    assert_eq!(ids(&read(&next_url).await), expected[20..]);
+    let papers = app.store.durable_collection("papers");
+    for (i, status) in [(24, "completed"), (25, "withdrawn"), (0, "completed")] {
+        let mut round = doc! {"_id":ObjectId::parse_str(format!("67000000{i:016x}")).unwrap(),
+        "status":status,"pointCount":0,"title":format!("Article {i}"),
+        "paperIdentity":format!("https://doi.org/10.1234/distinct{i}"),"sourceUrl":"https://example.org/scan"};
+        round.insert("workSource", crate::papers::work_sources::round(&round));
+        papers.insert_one(round).await.unwrap();
+    }
+    let mixed = read(WORKS).await;
+    assert_eq!(mixed["total"], 24);
+    assert_eq!(ids(&mixed)[0], work_id(24));
+    assert_eq!(ids(&mixed)[1..], expected[..19]);
+    assert_eq!(
+        ids(&read("/api/v1/paper-works?q=Article").await),
+        [work_id(24), work_id(0)]
+    );
+    let order = app.store.durable_collection("paperWorkOrder");
+    order.delete_many(doc! {}).await.unwrap();
+    app.store
+        .db
+        .run_command(doc! {"collMod":"paperWorkOrder","validator":{"_id":{"$type":"objectId"}}})
+        .await
+        .unwrap();
+    expect(&app, M::GET, WORKS, &headers, Value::Null, 503).await;
+    order.drop().await.unwrap();
+    assert_eq!(read(WORKS).await, mixed);
+    app.store.db.drop().await.unwrap();
+}
+
 async fn original(app: &App, draft: &Value) -> Value {
     let mut invalid = draft.clone();
     invalid["sourceSha256"] = json!("invalid");

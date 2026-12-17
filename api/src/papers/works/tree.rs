@@ -59,7 +59,7 @@ pub(in crate::papers) fn roots(
     ]
 }
 
-// verus-boundary bebc88b27a39c1355ae897b6e481560f8d7da0223100010548f725b23512b128 Converts consenting root editions and their ready receipts to the existing work entity grouping keys.
+// verus-boundary 94b4521769aa8cbe6f21b173c02d17c68d6b61613e9c35055e0227fe2ea9c606 Converts consenting root editions and their ready receipts to the existing work entity grouping keys.
 pub(super) fn entries(locale: &str, work: Option<&str>) -> Vec<Document> {
     let mut stages = roots(work, None, locale);
     stages.extend([
@@ -68,7 +68,7 @@ pub(super) fn entries(locale: &str, work: Option<&str>) -> Vec<Document> {
             "entries":{"$concatArrays":[[{"kind":"edition","key":{"$toString":"$_id"},"status":"$status","title":"$workSource.title"}],
                 {"$map":{"input":"$ready","as":"p","in":{"kind":"problem","key":"$$p.problemId","status":"$$p.status","title":"$$p.title"}}}]}}},
         doc! {"$unwind":"$entries"},
-        doc! {"$project":{"_id":0,"work":1,"confirmed":1,"url":1,"citationKey":1,"label":1,"treeId":1,"revision":1,
+        doc! {"$project":{"_id":0,"work":1,"confirmed":1,"url":1,"citationKey":1,"label":1,"treeId":1,"revision":1,"added":{"$toDate":"$_id"},
             "kind":"$entries.kind","key":"$entries.key","title":"$entries.title","status":"$entries.status","charted":{"$literal":false}}},
     ]);
     stages

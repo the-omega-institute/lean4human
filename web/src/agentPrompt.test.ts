@@ -19,6 +19,9 @@ test('each home goal names the skill, scopes the work and checks stable releases
       const goal = text.split('\n')[0]
       if (mode === 'research') {
         assert.match(goal, /lean4human-auto.*(下一项|next task)/)
+        assert.match(goal, /站内开放问题|open problems on Lean4Human/i)
+        assert.match(goal, /检索.*新旧论文.*猜想.*开放问题|search.*old and new papers.*conjectures.*open questions/i)
+        assert.match(goal, /反例.*停止|counterexamples.*stop/i)
       } else {
         assert.ok(goal.includes('lean4human-prove') && goal.includes('mode=' + mode))
         assert.match(goal, /验证.*PR|verify.*PR/i)

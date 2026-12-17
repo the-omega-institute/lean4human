@@ -374,6 +374,11 @@ export const latestOriginals = {
   tags: [...originalForms, { category: 'status', key: 'proved' }, { category: 'status', key: 'disproved' }],
 } satisfies ProblemFilters
 
+const unansweredOriginals = {
+  literatureSolution: 'unrecorded',
+  tags: [...originalForms, { category: 'status', key: 'unproved' }],
+} satisfies Omit<ProblemFilters, 'q'>
+
 function settledOnly(tags: TagFilter[]) {
   const statuses = tags.filter(tag => tag.category === 'status')
   return statuses.length > 0 && statuses.every(tag => tag.key === 'proved' || tag.key === 'disproved')
@@ -405,9 +410,9 @@ export function problemRoute(url: URL) {
   const explicitScope = [...params.keys()].some(key =>
     key.startsWith('tag.') || ['status', 'background', 'subject', 'literatureSolution'].includes(key))
   if (!explicitScope) {
-    appendTagParams(params, latestOriginals.tags)
-    params.set('literatureSolution', latestOriginals.literatureSolution)
-    if (!params.has('sort')) params.set('sort', latestOriginals.sort)
+    const scope = params.has('sort') ? latestOriginals : unansweredOriginals
+    appendTagParams(params, scope.tags)
+    params.set('literatureSolution', scope.literatureSolution)
   }
   // Keep each legacy subject in its original cross-category OR group.
   const tags: TagFilter[] = []
@@ -500,7 +505,7 @@ export function catalogCollections(available: ProblemTag[]) {
   const classic = available.find(tag => tag.category === 'collection' && tag.key === 'classic-problems')
   const collections: ({ name: string } & Omit<ProblemFilters, 'q'>)[] = [
     { name: 'latestOriginals', ...latestOriginals },
-    { name: 'unansweredOriginals', tags: [...originalForms, { category: 'status', key: 'unproved' }], literatureSolution: 'unrecorded' },
+    { name: 'unansweredOriginals', ...unansweredOriginals },
   ]
   if (classic) collections.push({ name: 'classicProblems', tags: [classic] })
   return collections

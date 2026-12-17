@@ -5753,6 +5753,7 @@ async fn paper_works_scale_and_refresh() {
         .unwrap();
     let mut ids = Vec::new();
     let mut matches = Vec::new();
+    let added = |i: usize| 1_700_000_000_000_i64 + i as i64;
     let mut window = DateTime::now();
     for rows in [350_usize, 2500, 5000, 10000] {
         if rows > 350 && full.is_err() {
@@ -5764,6 +5765,7 @@ async fn paper_works_scale_and_refresh() {
                 let title = if i % 10 == 0 { "Geometry" } else { "Algebra" };
                 let mut row = doc! {
                     "problemId":format!("L4H-20261211-145831-{i:04X}-DistinctArticle"),
+                    "publishedAt":DateTime::from_millis(added(i)),
                     "stage":"ready","title":"Question","revision":1,
                     "publicEvidence":{"status":"unproved","version":1_i64},
                     "tags":[{"category":"source","key":"research-paper"}],
@@ -5785,8 +5787,8 @@ async fn paper_works_scale_and_refresh() {
             }
             problems.insert_many(docs).await.unwrap();
         }
-        ids.sort_unstable();
-        matches.sort_unstable();
+        let newest: Vec<_> = ids.iter().rev().collect();
+        let matching: Vec<_> = matches.iter().rev().collect();
         let mut cases = vec![("default", 4_usize)];
         if rows >= 5000 {
             cases.push(("default", 8));
@@ -5799,15 +5801,17 @@ async fn paper_works_scale_and_refresh() {
         }
         for (case, concurrency) in cases {
             let mut url = server.url.join("/api/v1/paper-works?locale=zh").unwrap();
-            let expected = if case == "search" { &matches } else { &ids };
+            let expected = if case == "search" { &matching } else { &newest };
             let offset = if case == "deep" { rows - 20 } else { 0 };
             if case == "search" {
                 url.query_pairs_mut().append_pair("q", "Geometry");
             }
             if case == "deep" {
-                // Use the actual canonical ID before the final page as a keyset cursor.
-                url.query_pairs_mut()
-                    .append_pair("cursor", &ids[offset - 1]);
+                // The 21st insertion is the last row before the 20 oldest works.
+                url.query_pairs_mut().append_pair(
+                    "cursor",
+                    &format!("!{}:{}", 999_999_999_999_999_i64 - added(20), ids[20]),
+                );
             }
             let fetch = || async {
                 let start = Instant::now();
@@ -5827,7 +5831,10 @@ async fn paper_works_scale_and_refresh() {
                 if case == "deep" {
                     assert!(body["nextCursor"].is_null());
                 } else {
-                    assert_eq!(body["nextCursor"].as_str(), Some(expected[19].as_str()));
+                    assert!(body["nextCursor"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with(expected[19].as_str()));
                 }
                 us
             };

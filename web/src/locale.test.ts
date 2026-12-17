@@ -361,11 +361,12 @@ test('default, legacy and shared scopes select the same tags in both languages',
     const initial = browse(origin.href)
     assert.deepEqual(initial.tags, [
       { category: 'form', key: 'conjecture' }, { category: 'form', key: 'open-question' },
-      { category: 'status', key: 'proved' }, { category: 'status', key: 'disproved' },
+      ...pending,
     ])
-    assert.equal(initial.sort, 'resolved')
+    assert.equal(initial.sort, undefined)
     assert.equal(initial.literatureSolution, 'unrecorded')
     assert.deepEqual(browse('?q=graph'), { ...initial, q: 'graph' })
+    assert.deepEqual(browse('?sort=resolved').tags, catalogCollections([])[0].tags)
     assert.equal(browse('?tag.status=all').literatureSolution, undefined)
     assert.deepEqual(browse('?tag.status=all').tags, [])
     assert.deepEqual(browse('?tag.source=paper').tags, [{ category: 'source', key: 'paper' }, ...pending])
