@@ -6,9 +6,14 @@
 
 ## 启动与登录
 
-[认证接收 #1414](https://github.com/the-omega-institute/lean4human/issues/1414) 只允许个人授权的连续科研会话。终端用 NyxID CLI 核对登录状态。未登录时停止，提示执行 `nyxid login`，由用户在浏览器完成授权后再启动。无本地浏览器时可用 `nyxid login --no-wait --output json`，用户在验证页批准后，以原请求号执行 `nyxid login resume <request-id>`。仅登录本站网页不会建立终端登录。
+[认证接收 #1414](https://github.com/the-omega-institute/lean4human/issues/1414) 只允许本人授权的连续科研会话。客户端在启动和重连时按所选方式核实同一个人和目标站点。下文的登录用户包括通过以下任一方式核实的本人。
 
-登录后以 `nyxid whoami --output json` 确认本人，按[个人连接说明](identity.zh.md)核对服务和 `/api/v1/me`。缺少连接或身份不符时说明原因并停止。认证失败不能读取待办作为新任务、转用匿名订阅或 HTTP 候选轮询。保留未决回执。旧地址 `/api/v1/research/live` 固定返回 HTTP 401 和登录提示，所有订阅使用下述 v2 入口。公开题库、论文和不带身份的统计仍供访客浏览。
+- **个人登录（默认）**。用 `nyxid whoami --output json` 取得本人 ID。未登录时停止，提示执行 `nyxid login`。仅登录本站网页不会建立终端登录。无本地浏览器时可用 `nyxid login --no-wait --output json`，用户在验证页批准后，以原请求号执行 `nyxid login resume <request-id>`。按[个人连接说明](identity.zh.md)核对连接归属和目标，用 `--via-service <个人连接 ID>` 选择原连接。自定义连接按自身 ID 和原委托要求核验。个人目录连接按[站点公布的目录 ID](../spec/catalog.zh.md#科研候选调度)核验。
+- **显式选择限定 Key**。仅限本人持有、授权访问该站官方目录的 NyxID Key。先从目标 HTTPS 站点的 `GET /api/app` 读取 `agentService.catalogSlug` 和 `agentService.id`，核对目录指向同一站点。任一字段缺失或目标不符就停止。用 `nyxid proxy request <catalogSlug> api/v1/me --output json` 走目录路径，后续代理请求沿用该 slug，均不传 `--via-service`。限定 Key 可能无权读取 NyxID 个人资料，此模式不依赖 `whoami`。个人登录失败（包括 `403 credential_type_unsupported`）不能触发自动切换。
+
+两种方式都须经所选代理调用 `GET /api/v1/me`。将 `subject` 与事先确认的本人 ID 比对，将 `serviceId` 与上面对应的服务 ID 比对。服务账号也可能从 `/me` 得到自己的 ID，仅凭成功响应不能确认是本人。组织 Key、服务账号、缺少所需证据、站点或身份不符、代理返回 401 或 403 时均停止并说明原因。保留未决回执，不能读取待办作为新任务、转用匿名订阅或 HTTP 候选轮询。
+
+核对通过后沿原路取票。`/research/access` 返回的 `subject` 和 `serviceId` 必须与 `/me` 一致，`session` 必须与本次请求一致。重连时沿用原账号和会话，重新核对并换取新票。本人活动查询和单独授权的正式领单沿用同一代理路径，订阅或 `accept` 不授予领单权限。旧地址 `/api/v1/research/live` 固定返回 HTTP 401 和登录提示，所有订阅使用下述 v2 入口。公开题库、论文和不带身份的统计仍供访客浏览。
 
 ## 身份与传输
 
