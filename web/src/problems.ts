@@ -369,6 +369,44 @@ const originalForms: TagFilter[] = [
   { category: 'form', key: 'open-question' },
 ]
 
+// The baseline proof URL is the starter file. Cite the first verified solution even after updates.
+export function resolutionEvidence(problem: ProblemDetail) {
+  const { inscription: receipt, acceptedSolution: accepted, target } = problem
+  const forms = problem.tags.filter(tag => tag.category === 'form'
+    && ['conjecture', 'open-question', 'proved-in-source', 'definition', 'other'].includes(tag.key))
+  if (forms.length !== 1 || !originalForms.some(form => sameTag(form, forms[0]))
+    || !accepted || !receipt?.author || receipt.verdict !== problem.status
+    || receipt.author.githubId !== accepted.githubId || receipt.pullRequestNumber !== accepted.pullRequestNumber
+    || receipt.pullRequestUrl !== accepted.pullRequestUrl || !receipt.runUrl) return
+  const repo = problem.repository.url.replace(/\/$/, '')
+  const path = target.proofPath.split('/')
+  if (path.some(part => !part || part === '.' || part === '..')
+    || receipt.commitUrl !== repo + '/commit/' + receipt.proofSha
+    || !receipt.runId || !receipt.runAttempt || receipt.runAttempt < 1
+    || receipt.runUrl !== repo + '/actions/runs/' + receipt.runId + '/attempts/' + receipt.runAttempt) return
+  return {
+    problemId: problem.problemId, solver: accepted.githubId, verdict: receipt.verdict,
+    target: problem.repository.sourceUrl, digest: target.digest,
+    proof: repo + '/blob/' + receipt.proofSha + '/' + path.map(encodeURIComponent).join('/'),
+    pullRequest: accepted.pullRequestUrl, merge: accepted.mergeUrl, verification: receipt.runUrl,
+  }
+}
+
+export function noteDraft(problem: ProblemDetail, copy: Record<string, string>) {
+  const evidence = resolutionEvidence(problem)
+  if (!evidence) return
+  const sources = problem.references.map(r => [r.citation, r.locator, r.url].filter(Boolean).join(' · '))
+  const text = [
+    copy.noteResult, evidence.verdict === 'proved' ? copy.noteProved : copy.noteDisproved,
+    problem.statement, problem.assumptions && copy.assumptions + '\n' + problem.assumptions,
+    copy.noteEvidence + '\n' + evidence.proof, evidence.target, evidence.verification,
+    copy.noteAuthor + ' · @' + problem.acceptedSolution!.login + '\n' + evidence.pullRequest,
+    (sources.length || problem.source) && copy.noteReferences,
+    problem.source, ...sources, copy.noteAcknowledgements, copy.noteAcknowledgement,
+  ].filter(Boolean).join('\n\n')
+  return { title: problem.title, text, evidence }
+}
+
 export const latestOriginals = {
   q: '', sort: 'resolved', literatureSolution: 'unrecorded',
   tags: [...originalForms, { category: 'status', key: 'proved' }, { category: 'status', key: 'disproved' }],

@@ -2,6 +2,9 @@
   "schema_version": 2,
   "status": "active",
   "files": [
+    {"path": ".agents/skills/lean4human-resolution-note/SKILL.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "file:web/src/agentPrompt.ts"}]},
+    {"path": "api/src/problems/notes.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "file:api/src/problems.rs"}]},
+    {"path": "web/src/ResolutionNote.tsx", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "runtime-input", "to": "file:web/src/ProblemsPage.tsx"}, {"kind": "runtime-input", "to": "file:web/src/ContributorPage.tsx"}]},
     {"path": "docs/reliability-lab.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "api/src/papers/files/cdn.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "file:api/src/papers/files.rs"}]},
     {"path": "api/src/papers/files.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "file:api/src/papers.rs"}, {"kind": "runtime-input", "to": "file:api/src/papers/tree/review.rs"}, {"kind": "runtime-input", "to": "file:api/src/papers/works/tree.rs"}]},

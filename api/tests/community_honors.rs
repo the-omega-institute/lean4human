@@ -828,6 +828,109 @@ fn binding() -> Document {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn resolution_note_privacy_and_concurrent_edits() {
+    let (env, db) = mongo_fixture().await;
+    seed_proofs(&db).await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    db.collection::<Document>("githubIdentities")
+        .insert_one(binding())
+        .await
+        .unwrap();
+    let mut owner = browser(&app, "ada", None);
+    owner.insert("x-chrono-expected-subject", "ada".parse().unwrap());
+    let guest = HeaderMap::new();
+    let path = format!("/api/v1/problems/{OPEN}/note");
+    let profile = "/api/v1/contributors/42/notes";
+    let source = db
+        .collection::<Document>("proofProblems")
+        .find_one(doc! {"problemId":OPEN})
+        .await
+        .unwrap()
+        .unwrap();
+    let digest = source
+        .get_document("target")
+        .unwrap()
+        .get_str("digest")
+        .unwrap();
+    let mut edit = json!({"title":"A disproof","text":"Private proof","digest":digest,
+        "proofSha":"b".repeat(40),"reservedDoi":"10.5281/zenodo.111","shared":false});
+    let first = expect(&app, M::PUT, &path, &owner, edit.clone(), 200).await;
+    let snapshot = expect(&app, M::GET, &path, &owner, Value::Null, 200).await;
+    assert_eq!(first, snapshot);
+    assert_eq!(first["note"]["text"], "Private proof");
+    assert_eq!(first["note"]["reservedDoi"], edit["reservedDoi"]);
+    assert!(expect(&app, M::GET, &path, &guest, Value::Null, 200).await["note"].is_null());
+    assert_eq!(
+        expect(&app, M::GET, profile, &guest, Value::Null, 200).await,
+        json!([])
+    );
+    expect(
+        &app,
+        M::PUT,
+        &path,
+        &browser(&app, "bob", None),
+        edit.clone(),
+        403,
+    )
+    .await;
+    expect(&app, M::PUT, &path, &owner, edit.clone(), 409).await;
+    edit["shared"] = json!(true);
+    edit["invited"] = json!(["77"]);
+    edit["revision"] = first["note"]["revision"].clone();
+    let started = std::time::Instant::now();
+    let results = futures_util::future::join_all(
+        (0..8).map(|_| crate::test_http::call(&app, M::PUT, &path, owner.clone(), edit.clone())),
+    )
+    .await;
+    eprintln!("8 simultaneous edits {:?}", started.elapsed());
+    assert_eq!(results.iter().filter(|r| r.0 == 200).count(), 1);
+    assert_eq!(results.iter().filter(|r| r.0 == 409).count(), 7);
+    let public = expect(&app, M::GET, &path, &guest, Value::Null, 200).await;
+    assert!(public["note"].get("reservedDoi").is_none());
+    let list = expect(&app, M::GET, profile, &guest, Value::Null, 200).await;
+    assert_eq!(list[0]["problemId"], OPEN);
+    assert!(!list.to_string().contains("Private proof"));
+    assert_eq!(public["note"]["invited"], json!([]));
+    db.collection::<Document>("githubIdentities")
+        .insert_one(doc! {"issuer":ISSUER,"subject":"bob","githubId":"77","login":"bob"})
+        .await
+        .unwrap();
+    let mut coauthor = browser(&app, "bob", None);
+    coauthor.insert("x-chrono-expected-subject", "bob".parse().unwrap());
+    let other = "/api/v1/contributors/77/notes";
+    assert_eq!(
+        expect(&app, M::GET, other, &guest, Value::Null, 200).await,
+        json!([])
+    );
+    let credit = format!("{path}/credit");
+    let mut confirmation = json!({"revision":public["note"]["revision"],"accept":true});
+    expect(&app, M::PUT, &credit, &owner, confirmation.clone(), 409).await;
+    let confirmed = expect(&app, M::PUT, &credit, &coauthor, confirmation.clone(), 200).await;
+    assert_eq!(confirmed["credited"], true);
+    assert_eq!(
+        expect(&app, M::GET, other, &guest, Value::Null, 200).await[0]["problemId"],
+        OPEN
+    );
+    confirmation["accept"] = json!(false);
+    expect(&app, M::PUT, &credit, &coauthor, confirmation.clone(), 200).await;
+    assert_eq!(
+        expect(&app, M::GET, other, &guest, Value::Null, 200).await,
+        json!([])
+    );
+    edit["revision"] = public["note"]["revision"].clone();
+    edit["shared"] = json!(false);
+    expect(&app, M::PUT, &path, &owner, edit, 200).await;
+    confirmation["accept"] = json!(true);
+    expect(&app, M::PUT, &credit, &coauthor, confirmation, 409).await;
+    assert_eq!(
+        expect(&app, M::GET, profile, &guest, Value::Null, 200).await,
+        json!([])
+    );
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
     let (env, db) = mongo_fixture().await;
     seed_proofs(&db).await;
