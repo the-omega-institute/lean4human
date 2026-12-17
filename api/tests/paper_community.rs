@@ -805,6 +805,73 @@ async fn paper_follows_cross_device_replay_is_private_and_cannot_resurrect_a_can
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_follows_last_slot_has_one_winner_across_replicas() {
+    let env = mongo_settings();
+    let (app, _server) = fixture_on(env.clone()).await;
+    let (peer, _other) = fixture_on(env.clone()).await;
+    let base = "/api/v1/account/paper-follows";
+    let reader = || agent("paper-reader");
+    let filter = |i: usize| format!("author=writer{i}");
+    let add = |version: usize, i| json!({"expectedVersion":version,"follow":filter(i)});
+    let read = async |node: &App| expect(node, M::GET, base, &reader(), Value::Null, 200).await;
+    let mut filters: Vec<_> = (0..31).map(filter).collect();
+    for i in 0..31 {
+        expect(&app, M::POST, base, &reader(), add(i, i), 200).await;
+    }
+    let state = |version: usize, saved: &[String]| json!({"version":version,"filters":saved,"readThrough":null});
+    assert_eq!(read(&peer).await, state(31, &filters));
+
+    let requests = (31..47).map(|i| {
+        let node = if i % 2 == 0 { &app } else { &peer };
+        call(node, M::POST, base, reader(), add(31, i))
+    });
+    let receipts = futures_util::future::join_all(requests).await;
+    let mut winner = None;
+    for (i, (status, _, body)) in (31..47).zip(receipts) {
+        // A loser can see a stale version or an already full list.
+        match status {
+            StatusCode::OK => assert!(winner.replace((i, body)).is_none()),
+            StatusCode::CONFLICT => assert_eq!(body["error"], "paper_follows_changed"),
+            StatusCode::BAD_REQUEST => assert_eq!(body["error"], "invalid_paper_follow"),
+            _ => panic!("unexpected follow response {status} {body}"),
+        }
+    }
+    let (id, saved) = winner.unwrap();
+    filters.push(filter(id));
+    assert_eq!(saved, state(32, &filters));
+    for node in [&app, &peer] {
+        assert_eq!(read(node).await, saved);
+    }
+    let replay = add(31, id);
+    assert_eq!(
+        expect(&peer, M::POST, base, &reader(), replay.clone(), 200).await,
+        saved
+    );
+    let next = if id == 31 { 32 } else { 31 };
+    let full = expect(&app, M::POST, base, &reader(), add(32, next), 400).await;
+    assert_eq!(full["error"], "invalid_paper_follow");
+    let remove = json!({"expectedVersion":32,"unfollow":filters.pop().unwrap()});
+    assert_eq!(
+        expect(&peer, M::POST, base, &reader(), remove, 200).await,
+        state(33, &filters)
+    );
+    let stale = expect(&app, M::POST, base, &reader(), replay, 409).await;
+    assert_eq!(stale["error"], "paper_follows_changed");
+    filters.push(filter(next));
+    let restored = expect(&app, M::POST, base, &reader(), add(33, next), 200).await;
+    assert_eq!(restored, state(34, &filters));
+    let (fresh, _fresh_server) = fixture_on(env).await;
+    assert_eq!(read(&fresh).await, restored);
+    let other = agent("other-reader");
+    assert_eq!(
+        expect(&fresh, M::GET, base, &other, Value::Null, 200).await,
+        state(0, &[])
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn paper_locations_replay_and_remain_owner_scoped() {
     let env = mongo_settings();
     let (app, _server) = fixture_on(env.clone()).await;
