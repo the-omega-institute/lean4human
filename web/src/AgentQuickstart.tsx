@@ -54,7 +54,7 @@ function ResearchSessions({ locale, copy }: { locale: Locale, copy: Record<strin
       {sample.families.length ? <>
         <span>{copy.sessionsModels}</span>
         {sample.families.map(row => <span key={row.family}>
-          {names.get(row.family)} <strong>{numbers.format(row.sessions)}+</strong>
+          {names.get(row.family)} <strong>{numbers.format(row.sessions)}</strong>
         </span>)}
       </> : <span>{copy.sessionsHidden}</span>}
       {time(sample.familiesObservedAt)}
