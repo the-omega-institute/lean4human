@@ -838,12 +838,22 @@ async fn update_pull_access(
     Ok(())
 }
 
-// verus-boundary 00a5fade0bca1df868f3be257269cd59bdd11b9f7c16fe1016897f99f6794925 Queries MongoDB for a ready topic matching the GitHub repository ID.
-async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>> {
-    let problems = app.store.db.collection::<Document>("proofProblems");
+fn repository_rows(
+    problems: &Collection<Document>,
+    repository: u64,
+) -> mongodb::action::Find<'_, Document> {
     let mut query = problems::ready();
     query.insert("repository.id", repository.to_string());
-    let mut rows = problems.find(query).limit(2).await?;
+    // A catalog backfill can move the same row ahead of a cursor scanning
+    // publicEvidence.status. Scan only the two equality keys instead.
+    problems
+        .find(query)
+        .hint(Hint::Keys(doc! {"repository.id": 1, "stage": 1}))
+        .limit(2)
+}
+
+async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>> {
+    let mut rows = repository_rows(app.store.problems().await?, repository).await?;
     let first = rows.try_next().await?;
     if first.is_some() && rows.try_next().await?.is_some() {
         return Err(BAD_REGISTRY);
