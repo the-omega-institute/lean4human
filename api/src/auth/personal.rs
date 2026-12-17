@@ -49,7 +49,7 @@ pub(crate) async fn research_identity(a: &App, h: &HeaderMap) -> Result<(Value, 
     Ok((assertion, display))
 }
 
-// verus-boundary c3a3784eb78a5048bfea7f82db06646e235eca787cfee15b5283a2349107c00c Verify the assertion and return the checked profile only for a personal service bound to this portal.
+// verus-boundary 60b70b5849b8181cfe8e149966191fbee6323e17a1b16ec7c7eabb6e2189744f Verify the assertion and return the checked profile only for a personal service bound to this portal.
 pub(super) async fn account_connection(
     a: &App,
     h: &HeaderMap,
@@ -110,11 +110,18 @@ pub(super) async fn account_connection(
         .filter(|s| identity::ident(s))
         .ok_or(BAD)?;
     let id = assertion["nyx_service_id"].as_str().ok_or(BAD)?;
-    let key = read_org(a, &format!("/api/v1/keys/{id}"), delegation, true).await?;
+    let key = read_org(
+        a,
+        "connection",
+        &format!("/api/v1/keys/{id}"),
+        delegation,
+        true,
+    )
+    .await?;
     if !personal_connection(&key, id, slug, &browser.origin) {
         return Err(DENIED);
     }
-    let profile = read_org(a, "/api/v1/users/me", delegation, true).await?;
+    let profile = read_org(a, "profile", "/api/v1/users/me", delegation, true).await?;
     if !policy::delegated_profile(
         profile["id"] == assertion["sub"],
         profile["is_active"] == true,

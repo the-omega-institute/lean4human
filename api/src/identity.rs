@@ -46,6 +46,71 @@ pub fn ident(s: &str) -> bool {
         s.chars().any(|c| c.is_control() || c.is_whitespace()),
     )
 }
+// verus-boundary d78f9755ae04fb1d1508ea9d3f6c6241c17d0c510e8878dad15253846e636484 Issues only NyxID GETs, applying retry_identity_get before repeating a timed-out header wait and preserving the original body deadline.
+pub(super) async fn read_headers(
+    http: &reqwest::Client,
+    url: &Url,
+    token: Option<&str>,
+    operation: &'static str,
+    unavailable: ApiError,
+) -> Result<reqwest::Response> {
+    use tokio::time::{timeout_at, Instant};
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(8);
+    let mut attempt = 1;
+    loop {
+        let until = if attempt == 1 {
+            start + Duration::from_secs(4)
+        } else {
+            deadline
+        };
+        let mut request = http.get(url.clone());
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        // The response body keeps the remaining total budget even when headers arrive late.
+        let result = timeout_at(
+            until,
+            request
+                .timeout(deadline.saturating_duration_since(Instant::now()))
+                .send(),
+        )
+        .await;
+        let retry = policy::retry_identity_get(attempt, result.is_err(), Instant::now() < deadline);
+        if attempt > 1 || !matches!(&result, Ok(Ok(response)) if response.status().is_success()) {
+            let outcome = match &result {
+                Err(_) => "header_timeout",
+                Ok(Err(e)) if e.is_timeout() => "timeout",
+                Ok(Err(e)) if e.is_connect() => "connect",
+                Ok(Err(_)) => "transport",
+                Ok(Ok(_)) => "response",
+            };
+            let request_id = crate::logging::http_request_id()
+                .try_with(|id| id.to_string())
+                .ok();
+            let http_status = result
+                .as_ref()
+                .ok()
+                .and_then(|r| r.as_ref().ok())
+                .map(|r| r.status().as_u16());
+            summer::tracing::info!(
+                event = "identity_read",
+                request_id,
+                operation,
+                attempt,
+                outcome,
+                retry,
+                http_status,
+                duration_ms = start.elapsed().as_millis() as u64
+            );
+        }
+        if !retry {
+            return result.ok().and_then(|r| r.ok()).ok_or(unavailable);
+        }
+        attempt = 2;
+    }
+}
+
 pub struct Keys {
     snapshot: RwLock<Option<(Instant, Arc<JwkSet>)>>,
     // A fetch holds this guard, never the snapshot lock. Its timestamp survives
@@ -95,7 +160,7 @@ impl Keys {
         Ok(set)
     }
 
-    // verus-boundary 56f64feb4d20cc52ad502487bd75a0a41d40d09d3a592c706a7bf521dab75220 Parses the header, acquires a JWKS snapshot and applies matching_key and jsonwebtoken signature, issuer, audience and time validation.
+    // verus-boundary b82680349dccbc81872f9c1d945b9557834c04bd788e6d3fa66410ff49d3554e Parses the header, acquires a JWKS snapshot and applies matching_key and jsonwebtoken signature, issuer, audience and time validation.
     pub async fn claims(
         &self,
         http: &reqwest::Client,
@@ -117,10 +182,8 @@ impl Keys {
         }
         let keys = self
             .key_set(kid, async {
-                http.get(uri.clone())
-                    .send()
-                    .await
-                    .map_err(|_| DOWN)?
+                read_headers(http, uri, None, "jwks", DOWN)
+                    .await?
                     .error_for_status()
                     .map_err(|_| DOWN)?
                     .json()
@@ -347,6 +410,108 @@ mod key_tests {
     use super::*;
     use crate::auth::tests::{jwks, signed_with_kid};
     use futures_util::future::join_all;
+
+    #[tokio::test]
+    async fn identity_read_stops_on_denial_and_bounds_and_redacts_a_stall() {
+        use crate::auth::tests::MockServer;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let server = MockServer::start(axum::Router::new().route(
+            "/private-id",
+            axum::routing::get(move |headers: HeaderMap| {
+                let attempt = count.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert_eq!(headers["authorization"], "Bearer private-token");
+                    match attempt {
+                        0 => StatusCode::UNAUTHORIZED,
+                        1 => StatusCode::FORBIDDEN,
+                        2 => StatusCode::SERVICE_UNAVAILABLE,
+                        3 | 4 => std::future::pending().await,
+                        _ => StatusCode::OK,
+                    }
+                }
+            }),
+        ))
+        .await;
+        let url = server.url.join("private-id").unwrap();
+        let http = reqwest::Client::new();
+        let read = || read_headers(&http, &url, Some("private-token"), "profile", DOWN);
+        for status in [401, 403, 503] {
+            assert_eq!(read().await.unwrap().status().as_u16(), status);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        let id = uuid::Uuid::new_v4();
+        let start = Instant::now();
+        let (result, events) =
+            crate::logging::tests::capture(crate::logging::http_request_id().scope(id, read()))
+                .await;
+        let elapsed = start.elapsed();
+        eprintln!("stalled identity GET exhausted its budget in {elapsed:?}");
+        assert_eq!(result.unwrap_err().1, DOWN.1);
+        assert!((Duration::from_secs(8)..Duration::from_secs(9)).contains(&elapsed));
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        let records: Vec<_> = events
+            .iter()
+            .map(|e| &e["fields"])
+            .filter(|f| f["event"] == "identity_read")
+            .collect();
+        assert_eq!(records.len(), 2);
+        for (index, fields) in records.into_iter().enumerate() {
+            assert_eq!(fields["request_id"], id.to_string());
+            assert_eq!(fields["operation"], "profile");
+            assert_eq!(fields["attempt"], index + 1);
+            assert_eq!(fields["retry"], index == 0);
+            assert!(!fields.to_string().contains("private-"));
+        }
+        assert_eq!(read().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
+    }
+
+    #[tokio::test]
+    async fn stalled_jwks_read_recovers_once_for_concurrent_callers() {
+        use crate::auth::tests::MockServer;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let server = MockServer::start(axum::Router::new().route(
+            "/keys",
+            axum::routing::get(move || {
+                let attempt = count.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if attempt == 0 {
+                        std::future::pending::<()>().await;
+                    }
+                    jwks().await
+                }
+            }),
+        ))
+        .await;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(8))
+            .build()
+            .unwrap();
+        let uri = server.url.join("keys").unwrap();
+        let cache = Keys::new();
+        let payload = json!({"sub":"user","iss":"issuer","aud":"service","exp":now()+60});
+        let token = signed_with_kid(&payload, "test");
+        for readers in [7, 32] {
+            let start = Instant::now();
+            let results = join_all(
+                (0..readers)
+                    .map(|_| cache.claims(&http, &uri, "issuer", &["service"], &token, true)),
+            )
+            .await;
+            let elapsed = start.elapsed();
+            let attempts = calls.load(Ordering::SeqCst);
+            let ok = results.iter().filter(|r| r.is_ok()).count();
+            eprintln!("{ok}/{readers} verified in {elapsed:?}, {attempts} total JWKS GETs");
+            assert_eq!(results[0].as_ref().unwrap()["sub"], "user");
+            assert_eq!(ok, readers);
+            assert_eq!(attempts, 2);
+            assert!(elapsed < Duration::from_secs(8));
+        }
+    }
 
     #[tokio::test]
     async fn cached_signatures_finish_while_one_rotation_is_in_flight() {
