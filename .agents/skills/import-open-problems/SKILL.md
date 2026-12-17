@@ -115,6 +115,8 @@ description: 从 Trureturing 线索、外部开放问题索引或指定文献批
 
 集中对账时读原题号的 `?locale=zh` 和 `?locale=en`，检查公开显示值和公式效果。首次审核受理前沿 `source-correction` 校正冻结原稿。已公开题可通过 `/api/v1/admin/problems/{id}/metadata` 更新 `translations` 的中英文 `statement` 与 `assumptions`，保留其他元数据，回读双语公开详情及目标摘要。
 
+在 `audit.source_completeness_argument` 用至少 100 个 UTF-8 字节解释各条如何覆盖完整原问。逐条填写 `audit.clauses` 的量词、定义、假设、结论、边界、非空性、依赖及范围与归功（`quantifiers`、`definitions`、`hypotheses`、`conclusion`、`boundary_cases`、`nonvacuity`、`dependencies`、`scope_and_credit`）。每项去掉首尾空白后至少 30 个 UTF-8 字节，原串至多 30000 字节且不含 NUL。遇到 `invalid_source_review` 先读 `diagnostic`，按 `path` 定位。例如 `/audit/clauses/1/nonvacuity` 指提交数组第二条，核对原文与 Lean 后给出满足假设的对象或说明条件为何可满足。沿原题号和同一冻结坐标修订。若冻结稿已变，重新取得审核坐标并复核。
+
 审核请求使用同一次 GET 保存的 `review-context.json`，并从独立核读结果 `evidence.json` 取符合 `ProblemReviewInput` 的 `proposal` 与 `audit`。每种语言的 `proposal.reading` 只填写 `motivation`、`credit`、`contribution`。服务会从冻结稿补齐 `title` 和 `statement`。下面的命令生成可直接提交的 JSON。若收到 `/proposal/reading/en/statement`，删除审核证据中该处的额外字段，再沿原题号提交。[审核字段定义](../../../api/src/publishing-openapi.json)
 
 ```sh
