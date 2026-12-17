@@ -1424,7 +1424,7 @@ async fn problem_charted_works_link_to_confirmed_and_provisional_catalog_keys() 
     let provisional = "https://journal.example/article/provisional";
     problem.extend(doc! {
         "statement":"True","source":"","assumptions":"","leanStatement":"True",
-        "tags":[{"category":"source","key":"research-paper"}],
+        "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],
         "references":[
             {"role":"open-as-of","url":arxiv,"citation":"Confirmed paper","locator":"p. 3",
                 "translations":{"zh":{"citation":"已确认论文","locator":"第 3 页"}}},

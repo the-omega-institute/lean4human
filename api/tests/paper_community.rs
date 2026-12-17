@@ -1812,7 +1812,7 @@ async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_reco
     problems
         .insert_one(doc! {
             "problemId":existing,"stage":"ready","title":"Existing theorem",
-            "tags":[{"category":"source","key":"research-paper"}],"tagKeyAliases":[],
+            "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],"tagKeyAliases":[],
             "publicEvidence":{"status":"proved","version":1_i64},
             "references":[{"role":"open-as-of","url":"https://arxiv.org/abs/2611.37813",
                 "citation":"Partition functions","locator":"Question 1"}]
@@ -5502,7 +5502,7 @@ async fn paper_works_group_sources_receipts_and_recheck_visibility() {
     let source = "https://arxiv.org/pdf/2611.37813v1#page=16";
     for (i, id) in ids.iter().enumerate() {
         problems.insert_one(doc!{"problemId":*id,"title":format!("Question {i}"),"stage":"ready",
-            "tags":[{"category":"source","key":"research-paper"}],"tagKeyAliases":[],
+            "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],"tagKeyAliases":[],
             "publicEvidence":{"status":if i==0 {"proved"} else {"unproved"},"version":1_i64},
             "references":[{"role":"open-as-of","url":source,"citation":"Partition functions","locator":format!("p. 16, Q{i}"),
                "translations":{"zh":{"citation":"分割函数","locator":format!("第 16 页，问题 {i}")}}},
@@ -5655,7 +5655,9 @@ async fn paper_works_page_distinct_sources_during_reconciliation() {
     let title = "Shared title";
     let source = |index| format!("https://doi.org/10.1234/distinct{index}");
     let shared = |url: String| doc! {"role":"open-as-of","citation":title,"url":url};
-    let tags = vec![doc! {"category":"source","key":"research-paper"}];
+    let tags = vec![
+        doc! {"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"},
+    ];
     let problem = |index: usize| format!("L4H-20261211-145831-{index:04X}-DistinctArticle");
     let mut documents = Vec::new();
     for index in 0..22 {
@@ -5768,7 +5770,7 @@ async fn paper_works_scale_and_refresh() {
                     "publishedAt":DateTime::from_millis(added(i)),
                     "stage":"ready","title":"Question","revision":1,
                     "publicEvidence":{"status":"unproved","version":1_i64},
-                    "tags":[{"category":"source","key":"research-paper"}],
+                    "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],
                     "references":[{"role":"open-as-of","citation":format!("{title} {i}"),
                         "url":format!("https://doi.org/10.1234/distinct{i}")}]
                 };
