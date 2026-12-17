@@ -204,13 +204,14 @@ impl Replica {
         if !catalog_policy::advances_window(self.fallback_window, window) {
             return Ok(());
         }
-        // The Mongo ledger already elects one writer and exposes its latest publication.
-        if kind == FeedKind::Ledger {
-            app.catalog_overview.refresh(DateTime::now()).await?;
-        } else {
-            let bytes = build(app, kind, None).await?;
-            install(app, kind, &bytes).await?;
+        // A disconnected replica cannot tell whether another replica still has
+        // Redis. Rebuilding the shared ledger here would race its Redis owner
+        // for the MongoDB publication lease and poison the old revision.
+        if !catalog_policy::rebuild_after_redis_disconnect(kind) {
+            return Ok(());
         }
+        let bytes = build(app, kind, None).await?;
+        install(app, kind, &bytes).await?;
         self.fallback_window = Some(window);
         self.installed = None;
         Ok(())
@@ -422,6 +423,15 @@ mod namespace_tests {
                 boundary + 5_000
             );
         }
+    }
+
+    #[test]
+    fn a_redis_partition_cannot_elect_a_second_ledger_writer() {
+        use FeedKind::*;
+        assert!(catalog_policy::rebuild_after_redis_disconnect(Hot));
+        assert!(catalog_policy::rebuild_after_redis_disconnect(Honors));
+        assert!(!catalog_policy::rebuild_after_redis_disconnect(Ledger));
+        assert!(!catalog_policy::rebuild_after_redis_disconnect(Taxonomy));
     }
 
     #[tokio::test]

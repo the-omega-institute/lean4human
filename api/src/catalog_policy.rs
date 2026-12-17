@@ -36,6 +36,13 @@ pub(crate) fn shared_stats_payload(kind: FeedKind) -> bool {
     !matches!(kind, FeedKind::Taxonomy)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(rebuild => ensures
+    rebuild == (kind is Hot || kind is Honors),
+))]
+pub(crate) fn rebuild_after_redis_disconnect(kind: FeedKind) -> bool {
+    matches!(kind, FeedKind::Hot | FeedKind::Honors)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum PublicCatalogChange {
     Membership,
