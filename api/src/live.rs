@@ -132,7 +132,7 @@ impl Feed {
         });
     }
 
-    // verus-boundary df4ede660691d15420ba6e7aee3758077f95723ed3cf0eb812f6e0c24d4a4519 Subscribe to the latest watch frame before upgrading the socket.
+    // verus-boundary de293875eba7d0b27c2c3e86cd83a00544d8be3fcc20a7bc4ce39de0ac623630 Subscribe to the latest watch frame and correlate the upgraded socket's termination with the HTTP request.
     pub(crate) fn upgrade(
         &self,
         upgrade: WebSocketUpgrade,
@@ -141,8 +141,19 @@ impl Feed {
     ) -> super::Result<Response> {
         let mut updates = self.0.subscribe();
         updates.mark_changed();
-        connect(upgrade, slots, move |socket| {
-            stream(socket, updates, interval)
+        // Axum runs the upgraded socket outside the HTTP task-local scope.
+        let request_id = crate::logging::http_request_id().try_get().ok();
+        connect(upgrade, slots, move |socket| async move {
+            let started = time::Instant::now();
+            let reason = stream(socket, updates, interval).await;
+            if let Some(request_id) = request_id {
+                summer::tracing::info!(
+                    event = "public_stream_closed",
+                    %request_id,
+                    reason,
+                    duration_ms = started.elapsed().as_millis() as u64,
+                );
+            }
         })
     }
 }
@@ -429,12 +440,12 @@ impl Observer {
     }
 }
 
-// verus-boundary db49d04831590e9d758736b36f3a4223e1757ca1876f12b0a064acbbee826fd2 Exchange bounded WebSocket frames, flush peer close replies before relay teardown and drive verified socket_step heartbeats.
+// verus-boundary a63f60ff1503ad9c0604d27b0fb8df21d1f5e62ee6a0205d591efd18ddb5009f Exchange bounded WebSocket frames, drive verified socket_step heartbeats and report the terminating I/O outcome.
 async fn stream(
     mut socket: WebSocket,
     mut updates: watch::Receiver<Publication>,
     interval: Duration,
-) {
+) -> &'static str {
     use crate::runtime_policy::{socket_step, SocketEvent, SocketStep};
     let heartbeat = HEARTBEAT;
     let mut ticks = time::interval_at(time::Instant::now() + heartbeat, heartbeat);
@@ -449,7 +460,7 @@ async fn stream(
                 }
                 updates.changed().await
             } => {
-                if result.is_err() { return; }
+                if result.is_err() { return "feed_closed"; }
                 let state = updates.borrow_and_update().clone();
                 let frames = state.snapshot.into_iter().chain(state.unavailable.then(|| UNAVAILABLE.into()));
                 let sent = time::timeout(heartbeat, async {
@@ -458,35 +469,52 @@ async fn stream(
                     }
                     Ok::<_, axum::Error>(())
                 }).await;
-                if !matches!(sent, Ok(Ok(()))) { return; }
+                match sent {
+                    Ok(Ok(())) => (),
+                    Ok(Err(_)) => return "send_error",
+                    Err(_) => return "send_timeout",
+                }
                 next_frame = time::Instant::now() + interval;
                 continue;
             }
             frame = socket.recv() => match frame {
                 Some(Ok(Message::Close(_))) => {
                     // Tungstenite queued the reply on read. Flush it before dropping the socket.
-                    if matches!(time::timeout(heartbeat, socket.flush()).await, Ok(Ok(()))) {
-                        // An immediate upstream EOF can overtake the reply at the public relay.
-                        time::sleep(Duration::from_millis(250)).await;
+                    match time::timeout(heartbeat, socket.flush()).await {
+                        Ok(Ok(())) => {
+                            // An immediate upstream EOF can overtake the reply at the public relay.
+                            time::sleep(Duration::from_millis(250)).await;
+                            return "peer_close";
+                        }
+                        Ok(Err(_)) => return "close_error",
+                        Err(_) => return "close_timeout",
                     }
-                    return;
                 }
                 Some(Ok(Message::Pong(_))) => SocketEvent::Pong,
                 Some(Ok(Message::Ping(_))) => SocketEvent::Ping,
+                Some(Err(_)) => return "read_error",
+                None => return "eof",
                 _ => SocketEvent::Other,
             },
             _ = ticks.tick() => SocketEvent::Tick,
         };
+        let heartbeat_tick = matches!(event, SocketEvent::Tick);
         match socket_step(awaiting_pong, event) {
             SocketStep::Wait(pending) => awaiting_pong = pending,
-            SocketStep::Close => return,
+            SocketStep::Close => {
+                return if heartbeat_tick {
+                    "pong_timeout"
+                } else {
+                    "unexpected_frame"
+                }
+            }
             SocketStep::SendPing => {
                 awaiting_pong = true;
-                if !matches!(
-                    time::timeout(heartbeat, socket.send(Message::Ping(Default::default()))).await,
-                    Ok(Ok(()))
-                ) {
-                    return;
+                match time::timeout(heartbeat, socket.send(Message::Ping(Default::default()))).await
+                {
+                    Ok(Ok(())) => (),
+                    Ok(Err(_)) => return "ping_error",
+                    Err(_) => return "ping_timeout",
                 }
             }
         }
@@ -616,6 +644,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn public_streams_acknowledge_only_peer_close_frames() {
+        let logs = crate::logging::tests::Buffer::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = summer::tracing::subscriber::set_default(subscriber);
         use tokio_tungstenite::tungstenite::{
             error::ProtocolError,
             protocol::{frame::coding::CloseCode, CloseFrame},
@@ -627,13 +662,14 @@ pub(crate) mod tests {
         feed.publish_distinct(&snapshot);
         let slots = Arc::new(Semaphore::new(4));
         let permits = slots.clone();
-        let api =
-            Router::new().route(
+        let api = Router::new()
+            .route(
                 "/live",
                 get(move |ws: WebSocketUpgrade| async move {
                     feed.upgrade(ws, &permits, Duration::ZERO)
                 }),
-            );
+            )
+            .layer(axum::middleware::from_fn(crate::logging::request));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/live", listener.local_addr().unwrap());
         let (stop, stopped) = oneshot::channel();
@@ -644,15 +680,21 @@ pub(crate) mod tests {
                 .unwrap()
         });
         let subscribe = || async {
-            let (mut client, _) = connect_async(&url).await.unwrap();
+            let (mut client, response) = connect_async(&url).await.unwrap();
             assert_eq!(frame(&mut client).await, snapshot);
-            client
+            (
+                client,
+                response.headers()["x-request-id"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+            )
         };
-        let (mut coded, mut empty, lost, mut invalid) =
+        let ((mut coded, a), (mut empty, b), (lost, c), (mut invalid, d)) =
             tokio::join!(subscribe(), subscribe(), subscribe(), subscribe());
         let done = CloseFrame {
             code: CloseCode::Normal,
-            reason: "done".into(),
+            reason: "private close reason".into(),
         };
         time::timeout(Duration::from_secs(3), async {
             drop(lost);
@@ -676,7 +718,31 @@ pub(crate) mod tests {
         })
         .await
         .expect("close handshake or slot release timed out");
-        subscribe().await.close(None).await.unwrap();
+        {
+            let bytes = logs.0.lock().unwrap();
+            let raw = std::str::from_utf8(&bytes).unwrap();
+            assert!(!raw.contains("private close reason"));
+            let events: Vec<Value> = raw
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            for (id, expected) in [
+                (a, "peer_close"),
+                (b, "peer_close"),
+                (c, "read_error"),
+                (d, "unexpected_frame"),
+            ] {
+                let mut records = events
+                    .iter()
+                    .map(|e| &e["fields"])
+                    .filter(|f| f["event"] == "public_stream_closed" && f["request_id"] == id);
+                let record = records.next().expect("missing public stream termination");
+                assert_eq!(record["reason"], expected);
+                assert!(record["duration_ms"].is_number());
+                assert!(records.next().is_none());
+            }
+        }
+        subscribe().await.0.close(None).await.unwrap();
         stop.send(()).unwrap();
         server.await.unwrap();
     }
