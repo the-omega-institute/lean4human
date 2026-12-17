@@ -1,53 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mathRenderSource } from './mathSource.ts'
-import { noteDraft, resolutionEvidence, type ProblemDetail } from './problems.ts'
-import zh from './messages/zh/problems.json' with { type: 'json' }
-import en from './messages/en/problems.json' with { type: 'json' }
-
-test('a resolution note follows the exact accepted proof, not the baseline or a later update', () => {
-  const repo = 'https://github.com/example/problem'
-  const sha = 'a'.repeat(40)
-  const merge = 'b'.repeat(40)
-  const baseline = 'c'.repeat(40)
-  const inscription = { verdict: 'proved' as const, author: { githubId: '42', login: 'solver' },
-    proofSha: sha, commitUrl: repo + '/commit/' + sha, verifiedAt: '2026-12-09T12:00:00Z',
-    runId: '11', runAttempt: 2, runUrl: repo + '/actions/runs/11/attempts/2',
-    pullRequestNumber: '5', pullRequestUrl: repo + '/pull/5' }
-  const acceptedSolution = { ...inscription.author, pullRequestNumber: '5', pullRequestUrl: repo + '/pull/5',
-    mergeSha: merge, mergeUrl: repo + '/commit/' + merge }
-  const tag = { category: 'form' as const, key: 'conjecture', en: 'Conjecture', zh: '猜想' }
-  const problem = {
-    problemId: 'L4H-20261209-120000-AAAA-Example', title: 'Example', status: 'proved', tags: [tag],
-    repository: { id: '1', url: repo, sourceUrl: repo + '/blob/' + baseline + '/Target.lean',
-      proofUrl: repo + '/blob/' + baseline + '/Solution.lean' },
-    target: { id: 't', digest: 'd', baselineSha: baseline, sourcePath: 'Target.lean', proofPath: 'Solution.lean' },
-    inscription, acceptedSolution, references: [], statement: 'P', source: '', assumptions: 'H',
-    leanStatement: 'example : P', proofs: [], disproofs: [], nextProofBefore: null, nextDisproofBefore: null,
-  } satisfies ProblemDetail
-  const result = resolutionEvidence(problem)
-  assert.equal(result?.proof, repo + '/blob/' + sha + '/Solution.lean')
-  assert.equal(result?.merge, acceptedSolution.mergeUrl)
-  assert.equal(result?.verification, inscription.runUrl)
-  for (const t of [zh, en]) {
-    const draft = noteDraft({ ...problem, status: 'disproved', inscription: { ...inscription, verdict: 'disproved' },
-      references: [{ citation: 'Original source', locator: 'Q1' }] }, t)!.text
-    assert.ok(draft.includes(t.noteDisproved) && !draft.includes(t.noteProved))
-    assert.ok(draft.includes(result!.proof) && draft.includes('Original source · Q1'))
-    assert.ok(draft.includes('@solver') && draft.includes(t.noteAcknowledgements))
-    assert.ok(draft.includes('The Omega Institute') && draft.includes('Chrono AI'))
-  }
-  assert.equal(resolutionEvidence({ ...problem, status: 'disproved', tags: [{ ...tag, key: 'open-question' }],
-    inscription: { ...inscription, verdict: 'disproved' } })?.verdict, 'disproved')
-  for (const difference of [
-    { inscription: undefined }, { acceptedSolution: null }, { status: 'unproved' as const },
-    { tags: [{ ...tag, key: 'proved-in-source' }] }, { tags: [] },
-    { tags: [tag, { ...tag, key: 'other' }] },
-    { inscription: { ...inscription, author: null } }, { inscription: { ...inscription, runUrl: null } },
-    { acceptedSolution: { ...acceptedSolution, githubId: '43' } },
-    { acceptedSolution: { ...acceptedSolution, pullRequestNumber: '6' } },
-  ]) assert.equal(resolutionEvidence({ ...problem, ...difference }), undefined)
-})
 import {
   attributionCorrectionHref, chartedWorkList, citedDeclarations, readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
 } from './problems.ts'

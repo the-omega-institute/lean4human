@@ -9,7 +9,6 @@ import { messages } from './messages'
 import { OriginByline, ProblemContext } from './ProblemContext'
 import { problemHref, shortSha } from './problems'
 import { ShareHonorBar } from './ShareHonorBar'
-import { ProfileNotes } from './ResolutionNote'
 import { canonicalSiteUrl } from './trophyCard'
 import './contributor.css'
 
@@ -212,7 +211,6 @@ export function ContributorPage({ locale, contributorId }: { locale: Locale; con
         </>
         : <><p>{view === 'invalid' ? copy.contributorInvalid : copy.contributorMissing}</p>{links}</>}
     </header>
-    {(feed || view === 'missing') && <ProfileNotes key={id} id={id} locale={locale} />}
     {feed && <Profile feed={feed} locale={locale} copy={copy} more={{ state: more, announcement, load: () => void loadMore() }} />}
   </main>
 }
