@@ -28,14 +28,8 @@ export type ResearchTask = {
 }
 
 export type SkillTask = ResearchTask | { skill: 'chrono-app-participate'; goal: string }
-  | { skill: 'lean4human-resolution-note'; goal: string; details: string }
 
 export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
-  if (task.skill === 'lean4human-resolution-note') {
-    const source = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/lean4human-resolution-note/SKILL.md'
-    const header = copy.agentGoal.replace('{skill}', task.skill).replace('{goal}', () => task.goal)
-    return { text: ['/goal ' + header, source, task.details].join('\n'), source, cmaHref: undefined }
-  }
   const account = task.skill === 'chrono-app-participate'
   const source = account ? accountSkillSource : agentSkillsRepository
   const skill = !account && task.argument ? task.skill + ' (' + task.argument + ')' : task.skill

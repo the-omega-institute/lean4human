@@ -20,8 +20,6 @@ use tokio::sync::OnceCell;
 use url::Url;
 use utoipa::ToSchema;
 
-#[path = "problems/notes.rs"]
-mod notes;
 #[path = "problems/overview.rs"]
 pub(crate) mod overview_view;
 #[path = "problems/public_evidence.rs"]
@@ -1999,13 +1997,8 @@ async fn detail(
 
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(list, detail, notes::read, notes::write, notes::profile, notes::credit),
+    paths(list, detail),
     components(schemas(
-        notes::Note,
-        notes::Edit,
-        notes::Credit,
-        notes::View,
-        notes::Listing,
         CatalogOverview,
         ProofStatus,
         ProofVerdict,
@@ -2034,7 +2027,7 @@ async fn detail(
 )]
 pub struct ProblemCatalog;
 
-// verus-boundary 653c6c9f8ed0e5e2ea5d2f45bf3b11fb4232f025e06c27a1b31a5d19368aa1e2 Register the public problem catalog, taxonomy, overview and detail routes with Axum.
+// verus-boundary dee33f129faa00aa22423b10afe52a1ec339f25714c6a4eb0c23e1050e58d8d9 Register the public problem catalog, taxonomy, overview and detail routes with Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems", get(list))
@@ -2046,13 +2039,4 @@ pub fn routes() -> Router<App> {
         .route("/api/v1/problems/subjects", get(subjects))
         .route("/api/v1/problems/tags", get(tags))
         .route("/api/v1/problems/{problemId}", get(detail))
-        .route(
-            "/api/v1/problems/{problemId}/note",
-            get(notes::read).put(notes::write),
-        )
-        .route("/api/v1/contributors/{githubId}/notes", get(notes::profile))
-        .route(
-            "/api/v1/problems/{problemId}/note/credit",
-            axum::routing::put(notes::credit),
-        )
 }

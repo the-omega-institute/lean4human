@@ -19,7 +19,6 @@ import {
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
 import { CategoryIcon, OriginByline, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
 import { DetailVote } from './ProblemVote'
-import { ResolutionNote } from './ResolutionNote'
 import { DetailInscriptionPlaque, FirstAuthorLogin, InlineInscriptionBadge, UnclaimedVeinBanner, fillTemplate } from './DiscoveryInscription'
 import type { BrowserAccount } from './useBrowserAccount'
 import './problems.css'
@@ -352,8 +351,6 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
           <pre tabIndex={0}><LeanCode source={problem.leanStatement} /></pre>
           <a className="catalog-text-link" href={problem.repository.sourceUrl}>{t.pinnedSource}<ArrowUpRight size={15} aria-hidden="true" /></a>
         </section>
-        {settled && <ResolutionNote key={JSON.stringify([problem.problemId, account.confirmedSubject, locale])}
-          problem={problem} locale={locale} subject={account.confirmedSubject} />}
         {hasSources && <section>
           <h2 id="sources" tabIndex={-1}>{t.sources}</h2>
           {problem.source && <p>{problem.source}</p>}
