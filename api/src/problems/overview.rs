@@ -22,6 +22,7 @@ pub(crate) struct LedgerView {
 
 enum Claim {
     Acquired(ObjectId),
+    Contended(i64),
     Wait(Duration),
 }
 
@@ -96,7 +97,7 @@ impl LedgerView {
             .ok_or(INVALID_RECORD)
     }
 
-    // verus-boundary e3d32010ee7fc5be426ddd733579185c9524c91d2a16c422cbd9671c76fb1cb7 Execute the atomic MongoDB lease update, observe its snapshot and apply ledger_waits_for_boundary to the returned terms.
+    // verus-boundary cdeb99da36d8794ac984ddc91b3741a63fb2d5e9d1a8f548f922c64b22036d32 Capture the publication sequence from the atomic MongoDB lease result and apply ledger_waits_for_boundary to scheduling.
     async fn claim(&self, at: DateTime, window: i64, changed: bool) -> Result<Claim> {
         let owner = ObjectId::new();
         // Match by the unique _id even when another writer wins the first upsert.
@@ -131,6 +132,11 @@ impl LedgerView {
         }
         if row.get_object_id("owner").ok() == Some(owner) {
             return Ok(Claim::Acquired(owner));
+        }
+        if changed {
+            return Ok(Claim::Contended(
+                row.get_i64("publicationSequence").unwrap_or(0),
+            ));
         }
         let boundary = until_boundary(at);
         if crate::catalog_policy::portal::ledger_waits_for_boundary(
@@ -184,17 +190,37 @@ impl LedgerView {
         Ok(published)
     }
 
-    // verus-boundary 21ae6db47b603f1529a2ca70cf505e80016fa5eac2666069536b065ae0338704 Force the Redis ticket holder's refresh under MongoDB ownership and encode the confirmed publication.
+    // verus-boundary f2063c54e3c6e20a923db4c1a85ac3799a1e771be73722c199ba7480eb8564d9 Encode the owner's MongoDB commit or the competing publication admitted by ledger_handoff.
     pub(crate) async fn build_shared(&self) -> Result<Vec<u8>> {
         let at = DateTime::now();
         let window = at.timestamp_millis().div_euclid(WINDOW_MS);
-        let Claim::Acquired(owner) = self.claim(at, window, true).await? else {
-            return Err(INVALID_RECORD);
+        let publication = match self.claim(at, window, true).await? {
+            Claim::Acquired(owner) => self
+                .compute(owner, window, at)
+                .await?
+                .ok_or(INVALID_RECORD)?,
+            Claim::Contended(previous) => {
+                // A partitioned writer can commit without Redis. Allow its
+                // bounded source read to finish, then relay only a new commit.
+                tokio::time::sleep(super::MAX_TIME).await;
+                let winner = self
+                    .views
+                    .clone_with_type::<Publication>()
+                    .find_one(doc! {"_id": OVERVIEW})
+                    .await?
+                    .ok_or(INVALID_RECORD)?;
+                if !crate::catalog_policy::portal::ledger_handoff(
+                    winner.published_window,
+                    window,
+                    winner.publication_sequence,
+                    previous,
+                ) {
+                    return Err(INVALID_RECORD);
+                }
+                winner
+            }
+            Claim::Wait(_) => return Err(INVALID_RECORD),
         };
-        let publication = self
-            .compute(owner, window, at)
-            .await?
-            .ok_or(INVALID_RECORD)?;
         serde_json::to_vec(&publication).map_err(|_| INVALID_RECORD)
     }
 
@@ -209,13 +235,14 @@ impl LedgerView {
         self.refresh_triggered(at, "unknown").await
     }
 
-    // verus-boundary 7eaa5812d87dcd4a995cc10ef5137bc727291b07595ae2f544abb922ed9fc3d1 Times only the elected ledger writer and propagates the original refresh result.
+    // verus-boundary 6a22eae2de4e44d2e9330be63bc4a14e7aa78f30b8acfc29b9e66b8b9aefb737 Times only the elected ledger writer and propagates the original refresh result.
     async fn refresh_triggered(&self, at: DateTime, trigger: &'static str) -> Result<Duration> {
         let start = Instant::now();
         let window = at.timestamp_millis().div_euclid(WINDOW_MS);
         let owner = match self.claim(at, window, false).await? {
             Claim::Acquired(owner) => owner,
             Claim::Wait(delay) => return Ok(delay.saturating_sub(start.elapsed())),
+            Claim::Contended(_) => return Err(INVALID_RECORD),
         };
         let mut job = crate::telemetry::job("ledger", trigger);
         let result = self
@@ -253,6 +280,51 @@ impl LedgerView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ledger_handoff_needs_a_new_commit_in_the_requested_window() {
+        use crate::catalog_policy::portal::ledger_handoff;
+        assert!(ledger_handoff(12, 12, 4, 3));
+        assert!(ledger_handoff(13, 12, 4, 3));
+        assert!(!ledger_handoff(11, 12, 4, 3));
+        assert!(!ledger_handoff(12, 12, 3, 3));
+        assert!(!ledger_handoff(12, 12, 2, 3));
+        assert!(!ledger_handoff(12, 12, 0, -1));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn shared_ledger_relays_the_competing_commit_and_rejects_stalled_writers() {
+        let (env, db) = crate::auth::tests::mongo_fixture().await;
+        let store = Arc::new(store::Store::new(&env).await.unwrap());
+        let fallback = LedgerView::new(store.clone());
+        let shared = LedgerView::new(store);
+        let at = DateTime::now();
+        let window = at.timestamp_millis().div_euclid(WINDOW_MS);
+        let Claim::Acquired(owner) = fallback.claim(at, window, false).await.unwrap() else {
+            panic!("expected an empty ledger");
+        };
+        let build = shared.build_shared();
+        tokio::pin!(build);
+        assert!(tokio::time::timeout(Duration::from_millis(250), &mut build)
+            .await
+            .is_err());
+        let committed = fallback.compute(owner, window, at).await.unwrap().unwrap();
+        let bytes = build.await.unwrap();
+        assert_eq!(bytes, serde_json::to_vec(&committed).unwrap());
+        shared.apply_shared(&bytes).unwrap();
+        let current = shared.feed.snapshot().unwrap();
+        assert!(matches!(
+            fallback.claim(at, window, true).await.unwrap(),
+            Claim::Acquired(_)
+        ));
+        assert_eq!(
+            shared.build_shared().await.unwrap_err().1,
+            "catalog_data_unavailable"
+        );
+        assert_eq!(shared.feed.snapshot().unwrap(), current);
+        db.drop().await.unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
