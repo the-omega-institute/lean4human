@@ -219,7 +219,6 @@ async fn profiled<T>(
     let reads: Vec<Document> = profile
         .find(doc! {})
         .projection(doc! {
-            "responseLength":1,
             "ns":1,"op":1,"keysExamined":1,"docsExamined":1,"planSummary":1,
             "hasSortStage":1,"usedDisk":1,"millis":1
         })
