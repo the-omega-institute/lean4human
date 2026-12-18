@@ -8,13 +8,13 @@ import type { LucideIcon } from 'lucide-react'
 import { InscriptionPlate } from './DiscoveryInscription'
 import { EdgeBreakdown } from './EdgeBreakdown'
 import { shownEdges } from './knowledgeEdges'
-import type { EdgeCounts } from './papers'
+import type { EdgeCounts, PublicRound } from './papers'
 import { LedgerTelemetry } from './HomePage'
 import { MathObservatory3D } from './MathObservatory3D'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { paperHref } from './paperRoutes'
+import { paperRoundHref } from './paperRoutes'
 import { ProblemContext, TagIcon } from './ProblemContext'
 import { useCatalogRequest } from './ProblemsPage'
 import { allProblems, browseProblems, catalogHref, isActiveSubject, problemHref, readTags } from './problems'
@@ -98,11 +98,10 @@ function LedgerPlates({ locale }: { locale: Locale }) {
   </section>
 }
 
-type PaperRound = { id: string; title: string; status: string; pointCount: number; edgeCounts?: EdgeCounts }
 type LoadedRounds = {
   copy: Record<string, string>
   Status: ComponentType<{ status: string; copy: Record<string, string> }>
-  rounds: PaperRound[]
+  rounds: PublicRound[]
 }
 
 // Paper copy and the paper modules stay in the lazily loaded papers chunk;
@@ -163,13 +162,14 @@ function LedgerPaperRounds({ locale }: { locale: Locale }) {
     const { copy: paperCopy, Status, rounds } = result
     body = <ul className="story-rounds">
       {rounds.map(round => <li key={round.id}>
-        <a className="story-round" href={paperHref(locale, { id: round.id })}>
+        <a className="story-round" href={paperRoundHref(locale, round)}>
           <span className="story-round-title">{round.title}</span>
           <span className="story-round-meta">
             <Status status={round.status} copy={paperCopy} />
-            <span>{round.pointCount} {round.pointCount === 1 ? paperCopy.point : paperCopy.points}</span>
+            {'treeId' in round ? <span>{paperCopy.draftVersion} {round.revision}</span>
+              : <span>{round.pointCount} {round.pointCount === 1 ? paperCopy.point : paperCopy.points}</span>}
           </span>
-          <RoundEdges counts={round.edgeCounts} locale={locale} />
+          {'pointCount' in round && <RoundEdges counts={round.edgeCounts} locale={locale} />}
         </a>
       </li>)}
     </ul>

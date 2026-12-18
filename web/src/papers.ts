@@ -99,7 +99,11 @@ export const paperDetail = summary.extend({
   })).optional(),
   feedback: z.array(z.object({ coverage: text, checks: z.array(feedbackCheck) })).optional(),
 }).refine(round => round.sourceUrl !== undefined || round.treeScope !== undefined)
-export const paperList = z.object({ papers: z.array(summary), nextCursor: text.nullable() })
+const versionRef = z.object({ treeId: roundId, revision: count.positive() })
+const fixedRound = versionRef.extend({ id: text, title: text, status: text })
+const publicRoot = fixedRound.extend({ workId: text.regex(/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/) })
+const summaryList = z.object({ papers: z.array(summary), nextCursor: text.nullable() })
+export const paperList = summaryList.extend({ papers: z.array(z.union([summary, publicRoot])) })
 export const countedPaperList = paperList.extend({ statusCounts: z.record(z.enum(roundStatuses), count) })
 const observation = z.strictObject({ agents: count, observedAt: z.iso.datetime({ offset: true }) })
 export const reviewActivity = z.strictObject({
@@ -129,7 +133,6 @@ const workTopology = z.object({
   roundId: text, status: text, contributor: optionalText, supersedes: optionalText,
   addressedCommentCount: count.optional(), edges: z.array(topologyEdge),
 })
-const versionRef = z.object({ treeId: z.string().regex(/^[a-f0-9]{24}$/), revision: count.positive() })
 const treeKey = text.regex(/^[A-Za-z0-9_-]{1,96}$/)
 const pointTarget = z.union([treeKey, text.regex(/^[A-Za-z0-9_-]{1,96}:[a-f0-9]{24}:[1-9][0-9]*:[A-Za-z0-9_-]{1,96}:[A-Za-z0-9_-]{1,96}$/)])
 const pages = z.tuple([count, count])
@@ -175,12 +178,12 @@ export type TreePage = z.infer<typeof treePage>
 export const paperWorkDetail = z.object({
   work,
   paperCdn: z.string().optional(),
-  trees: z.array(versionRef.extend({ id: text, title: text, status: text })).optional(), nextTreeCursor: text.nullish(),
+  trees: z.array(fixedRound).optional(), nextTreeCursor: text.nullish(),
   problems: z.array(z.object({ problemId: text, title: text, status: z.enum(workProblemStatuses), locator: text.nullable(), sourceUrl: sourceLink })),
   rounds: z.array(summary), nextProblemCursor: text.nullable(), nextRoundCursor: text.nullable(),
   topology: workTopology.optional(),
 })
-export const personalPaperList = paperList.extend({
+export const personalPaperList = summaryList.extend({
   credits: z.number().int(), pendingLimit: count,
   governance: z.object({
     restriction: text,
@@ -190,7 +193,7 @@ export const personalPaperList = paperList.extend({
   }),
 })
 const version = summary.extend({ contributor: optionalText, submittedAt: optionalText, supersedes: optionalText })
-export const versionList = paperList.extend({ papers: z.array(version) })
+export const versionList = summaryList.extend({ papers: z.array(version) })
 export const paperComment = z.object({
   id: text, message: text, locator: text.nullish(), locatorLabel: optionalText, createdAt: text, contributor: text,
   contentLicense: text.nullish(),
@@ -214,7 +217,7 @@ const activity = summary.extend({
   receipts: z.array(planResult),
 })
 const balanceOnly = credit.extend({ balanceOnly: z.literal(true) })
-export const activityList = paperList.extend({ papers: z.array(z.union([balanceOnly, activity])) })
+export const activityList = summaryList.extend({ papers: z.array(z.union([balanceOnly, activity])) })
 // The activity viewer also displays the original report, including fields outside its formatted excerpt.
 const report = z.looseObject({ checks: z.array(z.looseObject({
   locator: optionalText, evidence: optionalText, faithful: z.boolean().optional(),
@@ -226,7 +229,7 @@ export type Paper = z.infer<typeof paperDetail>
 export type PaperPoint = z.infer<typeof point>
 export type FindingResult = z.infer<typeof findingResult> & { role?: z.infer<typeof personalFinding>['role'] }
 export type PlanResult = z.infer<typeof planResult>
-export type PaperListPage = z.infer<typeof paperList> & Partial<z.infer<typeof personalPaperList>>
+export type PaperListPage = z.infer<typeof summaryList> & Partial<z.infer<typeof personalPaperList>>
 export type PaperComment = z.infer<typeof paperComment>
 export type PaperVersion = z.infer<typeof version>
 
@@ -260,6 +263,8 @@ export function activityEvidence(row: ActivityPage['papers'][number]) {
 
 export type EdgeCounts = z.infer<typeof edgeCounts>
 export type PaperSummary = z.infer<typeof summary>
+type FixedRound = z.infer<typeof publicRoot>
+export type PublicRound = PaperSummary | FixedRound
 export type PaperWork = z.infer<typeof work>
 export type PaperWorkDetail = z.infer<typeof paperWorkDetail>
 export type WorkTopology = z.infer<typeof workTopology>

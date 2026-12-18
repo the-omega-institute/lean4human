@@ -609,8 +609,19 @@ fn reading_title(row: &Document, data: &mut Value) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 67f8e18da431eff0c62c8f6dd82d6c5e0060300d46e32bb75c19520b3d690cf8 Reads the BSON title and existing paper identifier or URL for the public summary.
+// verus-boundary c148ae31ad703fd83968107643c0bb6cdeca092d2e8b26fb5e399510dcbdaac1 Reads the BSON title and existing paper identifier or URL for the public summary.
 fn reading_summary(row: &Document) -> Result<Value> {
+    if let Ok(edition) = row.get_document("edition") {
+        let mut data = json!({
+            "id":id(row)?, "title":row.get_str("title").map_err(|_| DATA)?,
+            "status":row.get_str("status").map_err(|_| DATA)?,
+            "workId":edition.get_str("workId").map_err(|_| DATA)?,
+            "treeId":edition.get_str("treeId").map_err(|_| DATA)?,
+            "revision":edition.get_i64("revision").map_err(|_| DATA)?,
+        });
+        reading_title(row, &mut data)?;
+        return Ok(data);
+    }
     let mut data = summary(row)?;
     reading_title(row, &mut data)?;
     add_round_graph(&mut data, row)?;
@@ -909,21 +920,48 @@ struct StatusCount {
     count: i64,
 }
 
-// verus-boundary 5c86a06a98e77e98a9a2da23ad655ebb559cf8de7954fb23dac2b782db9a57ea Reads global counts and the filtered page from the same MongoDB facet.
-async fn counted_page(
+// verus-boundary 25db96ea6904437b973a531a5940f2a1fdda5fb24d7d9fb83e803b287bb817e8 Combines the visible inventory and granted root pipelines and reads the page and requested counts from one MongoDB aggregation.
+async fn public_page(
     c: &Collection<Document>,
-    visible: Document,
     selected: Document,
+    trees: bool,
+    counts: bool,
 ) -> Result<RoundFacet> {
+    let mut filter = corrections::public_filter(&["changes-requested"]);
+    if !counts {
+        filter.extend(selected.clone());
+    }
+    let mut pipeline = vec![doc! {"$match":filter}];
+    if trees {
+        let mut roots = works::tree::progress_rows();
+        if !counts {
+            roots.insert(0, doc! {"$match":&selected});
+        }
+        pipeline.push(doc! {"$unionWith":{"coll":"papers","pipeline":roots}});
+    }
+    let mut fields = summary_projection();
+    fields.insert("edition", 1);
+    let mut page = vec![
+        doc! {"$sort":{"_id":-1}},
+        doc! {"$limit":PAGE as i64 + 1},
+        corrections::public_corrections(),
+        doc! {"$project":fields},
+    ];
+    if !counts {
+        pipeline.extend(page);
+        let papers = c.aggregate(pipeline).await?.try_collect().await?;
+        return Ok(RoundFacet {
+            papers,
+            counts: vec![],
+        });
+    }
+    page.insert(0, doc! {"$match":selected});
+    pipeline.push(doc! {"$facet":{
+        "counts":[{"$group":{"_id":"$status","count":{"$sum":1_i64}}}],
+        "papers":page
+    }});
     let facet = c
-        .aggregate([
-            doc! {"$match":visible},
-            doc! {"$facet":{
-                "counts":[{"$group":{"_id":"$status","count":{"$sum":1_i64}}}],
-                "papers":[{"$match":selected},{"$sort":{"_id":-1}},{"$limit":PAGE as i64 + 1},
-                    corrections::public_corrections(),{"$project":summary_projection()}]
-            }},
-        ])
+        .aggregate(pipeline)
         .with_type::<RoundFacet>()
         .await?
         .try_next()
@@ -935,8 +973,8 @@ async fn counted_page(
     ("before"=Option<String>, Query, description="Pass the previous nextCursor for the same filter. A null cursor ends pagination."),
     ("status"=Option<String>, Query, description="Select pending, adjudicating, changes-requested, verified, materializing, completed or blocked."),
     ("includeCounts"=Option<bool>, Query, description="Include statusCounts for all current public rounds, before status and cursor filtering. Each of the seven status keys has an integer count, including zero.")
-),responses((status=200,description="Public paper inventories in descending round ID order. Public execution receipts include edgeCounts for create, local, external and derived edges. Only versioned changes-requested rounds are visible. Superseded rounds are available through version history."),(status=400,description="Invalid query or unsupported status")))]
-// verus-boundary e9a8d33be97f9cc269b072e51f4cf95fc48213b23ded0ddd88332da3517ee87c Decodes the verified public phase filter and runs the requested MongoDB query over current visible rounds.
+),responses((status=200,description="Public submissions in descending round ID order. Each authorized root is one submission, with workId, treeId and revision instead of pointCount. Read it via readPaperWorkTree. Child chapters are not separate rounds. Public execution receipts include edgeCounts for create, local, external and derived edges. Only versioned changes-requested rounds are visible. Superseded rounds are available through version history."),(status=400,description="Invalid query or unsupported status")))]
+// verus-boundary fde385fad15d17787ae7d38a324ecf8ed2e01c7bbacef6cdfc89bb8b0a2c9961 Decodes the verified public phase filter and runs the requested MongoDB query over current visible rounds.
 async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result<Json<Value>> {
     let mut selected = before_filter(q.before.as_deref())?;
     if let Some(status) = q.status {
@@ -945,31 +983,25 @@ async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result
         }
         selected.insert("status", status);
     }
-    let mut visible = corrections::public_filter(&["changes-requested"]);
-    let (rows, status_counts) = {
+    let facet = {
         let _read = crate::telemetry::phase("papers", "read");
         let c = collection(&a).await?;
-        if q.include_counts {
-            let facet = counted_page(c, visible, selected).await?;
-            (facet.papers, Some(facet.counts))
-        } else {
-            visible.extend(selected);
-            (page_rows(c, visible).await?, None)
-        }
+        let trees = publication_policy::paper_tree::tree_access(a.paper_trees_paused, true);
+        public_page(c, selected, trees, q.include_counts).await?
     };
     let _prepare = crate::telemetry::phase("papers", "prepare");
-    let Some(status_counts) = status_counts else {
-        return summary_page(rows).map(Json);
-    };
+    let mut result = summary_page(facet.papers)?;
+    if !q.include_counts {
+        return Ok(Json(result));
+    }
     let mut counts: BTreeMap<&str, i64> = PUBLIC_STATES
         .into_iter()
         .chain(["changes-requested"])
         .map(|status| (status, 0))
         .collect();
-    for entry in &status_counts {
+    for entry in &facet.counts {
         *counts.get_mut(entry.status.as_str()).ok_or(DATA)? = entry.count;
     }
-    let mut result = summary_page(rows)?;
     result["statusCounts"] = json!(counts);
     Ok(Json(result))
 }
