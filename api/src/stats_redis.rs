@@ -169,6 +169,12 @@ for _, id in ipairs(ids) do
     table.insert(rows, tonumber(state))
     table.insert(rows, expires - ttl)
     local name = redis.pcall('GET', ARGV[4] .. owner)
+    if not name then
+        local account = redis.pcall('GET', ARGV[5] .. owner)
+        if type(account) == 'string' and #account == 43 and string.match(account, '^[%w_-]+$') then
+            name = redis.pcall('GET', ARGV[6] .. account)
+        end
+    end
     table.insert(rows, type(name) == 'string' and name or false)
 end
 return {now, online, rows}
@@ -533,7 +539,9 @@ impl SiteRedis {
                     .arg(offset)
                     .arg(limit)
                     .arg(RESEARCH_TTL_MS)
-                    .arg(self.dispatch_key("active-name", "")),
+                    .arg(self.dispatch_key("active-name", ""))
+                    .arg(self.dispatch_key("active-account", ""))
+                    .arg(self.dispatch_key("account-name", "")),
             )
             .await?;
         for (session, _, _, _, _) in &sample.2 {

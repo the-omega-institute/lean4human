@@ -152,12 +152,20 @@ async fn research_identity_only_uses_the_verified_accounts_name() {
         let (_, display) = research_identity(&app, &headers(&assertion, &delegation))
             .await
             .unwrap();
-        assert_eq!(display, expected);
+        assert_eq!(display.as_deref(), Some(expected));
     }
+    assert_eq!(
+        research_identity(&app, &personal(PERSON))
+            .await
+            .unwrap()
+            .1
+            .as_deref(),
+        Some("")
+    );
     upstream.profile.lock().unwrap()["display_name"] = json!("界".repeat(121));
     assert_eq!(
         research_identity(&app, &personal(PERSON)).await.unwrap().1,
-        "界".repeat(120)
+        Some("界".repeat(120))
     );
     upstream.profile.lock().unwrap()["id"] = json!(AUTHOR);
     assert!(research_identity(&app, &personal(PERSON)).await.is_err());

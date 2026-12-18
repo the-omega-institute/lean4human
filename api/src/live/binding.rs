@@ -39,7 +39,15 @@ pub(crate) struct Binding {
 const ISSUE: &str = r#"
 redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[3])
 redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3])
-if ARGV[4] ~= '' then redis.pcall('SET', KEYS[3], ARGV[4], 'EX', ARGV[3]) end
+-- A missing claim is neutral. A verified clear also fences tickets still in flight.
+if ARGV[5] == '1' then
+    redis.pcall('SET', KEYS[4], ARGV[2], 'EX', ARGV[3])
+    if ARGV[4] == '' then
+        redis.pcall('DEL', KEYS[5])
+    else
+        redis.pcall('SET', KEYS[3], ARGV[4], 'EX', ARGV[3])
+    end
+end
 return 1
 "#;
 const REDEEM: &str = r#"
@@ -48,7 +56,14 @@ redis.call('DEL', KEYS[1], KEYS[2])
 redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[4])
 -- Only the winning socket receives this ticket's optional verified name.
 local name = redis.pcall('GETDEL', KEYS[7])
-if type(name) == 'string' then redis.pcall('SET', KEYS[8], name, 'EX', ARGV[4]) end
+if type(name) == 'string' then
+    redis.pcall('SET', KEYS[8], name, 'EX', ARGV[4])
+    if redis.pcall('GET', KEYS[9]) == ARGV[2] then
+        redis.pcall('SET', KEYS[10], name, 'EX', ARGV[4])
+    end
+else
+    redis.pcall('SET', KEYS[11], ARGV[6], 'EX', ARGV[4])
+end
 -- Invalidate the old observation before the new socket can subscribe.
 -- A broken monitoring key must not invalidate the credential exchange.
 local route = ARGV[5]
@@ -58,13 +73,18 @@ redis.pcall('ZREM', KEYS[6], route)
 return 1
 "#;
 const RELEASE: &str = r#"
-redis.pcall('DEL', KEYS[2])
+redis.pcall('DEL', KEYS[2], KEYS[3])
 if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
 return 0
 "#;
 
 // verus-boundary 210fa5344d90f15b76cfd8d4d58bc646bbbb67b2969d326296cd0b641aefcd80 Store the UUID ticket digest and its authenticated account and session association in Redis with the short TTL.
-async fn issue(redis: &SiteRedis, account: &str, session: Uuid, name: &str) -> Result<String> {
+async fn issue(
+    redis: &SiteRedis,
+    account: &str,
+    session: Uuid,
+    name: Option<&str>,
+) -> Result<String> {
     let ticket = Uuid::new_v4().to_string();
     let digest = auth::sha256(&ticket);
     let target = format!("{account}:{session}");
@@ -73,14 +93,17 @@ async fn issue(redis: &SiteRedis, account: &str, session: Uuid, name: &str) -> R
             "session",
             redis::cmd("EVAL")
                 .arg(ISSUE)
-                .arg(3)
+                .arg(5)
                 .arg(redis.dispatch_key("ticket", &digest))
                 .arg(redis.dispatch_key("pending", &auth::sha256(&target)))
                 .arg(redis.dispatch_key("ticket-name", &digest))
+                .arg(redis.dispatch_key("name-writer", account))
+                .arg(redis.dispatch_key("account-name", account))
                 .arg(target)
                 .arg(digest)
                 .arg(TICKET_SECONDS)
-                .arg(name),
+                .arg(name.unwrap_or_default())
+                .arg(u8::from(name.is_some())),
         )
         .await
         .map_err(|_| UNAVAILABLE)?;
@@ -124,7 +147,7 @@ pub(crate) async fn access(
         subject: subject.into(),
         service_id: service_id.into(),
         session: session.to_string(),
-        ticket: issue(&redis, &account, session, &name).await?,
+        ticket: issue(&redis, &account, session, name.as_deref()).await?,
         expires_in: TICKET_SECONDS,
     }))
 }
@@ -173,18 +196,22 @@ async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
             "session",
             redis::cmd("EVAL")
                 .arg(REDEEM)
-                .arg(8)
+                .arg(11)
                 .arg(key)
                 .arg(redis.dispatch_key("pending", &route))
                 .arg(redis.dispatch_key("active", &route))
                 .arg(&super::observation::keys(redis)[..])
                 .arg(redis.dispatch_key("ticket-name", &digest))
                 .arg(redis.dispatch_key("active-name", &generation))
+                .arg(redis.dispatch_key("name-writer", account))
+                .arg(redis.dispatch_key("account-name", account))
+                .arg(redis.dispatch_key("active-account", &generation))
                 .arg(&target)
                 .arg(digest)
                 .arg(&generation)
                 .arg(CONNECTION_SECONDS)
-                .arg(&route),
+                .arg(&route)
+                .arg(account),
         )
         .await
         .map_err(|_| UNAVAILABLE)?;
@@ -237,9 +264,10 @@ impl Binding {
                 "session",
                 redis::cmd("EVAL")
                     .arg(RELEASE)
-                    .arg(2)
+                    .arg(3)
                     .arg(self.redis.dispatch_key("active", &self.route))
                     .arg(self.redis.dispatch_key("active-name", &self.generation))
+                    .arg(self.redis.dispatch_key("active-account", &self.generation))
                     .arg(&self.generation),
             )
             .await;
@@ -276,7 +304,7 @@ mod tests {
             let account = auth::account_key("issuer", &format!("user-{i}"));
             let binding = redeem(
                 &redis,
-                &issue(&redis, &account, Uuid::new_v4(), "").await.unwrap(),
+                &issue(&redis, &account, Uuid::new_v4(), None).await.unwrap(),
             )
             .await
             .unwrap();
@@ -351,7 +379,7 @@ mod tests {
             .unwrap();
         let extra = redeem(
             &redis,
-            &issue(&redis, &first, Uuid::new_v4(), "").await.unwrap(),
+            &issue(&redis, &first, Uuid::new_v4(), None).await.unwrap(),
         )
         .await
         .unwrap();
@@ -429,9 +457,12 @@ mod tests {
         let redis = app.public_stats.redis().unwrap();
         let account = auth::account_key("issuer", "first");
         let session = Uuid::new_v4();
-        let binding = redeem(&redis, &issue(&redis, &account, session, "").await.unwrap())
-            .await
-            .unwrap();
+        let binding = redeem(
+            &redis,
+            &issue(&redis, &account, session, None).await.unwrap(),
+        )
+        .await
+        .unwrap();
         let candidates = ["a", "b"].map(|id| Candidate {
             task: "proof".into(),
             id: id.into(),
@@ -470,9 +501,12 @@ mod tests {
         let other = offer(&app, "third", &reversed).await.unwrap().unwrap();
         assert_eq!(other.candidate.id, "a");
         assert_ne!(other.delivery_id, original.delivery_id);
-        let replacement = redeem(&redis, &issue(&redis, &account, session, "").await.unwrap())
-            .await
-            .unwrap();
+        let replacement = redeem(
+            &redis,
+            &issue(&redis, &account, session, None).await.unwrap(),
+        )
+        .await
+        .unwrap();
         assert!(inactive_deliveries(&app).await.is_empty());
         assert_eq!(
             offer(&app, &account, &candidates).await.unwrap().unwrap(),
@@ -526,7 +560,7 @@ mod tests {
         let b = SiteRedis::new(&url, &db, ca.as_deref()).unwrap();
         let account = auth::account_key("issuer", "subscriber");
         let session = Uuid::new_v4();
-        let binding = redeem(&b, &issue(&a, &account, session, "").await.unwrap())
+        let binding = redeem(&b, &issue(&a, &account, session, None).await.unwrap())
             .await
             .unwrap();
         let mut tracker = Tracker::new();
@@ -583,7 +617,7 @@ mod tests {
             .write(&binding, &tasks, Some(&delivery), "disconnected")
             .await;
         assert_eq!(read(&a, "all").await.unwrap()[0].0.reason, "disconnected");
-        let successor = redeem(&a, &issue(&b, &account, session, "").await.unwrap())
+        let successor = redeem(&a, &issue(&b, &account, session, None).await.unwrap())
             .await
             .unwrap();
         tracker
@@ -606,6 +640,112 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_REDIS_URL"]
+    async fn research_names_follow_verified_accounts_across_live_sessions() {
+        use crate::stats_redis::{ResearchLease, ResearchOwner};
+        let url = std::env::var("TEST_REDIS_URL").unwrap();
+        let ca = std::env::var("TEST_REDIS_CA_FILE").ok();
+        let database = Uuid::new_v4().to_string();
+        let replica = |site: &str| SiteRedis::new(&url, site, ca.as_deref()).unwrap();
+        let a = replica(&database);
+        let b = replica(&database);
+        let other = replica(&format!("{database}-other"));
+        let alice = auth::account_key("issuer", "alice");
+        let session = Uuid::new_v4();
+        async fn online(redis: &SiteRedis, account: &str, session: Uuid) -> Binding {
+            let ticket = issue(redis, account, session, None).await.unwrap();
+            let binding = redeem(redis, &ticket).await.unwrap();
+            let owner = ResearchOwner::new(&binding.route, &binding.generation, session, account);
+            assert!(redis
+                .research_lease(
+                    binding.presence_id,
+                    &owner,
+                    ResearchLease::Register,
+                    false,
+                    "gpt"
+                )
+                .await
+                .unwrap());
+            binding
+        }
+        async fn name(redis: &SiteRedis, session: Uuid) -> Option<String> {
+            redis
+                .admin_research_presence(0, 20)
+                .await
+                .unwrap()
+                .2
+                .into_iter()
+                .find(|row| row.0 == session.to_string())
+                .unwrap()
+                .4
+        }
+        let _live = online(&a, &alice, session).await;
+        let _elsewhere = online(&other, &alice, session).await;
+        let bob = online(&b, &auth::account_key("issuer", "bob"), Uuid::new_v4()).await;
+        let foreign = online(&a, &auth::account_key("other", "alice"), Uuid::new_v4()).await;
+        let ticket = issue(&a, &alice, Uuid::new_v4(), Some("Alice"))
+            .await
+            .unwrap();
+        assert_eq!(name(&b, session).await, None);
+        let named = redeem(&b, &ticket).await.unwrap();
+        assert_eq!(name(&a, session).await.as_deref(), Some("Alice"));
+        assert_eq!(name(&b, bob.session).await, None);
+        assert_eq!(name(&b, foreign.session).await, None);
+        assert_eq!(name(&other, session).await, None);
+        named.release().await;
+        let reconnected = online(&b, &alice, Uuid::new_v4()).await;
+        assert_eq!(
+            name(&a, reconnected.session).await.as_deref(),
+            Some("Alice")
+        );
+        let key = a.dispatch_key("account-name", &alice);
+        let deadline = || async {
+            a.execute::<i64>(redis::cmd("PEXPIRETIME").arg(&key))
+                .await
+                .unwrap()
+        };
+        let expiry = deadline().await;
+        assert!(expiry > 0);
+        assert_eq!(name(&b, session).await.as_deref(), Some("Alice"));
+        assert_eq!(deadline().await, expiry);
+        let older = issue(&a, &alice, Uuid::new_v4(), Some("Older"))
+            .await
+            .unwrap();
+        let newer = issue(&b, &alice, Uuid::new_v4(), Some("New"))
+            .await
+            .unwrap();
+        redeem(&a, &newer).await.unwrap();
+        redeem(&b, &older).await.unwrap();
+        assert_eq!(name(&b, session).await.as_deref(), Some("New"));
+        let same_name = issue(&b, &bob.account, Uuid::new_v4(), Some("New"))
+            .await
+            .unwrap();
+        redeem(&a, &same_name).await.unwrap();
+        let delayed = issue(&b, &alice, Uuid::new_v4(), Some("Delayed"))
+            .await
+            .unwrap();
+        let clear = issue(&a, &alice, Uuid::new_v4(), Some("")).await.unwrap();
+        redeem(&a, &clear).await.unwrap();
+        redeem(&b, &delayed).await.unwrap();
+        assert_eq!(name(&b, session).await, None);
+        assert_eq!(name(&b, bob.session).await.as_deref(), Some("New"));
+        a.execute::<()>(redis::cmd("HSET").arg(&key).arg("bad").arg("type"))
+            .await
+            .unwrap();
+        assert_eq!(name(&b, session).await, None);
+        let restored = issue(&b, &alice, Uuid::new_v4(), Some("Restored"))
+            .await
+            .unwrap();
+        redeem(&a, &restored).await.unwrap();
+        assert_eq!(name(&b, session).await.as_deref(), Some("Restored"));
+        a.execute::<()>(redis::cmd("PEXPIREAT").arg(&key).arg(1))
+            .await
+            .unwrap();
+        assert_eq!(name(&b, session).await, None);
+        assert_eq!(a.research_presence().await.unwrap().online, 4);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
     async fn tickets_are_single_use_and_takeover_fences_stale_connections() {
         let url = std::env::var("TEST_REDIS_URL").unwrap();
         let ca = std::env::var("TEST_REDIS_CA_FILE").ok();
@@ -617,9 +757,11 @@ mod tests {
         let alice = auth::account_key("issuer", "alice");
         let bob = auth::account_key("issuer", "bob");
         let session = Uuid::new_v4();
-        let stale = issue(&a, &alice, session, "Superseded").await.unwrap();
-        let ticket = issue(&a, &alice, session, "First").await.unwrap();
-        let sibling_ticket = issue(&b, &alice, Uuid::new_v4(), "").await.unwrap();
+        let stale = issue(&a, &alice, session, Some("Superseded"))
+            .await
+            .unwrap();
+        let ticket = issue(&a, &alice, session, Some("First")).await.unwrap();
+        let sibling_ticket = issue(&b, &alice, Uuid::new_v4(), None).await.unwrap();
         assert!(redeem(&b, &stale).await.is_err());
         assert!(redeem(&other, &ticket).await.is_err());
         let (left, right) = tokio::join!(redeem(&a, &ticket), redeem(&b, &ticket));
@@ -657,13 +799,13 @@ mod tests {
         let rows = read(&b, "all").await.unwrap();
         assert_eq!(rows.len(), 2);
         assert_ne!(rows[0].0.alias, rows[1].0.alias);
-        let different = redeem(&a, &issue(&b, &bob, session, "").await.unwrap())
+        let different = redeem(&a, &issue(&b, &bob, session, None).await.unwrap())
             .await
             .unwrap();
         assert_eq!(different.account, bob);
         assert_ne!(different.route, old.route);
         assert_ne!(different.presence_id, old.presence_id);
-        let next = issue(&b, &alice, session, "Updated").await.unwrap();
+        let next = issue(&b, &alice, session, Some("Updated")).await.unwrap();
         assert_eq!(old.valid().await, Some(true));
         let active = redeem(&a, &next).await.unwrap();
         assert_eq!(active.route, old.route);
@@ -680,7 +822,7 @@ mod tests {
         assert_eq!(read_name(&active).await.as_deref(), Some("Updated"));
         assert_eq!(active.valid().await, Some(true));
         assert_eq!(different.valid().await, Some(true));
-        let timed_out = issue(&b, &alice, session, "").await.unwrap();
+        let timed_out = issue(&b, &alice, session, None).await.unwrap();
         let key = a.dispatch_key("ticket", &auth::sha256(&timed_out));
         let ttl = a
             .execute::<i64>(redis::cmd("PTTL").arg(&key))
