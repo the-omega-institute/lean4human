@@ -386,6 +386,7 @@
 .paper-reader h2 { font-size: 1.2rem; margin: 1.25rem 0 .7rem; letter-spacing: 0; }
 .paper-reader h3 { font-size: 1rem; line-height: 1.45; letter-spacing: 0; }
 .reader-body { display: grid; grid-template-columns: minmax(15rem, 27%) minmax(0, 1fr); gap: 2rem; align-items: start; border-top: 1px solid var(--line); }
+.reader-section:only-child { grid-column: 1 / -1; }
 .reader-body > nav { position: sticky; top: 5rem; max-height: calc(100vh - 6rem); padding: 0 .25rem; overflow-y: auto; }
 .reader-body > nav ol { list-style: none; padding: 0; margin: 0; }
 .reader-body > nav > ol ol { padding-inline-start: 1rem; border-inline-start: 1px solid var(--line); }

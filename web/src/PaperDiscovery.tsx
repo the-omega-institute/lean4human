@@ -3,7 +3,7 @@ import { ArrowUpRight, Check, Copy, Search, SlidersHorizontal, X } from 'lucide-
 import type { Locale } from './locale'
 import { MathText } from './MathText'
 import { paperHref, discoveryFacets } from './paperRoutes'
-import { changeFilter, currentFacet, referenceText, type Bibliography, type DiscoveryDetail, type DiscoveryList, type DiscoveryRoute, type DiscoveryWork } from './paperDiscoveryModel'
+import { changeFilter, currentFacet, referenceText, submissionCount, type Bibliography, type DiscoveryDetail, type DiscoveryList, type DiscoveryRoute, type DiscoveryWork } from './paperDiscoveryModel'
 import './paperDiscovery.css'
 
 type Props = { locale: Locale; copy: Record<string, string>; route: DiscoveryRoute }
@@ -160,7 +160,7 @@ export function DiscoverySources({ data, locale, copy }: Omit<Props,'route'> & {
     if (item.treeId && item.revision) return paperHref(locale,{tree:{workId:work.id,treeId:item.treeId,revision:item.revision}})
   }
   return <div className="discovery">
-    {!work.roundCount && !data.trees?.length && <p>{copy.discoverUnknown}</p>}
+    {!submissionCount(work) && <p>{copy.discoverUnknown}</p>}
     {!supplements.length && <BibliographicRecord work={work} metadata={work.metadata} locale={locale} copy={copy} full/>}
     {supplements.map((item,i)=><section key={i}>
       <a href={link(item)}>{copy.discoverProvided} · {item.roundId || item.treeId}</a>
