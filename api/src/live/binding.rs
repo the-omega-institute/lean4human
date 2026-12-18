@@ -78,7 +78,7 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) 
 return 0
 "#;
 
-// verus-boundary 210fa5344d90f15b76cfd8d4d58bc646bbbb67b2969d326296cd0b641aefcd80 Store the UUID ticket digest and its authenticated account and session association in Redis with the short TTL.
+// verus-boundary 46b7410fc4654a40e86e1f55f9cffb40c3f628fac447201e72c7314ab14645ef Encode the verified name update and dispatch the account-scoped ticket script.
 async fn issue(
     redis: &SiteRedis,
     account: &str,
@@ -118,7 +118,7 @@ async fn issue(
     (status=400,description="Exactly one canonical session UUIDv4 is required"),
     (status=401,description="Invalid assertion"),(status=403,description="Individual account required"),
     (status=503,description="Identity or dispatch unavailable")))]
-// verus-boundary f1a0dea5dc1019bbf1619c20158c66393e1f84b0b413e591ea2fa057c6795ee7 Parse the session, verify the NyxID identity, apply paper_account and serialize the one-use ticket.
+// verus-boundary 4b92450d9dd426895e9f42be551cd33bb1b653619380e350b46016531dca282e Validate the receiver and issue a one-use ticket with the verified optional update.
 pub(crate) async fn access(
     State(app): State<App>,
     method: Method,
@@ -170,7 +170,7 @@ fn bearer(headers: &HeaderMap) -> Result<&str> {
     Ok(token)
 }
 
-// verus-boundary 572837d532f66612f3ef29c19b07ee915243ed76c694efa138995d81dd79512f Derive the scoped presence key and redeem the session ticket using Redis generation-fenced Lua.
+// verus-boundary ba2f9d5e7c556dca9ac7839229652eac415fc0a100bb6956c8d442f8b4615601 Redeem a one-use ticket and bind scoped Redis keys to the winning socket generation.
 async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
     let digest = auth::sha256(ticket);
     let key = redis.dispatch_key("ticket", &digest);
@@ -256,7 +256,7 @@ impl Binding {
             .map(|current| current == self.generation)
     }
 
-    // verus-boundary e158fa84f22ebf551de5bd31a9b61e91906e30aac31dcf4450504715ca5cc93c Execute the owner-conditional Redis deletion at socket shutdown.
+    // verus-boundary 5e3d37dda9dc506939e14e1d51cabc092fcb32017545bccb97e975f2d2fe3288 Delete the generation-specific references and conditionally release the Redis owner.
     pub(crate) async fn release(&self) {
         let _ = self
             .redis
