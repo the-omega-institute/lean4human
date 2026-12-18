@@ -25,7 +25,7 @@ export type PaperDirectoryRoute =
 export type PaperTreeRoute = {
   workId: string; treeId: string; revision: number; node?: string; point?: string; after?: number
   disposition?: DispositionKind; pending?: 'true' | 'false'
-  from?: Extract<PaperDirectoryRoute, { view: 'work' }>
+  from?: Extract<PaperDirectoryRoute, { view: 'work' | 'rounds' }>
 }
 
 export type PaperRoute = {
@@ -86,6 +86,16 @@ export function paperPath({ directory, mine, id, commentId, disposition, from, d
 export const paperHref = (locale: Locale, route: PaperRoute) => '/' + locale + paperPath(route)
 export const contributionTermsHref = (locale: Locale) => paperHref(locale, {}) + '#contribution-terms'
 
+export function paperRoundHref(locale: Locale, row: { id: string } | Pick<PaperTreeRoute, 'workId' | 'treeId' | 'revision'>, from?: PaperTreeRoute['from']) {
+  return 'treeId' in row
+    ? paperHref(locale, { tree: { workId: row.workId, treeId: row.treeId, revision: row.revision, from } })
+    : paperHref(locale, { id: row.id, from })
+}
+
+export function treeRoundAnchor(tree: Pick<PaperTreeRoute, 'treeId' | 'revision'>) {
+  return 'paper-title-' + tree.treeId + '-' + tree.revision
+}
+
 export function workStatusHref(locale: Locale, work: Extract<PaperDirectoryRoute, { view: 'work' }>, status: typeof workProblemStatuses[number]) {
   // The counts cover the entire work, even when discovery matched a subset.
   const directory = work.discovery === undefined ? work : { view: 'work', workId: work.workId } as const
@@ -93,6 +103,11 @@ export function workStatusHref(locale: Locale, work: Extract<PaperDirectoryRoute
 }
 
 export function paperReturnHref(locale: Locale, route: PaperRoute) {
+  if (route.tree) {
+    const { tree } = route
+    const directory = tree.from ?? { view: 'work', workId: tree.workId }
+    return paperHref(locale, { directory }) + (directory.view === 'rounds' ? '#' + treeRoundAnchor(tree) : '#work-rounds')
+  }
   if (route.id && route.from && !route.mine) return paperHref(locale, { directory: route.from }) + '#paper-title-' + route.id
   return paperHref(locale, { mine: route.mine })
 }
@@ -137,7 +152,7 @@ export function parsePaperRoute(path: string, search: string): PaperRoute | null
       || (params.has('disposition') && !disposition)) return null
     const [source, filters] = params.get('from')?.split('?', 2) ?? []
     const directory = source?.startsWith('/') ? parseDirectory(source.slice(1), new URLSearchParams(filters))?.directory : undefined
-    const from = directory?.view === 'work' && directory.workId === workId ? directory : undefined
+    const from = directory?.view === 'rounds' || (directory?.view === 'work' && directory.workId === workId) ? directory : undefined
     return { tree: { workId, treeId, revision, node, point, after: after || undefined, disposition, pending, from } }
   }
   if (path === 'papers/rounds' || path.startsWith('papers/works/')) return parseDirectory(path, params)

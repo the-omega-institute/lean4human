@@ -4,11 +4,11 @@ use super::*;
 use crate::papers::tree as manuscript;
 use crate::publication_policy::work_tree as policy;
 
-// verus-boundary 663b2241f8fa63f27288effc79ae33f5afb4daa6b8546e77384064aa3287b66c Applies root consent, projects only confirmed revision locations for returned editions and joins pinned rounds and ready problems.
-pub(in crate::papers) fn roots(
+// verus-boundary 3fb065bcbf4897c8b7d2964563b385542306e3083cabbdf05f7363b28bac0c54 Encodes the shared MongoDB root consent and pinned-round join for the caller's chapter projection.
+fn granted_roots(
     work: Option<&str>,
     edition: Option<(&str, i64)>,
-    locale: &str,
+    chapter: Document,
 ) -> Vec<Document> {
     let visible = doc! {
         "contentLicense":"CC-BY-4.0", "treeScope.node":{"$type":"string"},
@@ -46,17 +46,36 @@ pub(in crate::papers) fn roots(
         doc! {"$match":filter},
         doc! {"$project":root},
         doc! {"$lookup":{"from":"papers","localField":"pins","foreignField":"_id",
-        "pipeline":[{"$match":visible},{"$project":{"_id":0,"node":"$treeScope.node","digest":"$treeScope.reviewDigest","status":1,
-            "roundId":{"$toString":"$_id"},
-            "receipts":{"$map":{"input":{"$filter":{"input":{"$ifNull":["$planResults",[]]},"as":"result",
-                "cond":{"$in":["$$result.kind",["local","create"]]}}},"as":"r",
-                "in":{"problemId":"$$r.problemId","locator":"$$r.locator"}}}
-        }}],"as":"chapters"}},
+        "pipeline":[{"$match":visible},{"$project":chapter}],"as":"chapters"}},
         doc! {"$match":{"$expr":{"$eq":[{"$size":"$pins"},{"$size":"$chapters"}]}}},
-        doc! {"$lookup":{"from":"proofProblems","localField":"chapters.receipts.problemId","foreignField":"problemId",
-        "pipeline":[{"$match":problems::ready()},{"$project":{"_id":0,"problemId":1,"title":problems::translated(locale,"title","$title"),
-            "status":{"$ifNull":["$publicEvidence.status","unknown"]}}}],"as":"ready"}},
     ]
+}
+
+// verus-boundary d93fc8fb6247388751ad24db0eef0196b53048b418207fee60e47ef58f17106a Projects only the approved root's public reading coordinates, without loading chapter contents or problem reports.
+pub(in crate::papers) fn progress_rows() -> Vec<Document> {
+    let mut stages = granted_roots(None, None, doc! {"_id":1});
+    stages.push(doc! {"$project":{"status":1,"title":"$workSource.title",
+    "edition":{"workId":"$workSource.id","treeId":"$treeId","revision":"$revision"}}});
+    stages
+}
+
+// verus-boundary 4cca96b3142de484deb5ad8323465455213197b2a0d6a0ce8c51674b39e00a0a Joins the visible chapters' public execution receipts to ready problem titles and statuses in MongoDB.
+pub(in crate::papers) fn roots(
+    work: Option<&str>,
+    edition: Option<(&str, i64)>,
+    locale: &str,
+) -> Vec<Document> {
+    let chapter = doc! {"_id":0,"node":"$treeScope.node","digest":"$treeScope.reviewDigest","status":1,
+        "roundId":{"$toString":"$_id"},
+        "receipts":{"$map":{"input":{"$filter":{"input":{"$ifNull":["$planResults",[]]},"as":"result",
+            "cond":{"$in":["$$result.kind",["local","create"]]}}},"as":"r",
+            "in":{"problemId":"$$r.problemId","locator":"$$r.locator"}}}
+    };
+    let mut stages = granted_roots(work, edition, chapter);
+    stages.push(doc! {"$lookup":{"from":"proofProblems","localField":"chapters.receipts.problemId","foreignField":"problemId",
+        "pipeline":[{"$match":problems::ready()},{"$project":{"_id":0,"problemId":1,"title":problems::translated(locale,"title","$title"),
+            "status":{"$ifNull":["$publicEvidence.status","unknown"]}}}],"as":"ready"}});
+    stages
 }
 
 // verus-boundary 94b4521769aa8cbe6f21b173c02d17c68d6b61613e9c35055e0227fe2ea9c606 Converts consenting root editions and their ready receipts to the existing work entity grouping keys.

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { paperHref, paperReturnHref, parsePaperRoute, treePath, workStatusHref, type PaperDirectoryRoute } from './paperRoutes.ts'
+import { paperHref, paperReturnHref, paperRoundHref, parsePaperRoute, treePath, workStatusHref, type PaperDirectoryRoute } from './paperRoutes.ts'
+import { languageLocation } from './locale.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
 import { archiveReading, catalogUrl } from './paperLocations.ts'
 import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute, discoveryError, submissionCount, submissionPage } from './paperDiscoveryModel.ts'
@@ -169,12 +170,44 @@ test('tree reading preserves version, filters and catalog origin while requestin
   const href = paperHref('zh', { tree })
   const parsed = parsePaperRoute(path, new URL(href, 'https://test.invalid').search)!
   assert.equal(paperHref('en', parsed), href.replace('/zh/', '/en/'))
+  assert.equal(paperReturnHref('en', parsed), paperHref('en', { directory: from }) + '#work-rounds')
   assert.equal(treePath(parsed.tree!, true), '/api/v1/paper-works/' + workId + '/trees/' + treeId
     + '/9?node=appendix&after=513&disposition=derived&pending=false')
   const point = parsePaperRoute(path, '?point=A&node=appendix&after=513')!
   assert.equal(paperHref('zh', point), '/zh/' + path + '?point=A')
   for (const bad of ['?after=NaN', '?after=-1', '?pending=maybe', '?node=../', '?disposition=missing']) {
     assert.equal(parsePaperRoute(path, bad), null)
+  }
+})
+
+const fixedRoot = { id: '6b255177c8f55fc100df2112', workId: 'arxiv.1', treeId: '6b254e86469d6f21fd1aab6c',
+  revision: 12, title: 'Article', status: 'pending' }
+const wholeRound = { id: '6b255177c8f55fc100df2111', title: 'Article', status: 'pending', pointCount: 3 }
+
+test('story and leaderboard links open the pinned version or the original whole round', () => {
+  const [root, whole] = paperList.parse({ papers: [fixedRoot, wholeRound], nextCursor: null }).papers
+  const path = 'papers/works/arxiv.1/trees/' + fixedRoot.treeId + '/12'
+  assert.equal(paperRoundHref('zh', root), '/zh/' + path)
+  assert.equal(paperReturnHref('en', parsePaperRoute(path, '')!), '/en/papers/works/arxiv.1#work-rounds')
+  assert.equal(paperRoundHref('en', whole), '/en/papers/' + wholeRound.id)
+})
+
+test('a fixed revision returns to the same live round after a language switch', () => {
+  const { workId, treeId } = fixedRoot
+  const path = 'papers/works/' + workId + '/trees/' + treeId + '/12'
+  const from = { view: 'rounds', status: 'pending', before: '6b255177c8f55fc100df2113' } as const
+  const href = paperRoundHref('zh', fixedRoot, from)
+  const url = new URL(href, 'https://test.invalid')
+  assert.equal(url.pathname, '/zh/' + path)
+  assert.equal(url.searchParams.get('from'), '/papers/rounds?status=pending&before=' + from.before)
+  assert.equal(languageLocation(url, 'en'), href.replace('/zh/', '/en/'))
+  const parsed = parsePaperRoute(path, url.search)!
+  assert.equal(treePath(parsed.tree!, true), '/api/v1/paper-works/' + workId + '/trees/' + treeId + '/12')
+  assert.equal(paperReturnHref('en', parsed), paperHref('en', { directory: from }) + '#paper-title-' + treeId + '-12')
+  assert.equal(paperRoundHref('zh', wholeRound, from), paperHref('zh', { id: wholeRound.id, from }))
+  for (const origin of ['/papers/works/other', '/papers/rounds?status=withdrawn', '/papers/mine', '//example.org']) {
+    const route = parsePaperRoute(path, '?from=' + encodeURIComponent(origin))!
+    assert.equal(paperReturnHref('zh', route), '/zh/papers/works/' + workId + '#work-rounds')
   }
 })
 
@@ -653,6 +686,17 @@ test('PDF transport keeps the authenticated subject, raw bytes and request failu
     return Response.json({error:'file_too_large'},{status:413})
   })
   await assert.rejects(paperRequest('/api/paper-files/123','owner',{method:'PUT',body}),{status:413,message:'file_too_large'})
+})
+
+test('public lists with and without counts mix whole rounds and fixed roots, personal lists stay separate', () => {
+  const page = { papers: [fixedRoot, wholeRound], nextCursor: wholeRound.id }
+  const statusCounts = { pending: 3, adjudicating: 0, 'changes-requested': 0, verified: 0, materializing: 0, completed: 0, blocked: 0 }
+  assert.deepEqual(paperList.parse(page), page)
+  assert.deepEqual(countedPaperList.parse({ ...page, statusCounts }), { ...page, statusCounts })
+  assert.equal(personalPaperList.safeParse({ ...page, credits: 0, pendingLimit: 2, governance: { restriction: 'normal', cases: [] } }).success, false)
+  for (const bad of [{ workId: '../' }, { treeId: 'bad' }, { revision: 0 }, { revision: 1.5 }, { workId: undefined }]) {
+    assert.equal(paperList.safeParse({ ...page, papers: [{ ...fixedRoot, ...bad }] }).success, false)
+  }
 })
 
 test('both directories retain the public root count and the fixed review receipt', () => {
