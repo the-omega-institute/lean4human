@@ -219,7 +219,7 @@ async fn profiled<T>(
     let reads: Vec<Document> = profile
         .find(doc! {})
         .projection(doc! {
-            "ns":1,"op":1,"keysExamined":1,"docsExamined":1,"planSummary":1,
+            "ns":1,"op":1,"command.aggregate":1,"keysExamined":1,"docsExamined":1,"planSummary":1,
             "hasSortStage":1,"usedDisk":1,"millis":1
         })
         .await
@@ -228,6 +228,96 @@ async fn profiled<T>(
         .await
         .unwrap();
     (result, reads)
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_MONGODB_URI"]
+async fn empty_work_search_reads_sources_once_across_the_page_boundary() {
+    let batches = std::env::var("WORKS_BATCHES")
+        .ok()
+        .map(|s| s.parse::<usize>().unwrap());
+    assert!(batches.is_none_or(|n| (1..=100).contains(&n)));
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for rows in [20, 21, 10_000] {
+        if rows == 10_000 && batches.is_none() {
+            break;
+        }
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        app.store.initialize_catalog_indexes().await.unwrap();
+        seed(&app, 0, rows).await;
+        crate::papers::work_sources::prepare(&app).await.unwrap();
+        let server = MockServer::start(crate::router(app.clone()).await.unwrap()).await;
+        let search = Page {
+            url: server
+                .url
+                .join(&format!("{WORKS}?locale=zh&q=AbsentArticle"))
+                .unwrap(),
+            expected: &[],
+            offset: 0,
+        };
+        let mut ids: Vec<_> = (0..rows).map(work_id).collect();
+        ids.sort_unstable();
+        let order = db.collection::<Document>("paperWorkOrder");
+        for phase in ["cold", "warm", "repeat"] {
+            // Separate measurements across the one-second catalog admission windows.
+            if rows == 10_000 && phase != "cold" {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            if phase == "warm" {
+                Page {
+                    url: server.url.join(&format!("{WORKS}?locale=zh")).unwrap(),
+                    expected: &ids,
+                    offset: 0,
+                }
+                .read(&client)
+                .await
+                .unwrap();
+            }
+            search.read(&client).await.unwrap();
+            let keys: Vec<_> = order
+                .find(doc! {})
+                .sort(doc! {"_id":1})
+                .await
+                .unwrap()
+                .map_ok(|row| row.get_str("_id").unwrap().to_owned())
+                .try_collect()
+                .await
+                .unwrap();
+            assert_eq!(keys, if phase == "cold" { &[][..] } else { &ids[..] });
+            let (response, reads) = profiled(&db, search.read(&client)).await;
+            response.unwrap();
+            let sources = reads
+                .iter()
+                .filter(|r| {
+                    r.get_document("command")
+                        .and_then(|c| c.get_str("aggregate"))
+                        .ok()
+                        == Some("proofProblems")
+                })
+                .count();
+            println!("empty_search {rows} {phase} {}", json!(reads));
+            assert_eq!(sources, 1, "{rows} {phase}");
+            if rows == 10_000 {
+                let mut times = Vec::new();
+                for batch in 0..batches.unwrap() {
+                    if batch > 0 && batch % 5 == 0 {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    for result in join_all((0..8).map(|_| search.read(&client))).await {
+                        times.push(result.unwrap().0);
+                    }
+                }
+                times.sort_unstable();
+                println!(
+                    "empty_search {phase} n={} p95_us={}",
+                    times.len(),
+                    times[(times.len() * 95).div_ceil(100) - 1]
+                );
+            }
+        }
+        db.drop().await.unwrap();
+    }
 }
 
 const SEARCH_INDEXES: [(&str, &str); 3] = [
@@ -532,6 +622,86 @@ async fn directory_cost_and_visibility() {
     app.store.db.client().clone().shutdown().await;
     db.client().clone().shutdown().await;
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_MONGODB_URI"]
+async fn public_updates_match_filtered_pages_without_reading_supplements() {
+    let (app, _server) = fixture_on(mongo_settings()).await;
+    let db = &app.store.db;
+    let batches = std::env::var("WORKS_BATCHES")
+        .ok()
+        .map(|s| s.parse::<usize>().unwrap());
+    assert!(batches.is_none_or(|n| (1..=100).contains(&n)));
+    let rows = if batches.is_some() { 1024 } else { 24 };
+    let mut window = DateTime::now();
+    seed(&app, 0, rows).await;
+    crate::papers::work_sources::prepare(&app).await.unwrap();
+    let mut read_supplements = false;
+    for locale in ["zh", "en"] {
+        let mut cursor = String::new();
+        for page in 1..=2 {
+            let path = format!("{DISCOVERY}/updates?locale={locale}{cursor}");
+            let h = HeaderMap::new();
+            // All fixture sources are DOI references. The filter forces full catalog matching.
+            let full = format!("{path}&source=doi");
+            let mut pages = Vec::new();
+            for url in [&full, &path] {
+                let (body, reads) =
+                    profiled(db, expect(&app, M::GET, url, &h, Value::Null, 200)).await;
+                let supplements = reads
+                    .iter()
+                    .any(|r| r.get_str("ns").unwrap().ends_with(".paperWorkIdentities"));
+                if url == &path {
+                    read_supplements |= supplements;
+                } else {
+                    assert!(supplements);
+                }
+                println!(
+                    "updates {locale} {page} filtered={} {}",
+                    url == &full,
+                    json!(reads)
+                );
+                assert_eq!(body["total"], rows * 2);
+                assert_eq!(body["events"].as_array().unwrap().len(), 20);
+                pages.push(body);
+            }
+            assert_eq!(pages[0], pages[1]);
+            if let Some(n) = batches {
+                for refresh in [false, true] {
+                    for _ in 0..n {
+                        for url in [&full, &path] {
+                            window = next_snapshot_window(window);
+                            let read = async {
+                                let start = Instant::now();
+                                let actual = expect(&app, M::GET, url, &h, Value::Null, 200).await;
+                                let us = start.elapsed().as_micros();
+                                assert_eq!(actual, pages[0]);
+                                println!(
+                                    "updates_us {locale} {page} {refresh} {} {us}",
+                                    url == &full
+                                );
+                            };
+                            let background = async {
+                                if refresh {
+                                    let (ledger, board) = tokio::join!(
+                                        app.catalog_overview.refresh(window),
+                                        app.leaderboard.ask(snapshots::RefreshAt(window)).send()
+                                    );
+                                    ledger.unwrap();
+                                    board.unwrap();
+                                }
+                            };
+                            tokio::join!(read, background);
+                        }
+                    }
+                }
+            }
+            cursor = format!("&cursor={}", pages[0]["nextCursor"].as_str().unwrap());
+        }
+    }
+    db.drop().await.unwrap();
+    assert!(!read_supplements);
 }
 
 // R43. Set WORKS_100K=1 for one independent Release run. Keep shared CI small.

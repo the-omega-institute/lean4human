@@ -196,7 +196,7 @@ impl Replica {
         Ok(())
     }
 
-    // verus-boundary aed613520049feda5acc84eb2b691f3f32d6f9d16acd3ebbb01bf8d88d39a177 Refresh local data on Redis failure under the verified advances_window rule.
+    // verus-boundary 296f23d5c2b07ec17f52d762aa30cc84d68cbccb654a0d1d33ad909212cc5e21 Schedule the MongoDB fallback on Redis failure under advances_window and install the resulting local view.
     async fn disconnected(&mut self, app: &App, kind: FeedKind) -> Result<()> {
         let window = DateTime::now()
             .timestamp_millis()
@@ -204,8 +204,10 @@ impl Replica {
         if !catalog_policy::advances_window(self.fallback_window, window) {
             return Ok(());
         }
-        // The Mongo ledger already elects one writer and exposes its latest publication.
         if kind == FeedKind::Ledger {
+            // Give the Redis coordinator a head start. If the whole site is
+            // offline the MongoDB lease still permits one fallback writer.
+            sleep(Duration::from_secs(1)).await;
             app.catalog_overview.refresh(DateTime::now()).await?;
         } else {
             let bytes = build(app, kind, None).await?;

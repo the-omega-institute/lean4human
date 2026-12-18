@@ -341,7 +341,7 @@ dependencies = [
  "sha1 0.10.7",
  "sync_wrapper",
  "tokio",
- "tokio-tungstenite",
+ "tokio-tungstenite 0.29.0",
  "tower",
  "tower-layer",
  "tower-service",
@@ -594,9 +594,9 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "casbin"
-version = "2.20.0"
+version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c53f7476c2d0d9cd7ccc88c16ffc5c7889a0497b3462b10b12b5329adde69665"
+checksum = "b2d22369a5bc50d9d6ce73f8e5c9e4b0f530dfa9254f5182d612cd384b8555cc"
 dependencies = [
  "async-trait",
  "fixedbitset",
@@ -720,7 +720,7 @@ dependencies = [
  "casbin",
  "chrono-kameo-es",
  "futures-util",
- "hashlink 0.12.2",
+ "hashlink 0.12.3",
  "jsonwebtoken",
  "kameo",
  "libc",
@@ -746,7 +746,7 @@ dependencies = [
  "summer-web",
  "time",
  "tokio",
- "tokio-tungstenite",
+ "tokio-tungstenite 0.30.0",
  "tower",
  "tracing-opentelemetry",
  "tracing-subscriber",
@@ -1716,9 +1716,9 @@ dependencies = [
 
 [[package]]
 name = "hashlink"
-version = "0.12.2"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
+checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
 dependencies = [
  "hashbrown 0.17.2",
 ]
@@ -2626,7 +2626,7 @@ dependencies = [
  "futures",
  "futures-timer",
  "getrandom 0.4.3",
- "hashlink 0.12.2",
+ "hashlink 0.12.3",
  "libp2p-core",
  "libp2p-identity",
  "libp2p-swarm-derive",
@@ -2869,7 +2869,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 [[package]]
 name = "mathesis-proof-harness"
 version = "0.1.0"
-source = "git+https://github.com/the-omega-institute/mathesis?rev=9ebd5e3e3494e276c4c74e688621f41d66ed0f49#9ebd5e3e3494e276c4c74e688621f41d66ed0f49"
+source = "git+https://github.com/the-omega-institute/mathesis?rev=823039f81f40306bc9598ff6a7b7f120f5102cc2#823039f81f40306bc9598ff6a7b7f120f5102cc2"
 dependencies = [
  "chrono",
  "mathesis-verifier",
@@ -2886,7 +2886,7 @@ dependencies = [
 [[package]]
 name = "mathesis-verifier"
 version = "0.1.0"
-source = "git+https://github.com/the-omega-institute/mathesis?rev=9ebd5e3e3494e276c4c74e688621f41d66ed0f49#9ebd5e3e3494e276c4c74e688621f41d66ed0f49"
+source = "git+https://github.com/the-omega-institute/mathesis?rev=823039f81f40306bc9598ff6a7b7f120f5102cc2#823039f81f40306bc9598ff6a7b7f120f5102cc2"
 dependencies = [
  "axum",
  "chrono",
@@ -5088,7 +5088,19 @@ dependencies = [
  "futures-util",
  "log",
  "tokio",
- "tungstenite",
+ "tungstenite 0.29.0",
+]
+
+[[package]]
+name = "tokio-tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite 0.30.0",
 ]
 
 [[package]]
@@ -5323,9 +5335,9 @@ dependencies = [
 
 [[package]]
 name = "tracing-subscriber"
-version = "0.3.23"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
  "chrono",
  "matchers",
@@ -5362,6 +5374,22 @@ dependencies = [
  "log",
  "rand 0.9.5",
  "sha1 0.10.7",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.10.4",
+ "sha1 0.11.0",
  "thiserror 2.0.21",
 ]
 

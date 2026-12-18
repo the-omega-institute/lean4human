@@ -879,7 +879,7 @@ fn registration_entry(
     }))
 }
 
-// verus-boundary d83f592cfc4648d23ac25c9ee86fbe79b8a97ebb3619816e355df720d4bafdf4 Retrieves the frozen registry and manuscript and asks Mathesis to validate the submitted review packet.
+// verus-boundary c0183791758f52a4aaddcda793b29097c6600eed24f5bf554233ab881b640d80 Retrieves the frozen registry and manuscript and asks Mathesis to validate the submitted review packet.
 pub(super) async fn validate_review(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -947,13 +947,17 @@ pub(super) async fn validate_review(
         &review.audit,
         std::str::from_utf8(&manuscript).map_err(|_| conflict)?,
     )
-    .map_err(|diagnostic| {
-        (
-            StatusCode::BAD_REQUEST,
-            axum::Json(json!({"error":"invalid_source_review","diagnostic":diagnostic})),
-        )
-    })?;
+    .map_err(review_diagnostic)?;
     Ok(())
+}
+
+// verus-boundary 9be772bee96af7dab8dee3cbc9f0676a2e59aa409960bcb19151213f1b5a3b23 Serializes the Mathesis diagnostic and its optional JSON Pointer into the Axum response.
+fn review_diagnostic(diagnostic: String) -> crate::JsonError {
+    let mut body = json!({"error":"invalid_source_review","diagnostic":diagnostic});
+    if let Some(path) = mathesis_proof_harness::preparation::diagnostic_path(&diagnostic) {
+        body["path"] = json!(path);
+    }
+    (StatusCode::BAD_REQUEST, axum::Json(body))
 }
 
 pub(crate) struct ReviewInputError {
@@ -2646,6 +2650,23 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 8);
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[test]
+    fn review_response_preserves_the_checker_diagnostic_and_optional_pointer() {
+        let diagnostic = "/audit/clauses/1/nonvacuity: provide mathematical reasoning";
+        let (status, axum::Json(body)) = super::review_diagnostic(diagnostic.into());
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body,
+            json!({
+                "error":"invalid_source_review","diagnostic":diagnostic,
+                "path":"/audit/clauses/1/nonvacuity"
+            })
+        );
+        let (_, axum::Json(body)) = super::review_diagnostic("stale canonical input".into());
+        assert!(body.get("path").is_none());
+        assert_eq!(body["diagnostic"], "stale canonical input");
     }
 
     #[test]

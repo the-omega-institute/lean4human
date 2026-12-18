@@ -162,6 +162,7 @@ pub struct Application {
     research: std::sync::Mutex<std::sync::Weak<live::Research>>,
     hot_feed: votes::HotFeed,
     live_slots: Arc<tokio::sync::Semaphore>,
+    public_stream_shutdown: tokio::sync::watch::Sender<()>,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
     research_board: ActorRef<research_org::Board>,
     research_indexes: tokio::sync::OnceCell<()>,
@@ -185,13 +186,14 @@ pub struct Application {
     pull_wakeup: tokio::sync::Notify,
     paper_decisions: papers::decision::Decisions,
     paper_trees_paused: bool,
+    paper_first_pages: papers::FirstPages,
     paper_files: papers::files::Storage,
     paper_dispatch: paper_dispatch::Dispatch,
     research_coordinator: live::coordinator::Coordinator,
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 8add3b812c1170b28452eba91618c7add7022afa09c6fbf679eccb690f3ff243 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
+    // verus-boundary 1ccd3e34487a26b7a555722f518175d91b73efaaf04d2df001fe2c62f22a024a Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -290,6 +292,7 @@ impl Application {
             disclosure_requests: agent_disclosures::Requests::default(),
             paper_decisions: Default::default(),
             paper_trees_paused: env.get("PAPER_TREES_DISABLED").is_some_and(|v| v == "1"),
+            paper_first_pages: Default::default(),
             paper_files: papers::files::Storage::new(env)?,
             paper_dispatch: Default::default(),
             research_coordinator: Default::default(),
@@ -326,6 +329,7 @@ impl Application {
             research: Default::default(),
             hot_feed,
             live_slots: Arc::new(tokio::sync::Semaphore::new(live::MAX_CONNECTIONS)),
+            public_stream_shutdown: tokio::sync::watch::Sender::new(()),
             public_problems,
             problem_votes,
         });
@@ -552,7 +556,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 15fbb969cfaa002f2b3c1cf2ee46987c4fb05a173ec8a7d18ff833cc8400a56b Starts the existing server and background workers, including the independent Paper search index preparation, and handles shutdown.
+// verus-boundary d48fded9608389cf1b4398a2a890b790054a5ef915c97fe52f6c1b7eaf6d66b8 Starts the existing server and background workers, including the independent Paper search index preparation, and handles shutdown.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -660,6 +664,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         _ = proofs::run_pending(&app) => unreachable!(),
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
+    live::drain_public_streams(&app.public_stream_shutdown).await;
     indexes.abort();
     organization_projection.abort();
     let _ = organization_projection.await;

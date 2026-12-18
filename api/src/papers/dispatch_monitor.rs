@@ -36,7 +36,8 @@ struct OnlineAgent {
     session: String,
     /// Pseudonymous account identifier specific to the administrator roster.
     account_ref: String,
-    /// NyxID display name verified at sign-in. May be absent or shared by several accounts.
+    /// Verified NyxID name for this connection, or a recent research sign-in by the same account.
+    /// May be absent or shared by several accounts.
     display_name: Option<String>,
     /// A pending delivery means working. Otherwise the receiver is waiting.
     state: &'static str,

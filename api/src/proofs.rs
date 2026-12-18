@@ -838,12 +838,24 @@ async fn update_pull_access(
     Ok(())
 }
 
-// verus-boundary 00a5fade0bca1df868f3be257269cd59bdd11b9f7c16fe1016897f99f6794925 Queries MongoDB for a ready topic matching the GitHub repository ID.
-async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>> {
-    let problems = app.store.db.collection::<Document>("proofProblems");
+// verus-boundary 73d828c2d9b0353016d64141435ce6d678935c4d714a6e2c1636f041ee63c070 Builds the MongoDB lookup on the repository and stage index, capped at two matching rows.
+fn repository_rows(
+    problems: &Collection<Document>,
+    repository: u64,
+) -> mongodb::action::Find<'_, Document> {
     let mut query = problems::ready();
     query.insert("repository.id", repository.to_string());
-    let mut rows = problems.find(query).limit(2).await?;
+    // A catalog backfill can move the same row ahead of a cursor scanning
+    // publicEvidence.status. Scan only the two equality keys instead.
+    problems
+        .find(query)
+        .hint(Hint::Keys(doc! {"repository.id": 1, "stage": 1}))
+        .limit(2)
+}
+
+// verus-boundary 93c87f87b2e80d1025429b7ada2d7486ce74b0c62ab09f8414885543f757e617 Opens the indexed MongoDB collection and reads the cursor, reporting an ambiguous registration on a second match.
+async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>> {
+    let mut rows = repository_rows(app.store.problems().await?, repository).await?;
     let first = rows.try_next().await?;
     if first.is_some() && rows.try_next().await?.is_some() {
         return Err(BAD_REGISTRY);
@@ -2908,38 +2920,49 @@ pub(crate) fn receipt_matches(problem: &Document, receipt: &ProjectionReceipt) -
     )
 }
 
-// verus-boundary b728e5ab69c48b1251a2e4562a20d2696471acc2e0569ae6623ddf37746737b0 Queries ready MongoDB problems with the requested acceptance filter before resolving their receipts.
+// verus-boundary dd826fc10197998b2da0850dfbbbb5e5fa2b96c41f8de6470a72d4122b3f2fef Collect the complete MongoDB cursor before resolving the catalog's proof receipts.
 pub(crate) async fn project_catalog(
     store: &store::Store,
     accepted_only: bool,
 ) -> Result<Vec<CatalogRow>> {
+    let collection = store.problems_with_decisions();
+    let problems = catalog_scan(&collection, accepted_only)
+        .await?
+        .try_collect()
+        .await?;
+    resolve_catalog(store, problems, Vec::new()).await
+}
+
+// verus-boundary 1e304d465cdcb689d53fae523cde5573882c1c098c500f492626fbf7297de461 Configure the majority-read MongoDB scan with the requested projection and immutable _id index.
+pub(crate) fn catalog_scan(
+    collection: &Collection<Document>,
+    accepted_only: bool,
+) -> mongodb::action::Find<'_, Document> {
     let mut filter = problems::ready();
     if accepted_only {
         filter.insert("acceptedSolution.proofId", doc! {"$type": "objectId"});
     }
-    project_problems(store, filter, accepted_only).await
+    // A concurrent evidence backfill can move unread rows behind a yielding
+    // cursor on resolvedAt or status. Walk the immutable key for a full scan.
+    collection
+        .find(filter)
+        .hint(Hint::Keys(doc! {"_id": 1}))
+        .projection(problem_projection(accepted_only))
+        .read_concern(mongodb::options::ReadConcern::majority())
+        .max_time(problems::MAX_TIME)
 }
 
-// verus-boundary f878dd544c56c95a8d5cc29aa6b4f3d8492a04d71ab1a2309168deed10793857 Looks up one registered problem and resolves its associated MongoDB receipts.
+// verus-boundary 47da0e3f9c9cfe4f4f07e9a6b8fedcbda8c4dec0aba60a638a7f5e82a8ff30d2 Look up one registered problem by ID and resolve its MongoDB receipts.
 pub(crate) async fn project_problem(store: &store::Store, id: &str) -> Result<Option<CatalogRow>> {
     let mut filter = problems::ready();
     filter.insert("problemId", id);
-    Ok(project_problems(store, filter, true).await?.pop())
-}
-
-// verus-boundary 84a5d0a74914600779001d16aab936291502c726e6e4e75499516f42ea4898f7 Loads the catalog problem projection from MongoDB then calls the shared receipt resolver.
-async fn project_problems(
-    store: &store::Store,
-    filter: Document,
-    accepted_only: bool,
-) -> Result<Vec<CatalogRow>> {
     let problems = flat_find(
         &store.problems_with_decisions(),
         filter,
-        problem_projection(accepted_only),
+        problem_projection(true),
     )
     .await?;
-    resolve_catalog(store, problems, Vec::new()).await
+    Ok(resolve_catalog(store, problems, Vec::new()).await?.pop())
 }
 
 // verus-boundary 42bce3a716c279fb867b648914d44fbabf413bb3b8833dcfdcd28806f4971317 Reads the author's receipts and relevant MongoDB problems and resolves their frozen catalog bindings.

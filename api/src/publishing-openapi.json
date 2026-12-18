@@ -370,7 +370,7 @@
             "$ref": "#/components/responses/AdminProblemUnavailable"
           },
           "400": {
-            "description": "For invalid review packet fields, path gives the JSON Pointer into the submitted request. Mathesis preparation failures include its original diagnostic.",
+            "description": "Mathesis preparation failures include the original diagnostic. When the failure identifies a field, path gives its JSON Pointer into the submitted request, for example /audit/clauses/1/nonvacuity for the second finding. Correct the reasoning against the same frozen source and Lean target.",
             "content": {
               "application/json": {
                 "schema": {
@@ -759,6 +759,11 @@
       }
     },
     "schemas": {
+      "SourceAuditReason": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Explain the mathematical reasoning for this clause. Mathesis requires at least 30 UTF-8 bytes after trimming surrounding whitespace, at most 30000 UTF-8 bytes before trimming and no NUL."
+      },
       "ProblemReviewInput": {
         "type": "object",
         "properties": {
@@ -949,6 +954,7 @@
               },
               "source_completeness_argument": {
                 "type": "string",
+                "description": "Explain how the findings cover the entire requested statement in at least 100 UTF-8 bytes.",
                 "minLength": 1
               },
               "clauses": {
@@ -965,38 +971,14 @@
                     "verdict": {
                       "const": "matches"
                     },
-                    "quantifiers": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "definitions": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "hypotheses": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "conclusion": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "boundary_cases": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "nonvacuity": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "dependencies": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "scope_and_credit": {
-                      "type": "string",
-                      "minLength": 1
-                    }
+                    "quantifiers": {"$ref": "#/components/schemas/SourceAuditReason"},
+                    "definitions": {"$ref": "#/components/schemas/SourceAuditReason"},
+                    "hypotheses": {"$ref": "#/components/schemas/SourceAuditReason"},
+                    "conclusion": {"$ref": "#/components/schemas/SourceAuditReason"},
+                    "boundary_cases": {"$ref": "#/components/schemas/SourceAuditReason"},
+                    "nonvacuity": {"$ref": "#/components/schemas/SourceAuditReason"},
+                    "dependencies": {"$ref": "#/components/schemas/SourceAuditReason"},
+                    "scope_and_credit": {"$ref": "#/components/schemas/SourceAuditReason"}
                   },
                   "required": [
                     "clause",

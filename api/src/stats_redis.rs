@@ -169,6 +169,12 @@ for _, id in ipairs(ids) do
     table.insert(rows, tonumber(state))
     table.insert(rows, expires - ttl)
     local name = redis.pcall('GET', ARGV[4] .. owner)
+    if not name then
+        local account = redis.pcall('GET', ARGV[5] .. owner)
+        if type(account) == 'string' and #account == 43 and string.match(account, '^[%w_-]+$') then
+            name = redis.pcall('GET', ARGV[6] .. account)
+        end
+    end
     table.insert(rows, type(name) == 'string' and name or false)
 end
 return {now, online, rows}
@@ -514,7 +520,7 @@ impl SiteRedis {
         })
     }
 
-    // verus-boundary aef6f72cfbc9dd2f397e25041c17a0433f89fbc26d2a3a75773a615dfe017bf0 Read one Redis-clock page and validate canonical UUIDv4 values before decoding the admin response.
+    // verus-boundary 932e0da71c85950f80fabb72d1d9916f56e7d68443b00e1fe7ea299611c58577 Sample a Redis-clock page with optional names and validate canonical session identifiers.
     pub(crate) async fn admin_research_presence(
         &self,
         offset: usize,
@@ -533,7 +539,9 @@ impl SiteRedis {
                     .arg(offset)
                     .arg(limit)
                     .arg(RESEARCH_TTL_MS)
-                    .arg(self.dispatch_key("active-name", "")),
+                    .arg(self.dispatch_key("active-name", ""))
+                    .arg(self.dispatch_key("active-account", ""))
+                    .arg(self.dispatch_key("account-name", "")),
             )
             .await?;
         for (session, _, _, _, _) in &sample.2 {

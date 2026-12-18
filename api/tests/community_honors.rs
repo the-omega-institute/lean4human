@@ -1424,7 +1424,7 @@ async fn problem_charted_works_link_to_confirmed_and_provisional_catalog_keys() 
     let provisional = "https://journal.example/article/provisional";
     problem.extend(doc! {
         "statement":"True","source":"","assumptions":"","leanStatement":"True",
-        "tags":[{"category":"source","key":"research-paper"}],
+        "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],
         "references":[
             {"role":"open-as-of","url":arxiv,"citation":"Confirmed paper","locator":"p. 3",
                 "translations":{"zh":{"citation":"已确认论文","locator":"第 3 页"}}},
@@ -2418,14 +2418,21 @@ async fn catalog_scale_10000_problems_indexed_pages() {
     let client = reqwest::Client::new();
     let unanswered = "locale=zh&tag.form=conjecture&tag.form=open-question&tag.status=unproved&literatureSolution=unrecorded";
     let next_page = format!("{unanswered}&before={}", catalog_scale_id(5000));
+    let home_results = format!("{LATEST_RESULTS}&limit=30");
     let older_results = format!(
         "{LATEST_RESULTS}&before=1765000000:{}",
+        catalog_scale_id(5001)
+    );
+    let newer_results = format!(
+        "{LATEST_RESULTS}&after=1765000000:{}",
         catalog_scale_id(5001)
     );
     let paths = [
         ("api_default", "locale=zh", 4),
         ("latest", LATEST_RESULTS, 1),
+        ("latest_home", home_results.as_str(), 1),
         ("latest_cursor", older_results.as_str(), 1),
+        ("latest_after", newer_results.as_str(), 1),
         ("unanswered", unanswered, 4),
         ("catalog_cursor", next_page.as_str(), 4),
         ("all", "locale=zh&tag.status=all", 1),
@@ -2448,12 +2455,12 @@ async fn catalog_scale_10000_problems_indexed_pages() {
             .url
             .join(&format!("/api/v1/problems?{query}"))
             .unwrap();
-        let expected: Vec<_> = (1..=10_000)
-            .rev()
+        let eligible = (1..=10_000)
             .filter(|seq| seq % multiple == 0)
             .filter(|seq| match name {
-                "latest" | "latest_cursor" => {
+                "latest" | "latest_home" | "latest_cursor" | "latest_after" => {
                     (name != "latest_cursor" || *seq < 5001)
+                        && (name != "latest_after" || *seq > 5001)
                         && seq % 4 != 0
                         && seq % 3 != 2
                         && seq % 5 != 0
@@ -2467,9 +2474,16 @@ async fn catalog_scale_10000_problems_indexed_pages() {
                 }
                 _ => true,
             })
-            .take(20)
-            .map(catalog_scale_id)
-            .collect();
+            .map(catalog_scale_id);
+        let expected: Vec<_> = if name == "latest_after" {
+            // The previous page contains the nearest newer results, newest first.
+            let mut page: Vec<_> = eligible.take(20).collect();
+            page.reverse();
+            page
+        } else {
+            let limit = if name == "latest_home" { 30 } else { 20 };
+            eligible.rev().take(limit).collect()
+        };
         let fetch = || async {
             let started = Instant::now();
             let response = client.get(url.clone()).send().await.unwrap();
@@ -2492,6 +2506,9 @@ async fn catalog_scale_10000_problems_indexed_pages() {
                 last.clone()
             };
             assert_eq!(json["nextBefore"], cursor);
+            if matches!(name, "latest_after" | "latest_cursor") {
+                assert_eq!(json["previousAfter"], format!("1765000000:{}", expected[0]));
+            }
             elapsed
         };
         fetch().await;
@@ -2597,6 +2614,53 @@ async fn catalog_scale_10000_problems_indexed_pages() {
     for (name, p95) in p95s {
         assert!(p95 < Duration::from_millis(100), "{name}: p95={p95:?}");
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn catalog_scan_keeps_unread_solutions_during_resolution_backfill() {
+    use futures_util::TryStreamExt;
+    let (_, db) = mongo_fixture().await;
+    let collection = db.collection::<Document>("proofProblems");
+    let ids = [FORMAL, OPEN, CONFLICT, OTHER_FORM];
+    collection
+        .insert_many(
+            ids.iter()
+                .enumerate()
+                .map(|(i, id)| proof_pair(i as u64 + 1, 4, id, "42", &[], "proved").0),
+        )
+        .await
+        .unwrap();
+    collection
+        .create_index(
+            mongodb::IndexModel::builder()
+                .keys(doc! {"stage":1,"resolvedAt":-1,"problemId":-1})
+                .build(),
+        )
+        .await
+        .unwrap();
+    let mut cursor = proofs::catalog_scan(&collection, true)
+        .batch_size(1)
+        .await
+        .unwrap();
+    let first = cursor.try_next().await.unwrap().unwrap();
+    // The startup backfill moves unresolved rows before the cursor in public_resolved_order.
+    collection
+        .update_many(
+            doc! {},
+            vec![doc! {"$set":{"resolvedAt":{"$toDate":"$proofDecision"}}}],
+        )
+        .await
+        .unwrap();
+    let mut rows: Vec<Document> = cursor.try_collect().await.unwrap();
+    rows.push(first);
+    let mut actual: Vec<_> = rows
+        .iter()
+        .map(|row| row.get_str("problemId").unwrap())
+        .collect();
+    actual.sort_unstable();
+    assert_eq!(actual, ids);
+    db.drop().await.unwrap();
 }
 
 #[tokio::test]

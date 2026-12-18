@@ -150,13 +150,13 @@ impl Changes {
     }
 }
 
-// verus-boundary 4ed241ee3b18f8290522f126b7f3528c945151fe2fea76af283f1a41b332f4c0 Upgrade the Axum socket under the existing shared limit and request a fresh window.
+// verus-boundary 2d40c054f62af22ba3ffc2dd2cbd8510a4a85f5ee57ccb7818a0acb7b299438b Upgrade the Axum socket under the existing shared limit and request a fresh window.
 pub(crate) async fn subscribe(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
 ) -> crate::Result<Response> {
     let slots = app.live_slots.clone();
-    super::connect(upgrade, &slots, move |socket| async move {
+    super::connect(upgrade, &slots, move |mut socket| async move {
         let changes = &app.public_problems.receipts;
         let mut updates = changes.feed.0.subscribe();
         let mut refreshed = changes.refreshed.subscribe();
@@ -166,7 +166,7 @@ pub(crate) async fn subscribe(
         let next = refreshed.wait_for(|start| start.is_some_and(|t| t >= opened));
         if matches!(timeout(FIRST_FRAME_DEADLINE, next).await, Ok(Ok(_))) {
             updates.mark_changed();
-            super::stream(socket, updates, Duration::ZERO).await;
+            super::stream(&mut socket, updates, Duration::ZERO).await;
         }
     })
 }

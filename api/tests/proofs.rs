@@ -313,6 +313,43 @@ fn ready_problem(problem_id: &str) -> Document {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn repository_lookup_does_not_count_a_catalog_update_twice() {
+    let portal = app(&mongo_settings()).await;
+    portal
+        .public_problems
+        .evidence_collection(&portal.store)
+        .await
+        .unwrap();
+    let problems = portal.store.problems().await.unwrap();
+    let id = problems
+        .insert_one(ready_problem(CANONICAL_ID))
+        .await
+        .unwrap()
+        .inserted_id;
+    let repo = REPOSITORY.parse().unwrap();
+
+    // Yield after the first match and let the catalog publish the missing status.
+    let mut rows = repository_rows(problems, repo).batch_size(1).await.unwrap();
+    let first = rows.try_next().await.unwrap().unwrap();
+    assert_eq!(first.get("_id"), Some(&id));
+    assert!(!first.contains_key("publicEvidence"));
+    assert!(
+        problems::public_evidence::rebuild_one(&portal.store, CANONICAL_ID)
+            .await
+            .unwrap()
+    );
+    assert!(rows.try_next().await.unwrap().is_none());
+
+    let other = CANONICAL_ID.replace("7A3C", "7A3D");
+    problems.insert_one(ready_problem(&other)).await.unwrap();
+    let error = ready_repository(&portal, repo).await.unwrap_err();
+    assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error.1, "invalid_proof_registration");
+    portal.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_proof_completion_is_acknowledged_before_verification_and_drained_after_reopen() {
     let mut settings = crate::provisioning::tests::settings();
     settings.extend(mongo_settings());

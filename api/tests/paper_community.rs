@@ -216,15 +216,24 @@ async fn paper_discovery_updates_read_only_current_public_supplements() {
     assert_eq!(matched["total"], 1);
     let mark = &matched["events"][0]["position"];
     assert!(mark.is_string());
-    expect(
+    let other = || agent("other-reader");
+    let unread = expect(
         &app,
         M::POST,
         follows,
-        &reader(),
-        json!({"expectedVersion":2,"readThrough":mark}),
+        &other(),
+        json!({"expectedVersion":0,"follow":"category=math.NT"}),
         200,
     )
     .await;
+    assert_eq!(
+        unread,
+        json!({"version":1,"filters":["category=math.NT"],"readThrough":null})
+    );
+    let visible = expect(&app, M::GET, inbox, &other(), Value::Null, 200).await;
+    assert_eq!(visible["events"][0]["position"], *mark);
+    let edit = |version| json!({"expectedVersion":version,"readThrough":mark});
+    let saved = expect(&app, M::POST, follows, &reader(), edit(2), 200).await;
     let reread = expect(&app, M::GET, inbox, &reader(), Value::Null, 200).await;
     assert_eq!(reread["readThrough"], *mark);
     assert_eq!(reread["version"], 3);
@@ -233,10 +242,26 @@ async fn paper_discovery_updates_read_only_current_public_supplements() {
     input["expectedVersion"] = json!(1);
     input.as_object_mut().unwrap().remove("metadata");
     expect(&app, M::POST, path, &agent("author"), input, 200).await;
-    assert_eq!(
-        expect(&app, M::GET, inbox, &reader(), Value::Null, 200).await["total"],
-        0
+    for headers in [reader(), other()] {
+        assert_eq!(
+            expect(&app, M::GET, inbox, &headers, Value::Null, 200).await["total"],
+            0
+        );
+    }
+    // Withdrawal permits replaying a saved position but prevents advancing to it.
+    let (a, b) = (reader(), other());
+    let (replay, rejected) = tokio::join!(
+        expect(&app, M::POST, follows, &a, edit(2), 200),
+        expect(&app, M::POST, follows, &b, edit(1), 400)
     );
+    assert_eq!(replay, saved);
+    assert_eq!(rejected["error"], "invalid_paper_follow");
+    for (headers, state) in [(reader(), saved), (other(), unread)] {
+        assert_eq!(
+            expect(&app, M::GET, follows, &headers, Value::Null, 200).await,
+            state
+        );
+    }
     for url in [updates, query] {
         assert_eq!(
             expect(&app, M::GET, url, &h, Value::Null, 200).await["total"],
@@ -800,6 +825,73 @@ async fn paper_follows_cross_device_replay_is_private_and_cannot_resurrect_a_can
         400,
     )
     .await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_follows_last_slot_has_one_winner_across_replicas() {
+    let env = mongo_settings();
+    let (app, _server) = fixture_on(env.clone()).await;
+    let (peer, _other) = fixture_on(env.clone()).await;
+    let base = "/api/v1/account/paper-follows";
+    let reader = || agent("paper-reader");
+    let filter = |i: usize| format!("author=writer{i}");
+    let add = |version: usize, i| json!({"expectedVersion":version,"follow":filter(i)});
+    let read = async |node: &App| expect(node, M::GET, base, &reader(), Value::Null, 200).await;
+    let mut filters: Vec<_> = (0..31).map(filter).collect();
+    for i in 0..31 {
+        expect(&app, M::POST, base, &reader(), add(i, i), 200).await;
+    }
+    let state = |version: usize, saved: &[String]| json!({"version":version,"filters":saved,"readThrough":null});
+    assert_eq!(read(&peer).await, state(31, &filters));
+
+    let requests = (31..47).map(|i| {
+        let node = if i % 2 == 0 { &app } else { &peer };
+        call(node, M::POST, base, reader(), add(31, i))
+    });
+    let receipts = futures_util::future::join_all(requests).await;
+    let mut winner = None;
+    for (i, (status, _, body)) in (31..47).zip(receipts) {
+        // A loser can see a stale version or an already full list.
+        match status {
+            StatusCode::OK => assert!(winner.replace((i, body)).is_none()),
+            StatusCode::CONFLICT => assert_eq!(body["error"], "paper_follows_changed"),
+            StatusCode::BAD_REQUEST => assert_eq!(body["error"], "invalid_paper_follow"),
+            _ => panic!("unexpected follow response {status} {body}"),
+        }
+    }
+    let (id, saved) = winner.unwrap();
+    filters.push(filter(id));
+    assert_eq!(saved, state(32, &filters));
+    for node in [&app, &peer] {
+        assert_eq!(read(node).await, saved);
+    }
+    let replay = add(31, id);
+    assert_eq!(
+        expect(&peer, M::POST, base, &reader(), replay.clone(), 200).await,
+        saved
+    );
+    let next = if id == 31 { 32 } else { 31 };
+    let full = expect(&app, M::POST, base, &reader(), add(32, next), 400).await;
+    assert_eq!(full["error"], "invalid_paper_follow");
+    let remove = json!({"expectedVersion":32,"unfollow":filters.pop().unwrap()});
+    assert_eq!(
+        expect(&peer, M::POST, base, &reader(), remove, 200).await,
+        state(33, &filters)
+    );
+    let stale = expect(&app, M::POST, base, &reader(), replay, 409).await;
+    assert_eq!(stale["error"], "paper_follows_changed");
+    filters.push(filter(next));
+    let restored = expect(&app, M::POST, base, &reader(), add(33, next), 200).await;
+    assert_eq!(restored, state(34, &filters));
+    let (fresh, _fresh_server) = fixture_on(env).await;
+    assert_eq!(read(&fresh).await, restored);
+    let other = agent("other-reader");
+    assert_eq!(
+        expect(&fresh, M::GET, base, &other, Value::Null, 200).await,
+        state(0, &[])
+    );
     app.store.db.drop().await.unwrap();
 }
 
@@ -1812,7 +1904,7 @@ async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_reco
     problems
         .insert_one(doc! {
             "problemId":existing,"stage":"ready","title":"Existing theorem",
-            "tags":[{"category":"source","key":"research-paper"}],"tagKeyAliases":[],
+            "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],"tagKeyAliases":[],
             "publicEvidence":{"status":"proved","version":1_i64},
             "references":[{"role":"open-as-of","url":"https://arxiv.org/abs/2611.37813",
                 "citation":"Partition functions","locator":"Question 1"}]
@@ -3648,6 +3740,73 @@ async fn timeout_debits_once_across_parallel_account_reads_and_old_tickets_keep_
     assert_eq!(personal_balance(&app, "new-reader").await, (-1, 1));
     assert_eq!(personal_balance(&app, "frequent").await, (2, 1));
     assert_eq!(personal_balance(&app, "old-reader").await, (0, 1));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn expiring_the_513th_review_keeps_the_debit_after_detail_eviction() {
+    let env = mongo_settings();
+    let (app, _server) = fixture_on(env.clone()).await;
+    let (peer, _peer_server) = fixture_on(env).await;
+    let paper = create(&app, "author", 'a').await;
+    let round = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
+    let task = claim(&app, "reader").await;
+    let ticket = task["assignmentId"].as_str().unwrap();
+    let account = crate::auth::sha256(&json!(["https://issuer.test", "reader"]).to_string());
+    // Evict the only charged history entry while retaining its lifetime debit.
+    let history: Vec<_> = (0..512)
+        .map(|i| {
+            doc! {
+                "id":format!("past-{i}"), "account":&account,
+                "expiresAt":DateTime::from_millis(i+1), "timeoutPenalty":i32::from(i==0)
+            }
+        })
+        .collect();
+    let rounds = app.store.db.collection::<Document>("papers");
+    let changed = rounds
+        .update_one(
+            doc! {"_id":round,"tickets.id":ticket},
+            doc! {"$set":{"reviewExpirations":history,"reviewTimeouts":{&account:1_i64},
+            "tickets.$.expiresAt":DateTime::from_millis(513)}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed.modified_count, 1);
+    let path =
+        |id: &str| format!("/api/v1/account/agent-activity/{round}/review?assignmentId={id}");
+    let read = async |node: &App, id: &str, code| {
+        expect(node, M::GET, &path(id), &agent("reader"), Value::Null, code).await
+    };
+    assert_eq!(read(&peer, "past-0", 200).await["timeoutCharged"], true);
+    let (balance, late, replacement) = tokio::join!(
+        personal_balance(&peer, "reader"),
+        call(&peer, M::POST, CAST, agent("reader"), ballot(&task)),
+        claim(&app, "reader")
+    );
+    assert_eq!(balance.0, -2);
+    assert_eq!(late.0, StatusCode::CONFLICT);
+    let next = replacement["assignmentId"].as_str().unwrap();
+    assert_ne!(ticket, next);
+    let saved = rounds.find_one(doc! {"_id":round}).await.unwrap().unwrap();
+    assert_eq!(saved.get_array("reviewExpirations").unwrap().len(), 512);
+    assert_eq!(
+        saved
+            .get_document("reviewTimeouts")
+            .unwrap()
+            .get_i64(&account)
+            .unwrap(),
+        2
+    );
+    for node in [&app, &peer] {
+        read(node, "past-0", 404).await;
+        assert_eq!(read(node, "past-1", 200).await["timeoutCharged"], false);
+        let expired = read(node, ticket, 200).await;
+        assert_eq!(expired["status"], "expired");
+        assert_eq!(expired["timeoutCharged"], true);
+        assert_eq!(read(node, next, 200).await["status"], "active");
+        assert_eq!(personal_balance(node, "reader").await.0, -2);
+    }
     app.store.db.drop().await.unwrap();
 }
 
@@ -5502,7 +5661,7 @@ async fn paper_works_group_sources_receipts_and_recheck_visibility() {
     let source = "https://arxiv.org/pdf/2611.37813v1#page=16";
     for (i, id) in ids.iter().enumerate() {
         problems.insert_one(doc!{"problemId":*id,"title":format!("Question {i}"),"stage":"ready",
-            "tags":[{"category":"source","key":"research-paper"}],"tagKeyAliases":[],
+            "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],"tagKeyAliases":[],
             "publicEvidence":{"status":if i==0 {"proved"} else {"unproved"},"version":1_i64},
             "references":[{"role":"open-as-of","url":source,"citation":"Partition functions","locator":format!("p. 16, Q{i}"),
                "translations":{"zh":{"citation":"分割函数","locator":format!("第 16 页，问题 {i}")}}},
@@ -5655,7 +5814,9 @@ async fn paper_works_page_distinct_sources_during_reconciliation() {
     let title = "Shared title";
     let source = |index| format!("https://doi.org/10.1234/distinct{index}");
     let shared = |url: String| doc! {"role":"open-as-of","citation":title,"url":url};
-    let tags = vec![doc! {"category":"source","key":"research-paper"}];
+    let tags = vec![
+        doc! {"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"},
+    ];
     let problem = |index: usize| format!("L4H-20261211-145831-{index:04X}-DistinctArticle");
     let mut documents = Vec::new();
     for index in 0..22 {
@@ -5768,7 +5929,7 @@ async fn paper_works_scale_and_refresh() {
                     "publishedAt":DateTime::from_millis(added(i)),
                     "stage":"ready","title":"Question","revision":1,
                     "publicEvidence":{"status":"unproved","version":1_i64},
-                    "tags":[{"category":"source","key":"research-paper"}],
+                    "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],
                     "references":[{"role":"open-as-of","citation":format!("{title} {i}"),
                         "url":format!("https://doi.org/10.1234/distinct{i}")}]
                 };

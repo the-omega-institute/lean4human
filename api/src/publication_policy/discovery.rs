@@ -2,6 +2,27 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// Only the default public page may join a pending read of its own locale.
+#[cfg_attr(verus_keep_ghost, verus_spec(slot => ensures
+    (slot == Some(0usize)) == (!filtered && !cursor && english && !chinese),
+    (slot == Some(1usize)) == (!filtered && !cursor && chinese && !english),
+    slot.is_none() == (filtered || cursor || english == chinese),
+))]
+pub(crate) fn shared_first_page(
+    filtered: bool,
+    cursor: bool,
+    english: bool,
+    chinese: bool,
+) -> Option<usize> {
+    if filtered || cursor || english == chinese {
+        None
+    } else if english {
+        Some(0)
+    } else {
+        Some(1)
+    }
+}
+
 /// One bit per group. Hits from different problem IDs must never be ORed together.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == ((requested & hit) == requested),
@@ -212,6 +233,15 @@ pub(crate) fn whole_word(word_before: bool, word_after: bool) -> bool {
 ))]
 pub(crate) fn key_page(id_order: bool, supplement_facets: bool, text: bool) -> bool {
     id_order && supplement_facets && !text
+}
+
+/// Kind and day select events after authorization. Any catalog predicate in
+/// any of the requested feeds still needs the full set of matching fields.
+#[cfg_attr(verus_keep_ghost, verus_spec(compact => ensures
+    compact == (feeds > 0 && !catalog_predicate),
+))]
+pub(crate) fn compact_events(feeds: usize, catalog_predicate: bool) -> bool {
+    feeds > 0 && !catalog_predicate
 }
 
 /// A bounded index window needs a lookahead unless the live query is empty.

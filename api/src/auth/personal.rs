@@ -35,8 +35,8 @@ pub(crate) async fn account_assertion(a: &App, h: &HeaderMap) -> Result<Value> {
     Ok(account_connection(a, h).await?.0)
 }
 
-// verus-boundary 24972f5e9b2dd30655598d27a785b5302d7919e56a71d7eb3f0981c4c3c1ca51 Extract only the verified display name for this subscription using research_name and display_chars.
-pub(crate) async fn research_identity(a: &App, h: &HeaderMap) -> Result<(Value, String)> {
+// verus-boundary b8a5db4abc88a36f52a8c9ca042ab64a6b21cd9e12f0a4edbc7f0995e4eaf3a2 Read the authenticated profile and assertion, applying research_name, research_name_update and display_chars.
+pub(crate) async fn research_identity(a: &App, h: &HeaderMap) -> Result<(Value, Option<String>)> {
     let (assertion, profile) = account_connection(a, h).await?;
     let profile_name = profile
         .as_ref()
@@ -45,7 +45,8 @@ pub(crate) async fn research_identity(a: &App, h: &HeaderMap) -> Result<(Value, 
         .trim();
     let signed_name = assertion["name"].as_str().unwrap_or_default().trim();
     let name = policy::research_name(profile_name, signed_name);
-    let display = policy::display_chars(name).into_iter().collect();
+    let display = policy::research_name_update(profile.is_some(), name)
+        .map(|s| policy::display_chars(s).into_iter().collect());
     Ok((assertion, display))
 }
 

@@ -69,13 +69,14 @@ fn editions(locale: &str, work: Option<&str>) -> Vec<Document> {
 }
 
 #[derive(Clone, Copy)]
-enum View {
+pub(super) enum View {
     Full,
+    Events,
     Labels,
     Progress,
 }
 
-// verus-boundary d1429fe8e6ef0aede2c41da4d3297e43f649a80d1dea408719f0cb405d8b2a2a Project public sources, ready problems and optional frozen receipt coordinates in MongoDB, respecting tree_access.
+// verus-boundary 951d865c20bc288f6b1afba12c748f77c129b54ef91c30a5a7c3d69ef330eebe Project public sources, ready problems and optional frozen receipt coordinates in MongoDB, respecting tree_access.
 fn pipeline(
     s: &Search,
     paused: bool,
@@ -107,7 +108,7 @@ fn pipeline(
         || s.values("facet")
             .iter()
             .any(|g| PROBLEM.contains(&g.as_str()));
-    if labels && !matches!(view, View::Progress) {
+    if labels && matches!(view, View::Full | View::Labels) {
         fields.extend(doc!{"tags":{"$cond":["$tagMigrationError",[],{"$ifNull":["$tags",[]]}]},
             "aliases":{"$cond":["$tagMigrationError",[],{"$ifNull":["$tagKeyAliases",[]]}]},
             "roles":{"$ifNull":["$references.role",[]]},"contribution":"$publicEvidence.verifiedContribution.kind"});
@@ -134,6 +135,11 @@ fn pipeline(
     } else {
         direct_projection(s.locale, id, doc! {"ready":&fields})
     };
+    if matches!(view, View::Events) {
+        // Keep the same localized reference, canonical tie-breaker and receipt binding.
+        rows.push(doc! {"$project":{"work":1,"key":1,"kind":1,"url":1,
+        "locator":1,"reference":1,"ready":1}});
+    }
     if matches!(view, View::Labels) {
         let requested = |key: &str| s.has(key) || s.values("facet").iter().any(|v| v == key);
         let mut projection = doc! {"work":1,"key":1,"kind":1,"citationKey":1,"url":1,
@@ -354,10 +360,9 @@ impl Work {
         Ok(())
     }
 
-    // verus-boundary 55b2c396a747d26ff2cb1e4d49348b33f1382b510bca7023c61f7485d64bc902 Serialize counts from distinct problem keys and the public round and edition maps into the existing work format.
-    pub(super) fn summary(&self) -> Value {
-        let head = self
-            .records
+    // verus-boundary e9762009c208a7153e44ef5013eae1a6442b391e29d70ee586afc4a8aa66eb42 Decode the canonical title and URL from the same ordered JSON source fields for work summaries and event links.
+    pub(super) fn head(&self) -> &Value {
+        self.records
             .iter()
             .min_by_key(|row| {
                 (
@@ -367,7 +372,12 @@ impl Work {
                     string(&row["source"]["locator"]),
                 )
             })
-            .expect("visible work");
+            .expect("visible work")
+    }
+
+    // verus-boundary 759f9302990534beb6c6d56f2a04348cd6120df37f4b08b02c443c511fbe2a42 Serialize counts from distinct problem keys and the public round and edition maps into the existing work format.
+    pub(super) fn summary(&self) -> Value {
+        let head = self.head();
         let mut counts = json!({"proved":0,"disproved":0,"unproved":0,"unknown":0});
         for p in self.problems.values() {
             let status = p.data["status"].as_str().unwrap_or("unknown");
@@ -402,23 +412,23 @@ impl Work {
     }
 }
 
-// verus-boundary 6d820a03b65ce710cf1f0efb6019ec2057f9a377563ff54905154575a327ce8c Execute the public MongoDB aggregation and attach only supplements passing the verified coordinate rule.
+// verus-boundary 67357e19796c4650f1bcacddbb72c21af0472c072c5402adf11e3c2a8ee5677d Execute the public MongoDB aggregation and attach only supplements passing the verified coordinate rule.
 pub(super) async fn load(
     app: &App,
     s: &Search,
     detail: Option<&str>,
     candidates: Option<&[String]>,
 ) -> Result<Vec<Work>> {
-    read_catalog(app, s, detail, candidates, false).await
+    read_catalog(app, s, detail, candidates, View::Full).await
 }
 
-// verus-boundary 2a84904d9efc9701e099676c7a653b804cb10ed882de9910714ce689b4b17a5c Stream public MongoDB rows, batch requested decision reads and authorize supplements at their fixed coordinates.
-async fn read_catalog(
+// verus-boundary e03b911c77f222e1614b8c4eff83e568b605da3bf242f89f93241d51a994079e Stream current source and decision rows from MongoDB and attach authorized supplements for catalog matching.
+pub(super) async fn read_catalog(
     app: &App,
     s: &Search,
     detail: Option<&str>,
     candidates: Option<&[String]>,
-    filters_only: bool,
+    view: View,
 ) -> Result<Vec<Work>> {
     if s.text_search() && candidates.is_none() {
         return Err(index::UNAVAILABLE);
@@ -435,11 +445,7 @@ async fn read_catalog(
             app.paper_trees_paused,
             detail,
             candidates,
-            if filters_only {
-                View::Labels
-            } else {
-                View::Full
-            },
+            view,
             decisions,
         ))
         .read_concern(concern.clone())
@@ -490,6 +496,9 @@ async fn read_catalog(
         if let Some(row) = result.get_array("topology").map_err(|_| DATA)?.first() {
             work.topology = Some(topology(row.as_document().ok_or(DATA)?)?);
         }
+    }
+    if matches!(view, View::Events) {
+        return Ok(works.into_values().collect());
     }
     let ids = works.keys().cloned().collect::<Vec<_>>();
     for supplement in supplements::visible(app, &ids).await? {
@@ -854,7 +863,7 @@ pub(super) struct Counted {
     pub(super) facets: Option<Facets>,
 }
 
-// verus-boundary 01021283fab1cff09dd0dac0e350a46d722e1bd3f1b63c47e07f99798abeaa28 Select the MongoDB page or exact identifier plan from the decoded filter and cursor fields.
+// verus-boundary 2d65cd415b3bbb0e60cf29cb78b643a2da041f902edbb1df21615ca8eb0b6f58 Select the MongoDB page or exact identifier plan from the decoded filter and cursor fields.
 pub(super) async fn candidates(
     app: &App,
     s: &Search,
@@ -901,7 +910,7 @@ pub(super) async fn candidates(
             || (WORK.contains(&k.as_str()) && k != "missing")
     }) && !s.values("facet").iter().any(|k| k == "missing")
     {
-        let works = read_catalog(app, s, None, None, true).await?;
+        let works = read_catalog(app, s, None, None, View::Labels).await?;
         let (matches, facets) = hits_and_facets(s, &works)?;
         let total = matches.len() as u64;
         let anchor = (!s.old_order())

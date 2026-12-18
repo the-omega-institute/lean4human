@@ -2,7 +2,7 @@
 use super::{App, State};
 use crate::stats_redis::{ResearchLease, ResearchOwner, ResearchPresence, SiteRedis};
 use axum::{
-    extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
+    extract::ws::{close_code, CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
     response::Response,
 };
 use futures_util::{SinkExt, TryStreamExt};
@@ -27,6 +27,7 @@ const UNAVAILABLE: &str = r#"{"type":"unavailable"}"#;
 pub(super) const MAX_CONNECTIONS: usize = 4096;
 const HOT_PUSH_INTERVAL: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(25);
+const RESTART_HANDSHAKE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Default)]
 struct Publication {
@@ -132,17 +133,36 @@ impl Feed {
         });
     }
 
-    // verus-boundary df4ede660691d15420ba6e7aee3758077f95723ed3cf0eb812f6e0c24d4a4519 Subscribe to the latest watch frame before upgrading the socket.
+    // verus-boundary 6c3641a4b2ec0ab2f8b0d8bef6aaf6b914f13af2dba83cfb4f958d29e05259bb Subscribe to the latest watch frame and correlate the upgraded socket's termination with the HTTP request.
     pub(crate) fn upgrade(
         &self,
         upgrade: WebSocketUpgrade,
         slots: &Arc<Semaphore>,
+        shutdown: &watch::Sender<()>,
         interval: Duration,
     ) -> super::Result<Response> {
         let mut updates = self.0.subscribe();
         updates.mark_changed();
-        connect(upgrade, slots, move |socket| {
-            stream(socket, updates, interval)
+        // Axum runs the upgraded socket outside the HTTP task-local scope.
+        let request_id = crate::logging::http_request_id().try_get().ok();
+        // Register before the upgrade can escape the HTTP server's shutdown barrier.
+        let mut stopping = shutdown.subscribe();
+        connect(upgrade, slots, move |mut socket| async move {
+            let started = time::Instant::now();
+            let reason = tokio::select! {
+                biased;
+                _ = stopping.changed() => restart(&mut socket).await,
+                reason = stream(&mut socket, updates, interval) => reason,
+            };
+            if let Some(request_id) = request_id {
+                summer::tracing::info!(
+                    event = "public_stream_closed",
+                    %request_id,
+                    reason,
+                    duration_ms = started.elapsed().as_millis() as u64,
+                );
+            }
+            drop(stopping);
         })
     }
 }
@@ -429,12 +449,52 @@ impl Observer {
     }
 }
 
-// verus-boundary db49d04831590e9d758736b36f3a4223e1757ca1876f12b0a064acbbee826fd2 Exchange bounded WebSocket frames, flush peer close replies before relay teardown and drive verified socket_step heartbeats.
+/// HTTP has stopped accepting upgrades. Wait for the detached handlers to log their outcomes.
+// verus-boundary cdfc8a5c98efb47deb5be659bbfa5fd68bbd9e25ededbb84c9a990aba202b95d Notify upgraded Axum handlers and bound the wait for their Tokio watch receivers to drop.
+pub(super) async fn drain_public_streams(shutdown: &watch::Sender<()>) {
+    shutdown.send_replace(());
+    if time::timeout(
+        RESTART_HANDSHAKE + Duration::from_secs(1),
+        shutdown.closed(),
+    )
+    .await
+    .is_err()
+    {
+        summer::tracing::warn!(
+            event = "public_stream_drain_timeout",
+            remaining = shutdown.receiver_count(),
+        );
+    }
+}
+
+// verus-boundary 669d797bd32ea9cb8c115eabc844f5402b4387d423fa718e38631df4de2fdde4 Send a WebSocket restart close frame and report the bounded transport handshake outcome.
+async fn restart(socket: &mut WebSocket) -> &'static str {
+    let handshake = async {
+        let close = CloseFrame {
+            code: close_code::RESTART,
+            reason: "service restart".into(),
+        };
+        socket.send(Message::Close(Some(close))).await?;
+        while let Some(frame) = socket.recv().await {
+            if matches!(frame?, Message::Close(_)) {
+                return Ok::<_, axum::Error>("restart_ack");
+            }
+        }
+        Ok("restart_eof")
+    };
+    match time::timeout(RESTART_HANDSHAKE, handshake).await {
+        Ok(Ok(reason)) => reason,
+        Ok(Err(_)) => "restart_error",
+        Err(_) => "restart_timeout",
+    }
+}
+
+// verus-boundary 4e76d160ab8e77dec1d25e1099ed9765a713722926c0f257bd51e280ba806122 Exchange bounded WebSocket frames, drive verified socket_step heartbeats and report the terminating I/O outcome.
 async fn stream(
-    mut socket: WebSocket,
+    socket: &mut WebSocket,
     mut updates: watch::Receiver<Publication>,
     interval: Duration,
-) {
+) -> &'static str {
     use crate::runtime_policy::{socket_step, SocketEvent, SocketStep};
     let heartbeat = HEARTBEAT;
     let mut ticks = time::interval_at(time::Instant::now() + heartbeat, heartbeat);
@@ -449,7 +509,7 @@ async fn stream(
                 }
                 updates.changed().await
             } => {
-                if result.is_err() { return; }
+                if result.is_err() { return "feed_closed"; }
                 let state = updates.borrow_and_update().clone();
                 let frames = state.snapshot.into_iter().chain(state.unavailable.then(|| UNAVAILABLE.into()));
                 let sent = time::timeout(heartbeat, async {
@@ -458,69 +518,96 @@ async fn stream(
                     }
                     Ok::<_, axum::Error>(())
                 }).await;
-                if !matches!(sent, Ok(Ok(()))) { return; }
+                match sent {
+                    Ok(Ok(())) => (),
+                    Ok(Err(_)) => return "send_error",
+                    Err(_) => return "send_timeout",
+                }
                 next_frame = time::Instant::now() + interval;
                 continue;
             }
             frame = socket.recv() => match frame {
                 Some(Ok(Message::Close(_))) => {
                     // Tungstenite queued the reply on read. Flush it before dropping the socket.
-                    if matches!(time::timeout(heartbeat, socket.flush()).await, Ok(Ok(()))) {
-                        // An immediate upstream EOF can overtake the reply at the public relay.
-                        time::sleep(Duration::from_millis(250)).await;
+                    match time::timeout(heartbeat, socket.flush()).await {
+                        Ok(Ok(())) => {
+                            // An immediate upstream EOF can overtake the reply at the public relay.
+                            time::sleep(Duration::from_millis(250)).await;
+                            return "peer_close";
+                        }
+                        Ok(Err(_)) => return "close_error",
+                        Err(_) => return "close_timeout",
                     }
-                    return;
                 }
                 Some(Ok(Message::Pong(_))) => SocketEvent::Pong,
                 Some(Ok(Message::Ping(_))) => SocketEvent::Ping,
+                Some(Err(_)) => return "read_error",
+                None => return "eof",
                 _ => SocketEvent::Other,
             },
             _ = ticks.tick() => SocketEvent::Tick,
         };
+        let heartbeat_tick = matches!(event, SocketEvent::Tick);
         match socket_step(awaiting_pong, event) {
             SocketStep::Wait(pending) => awaiting_pong = pending,
-            SocketStep::Close => return,
+            SocketStep::Close => {
+                return if heartbeat_tick {
+                    "pong_timeout"
+                } else {
+                    "unexpected_frame"
+                }
+            }
             SocketStep::SendPing => {
                 awaiting_pong = true;
-                if !matches!(
-                    time::timeout(heartbeat, socket.send(Message::Ping(Default::default()))).await,
-                    Ok(Ok(()))
-                ) {
-                    return;
+                match time::timeout(heartbeat, socket.send(Message::Ping(Default::default()))).await
+                {
+                    Ok(Ok(())) => (),
+                    Ok(Err(_)) => return "ping_error",
+                    Err(_) => return "ping_timeout",
                 }
             }
         }
     }
 }
 
-// verus-boundary 23d3631ba04638d206ecc95dd5f8978e357a276fbf43cafdc5fe016fa9d21603 Upgrade the HTTP connection for leaderboard publications.
+// verus-boundary 375e076f3ebbe8e33a47d893c5c2131c1bf04c1eac2a6c004e266b9c6552fb9b Upgrade the HTTP connection for leaderboard publications.
 pub(super) async fn leaderboard(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
 ) -> super::Result<Response> {
-    app.leaderboard_feed
-        .upgrade(upgrade, &app.live_slots, Duration::ZERO)
+    app.leaderboard_feed.upgrade(
+        upgrade,
+        &app.live_slots,
+        &app.public_stream_shutdown,
+        Duration::ZERO,
+    )
 }
 
-// verus-boundary e0c1f016e490ef8b4aa3cf361230dde490dcf9fd4bb2f46061ebd0d1a99217e3 Upgrade the HTTP connection for catalog overview publications.
+// verus-boundary 8bab3110ca8f1ce7fe9308a9d812f750a3b3cd0a07ead2479b9720c1257a4aa2 Upgrade the HTTP connection for catalog overview publications.
 pub(super) async fn overview(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
 ) -> super::Result<Response> {
-    app.catalog_overview
-        .feed
-        .upgrade(upgrade, &app.live_slots, Duration::ZERO)
+    app.catalog_overview.feed.upgrade(
+        upgrade,
+        &app.live_slots,
+        &app.public_stream_shutdown,
+        Duration::ZERO,
+    )
 }
 
-// verus-boundary 1a8a286c223fe9f7b65f4a95987cb18b7439afb14c4308c0b13293795df36f7b Upgrade the HTTP connection for the requested locale and hold its semaphore slot through disconnect.
+// verus-boundary 569d7ebdf2131c4d90455951233b3d0d5d15bfdd608f73e25732e1629fa8c466 Upgrade the HTTP connection for the requested locale and hold its semaphore slot through disconnect.
 pub(super) async fn hot(
     State(app): State<App>,
     axum::extract::Query(query): axum::extract::Query<super::LocaleQuery>,
     upgrade: WebSocketUpgrade,
 ) -> super::Result<Response> {
-    app.hot_feed
-        .locale(query.resolve()?)?
-        .upgrade(upgrade, &app.live_slots, HOT_PUSH_INTERVAL)
+    app.hot_feed.locale(query.resolve()?)?.upgrade(
+        upgrade,
+        &app.live_slots,
+        &app.public_stream_shutdown,
+        HOT_PUSH_INTERVAL,
+    )
 }
 
 #[cfg(test)]
@@ -567,8 +654,9 @@ pub(crate) mod tests {
         let slots = Arc::new(Semaphore::new(1));
         let router_feed = feed.clone();
         let router_slots = slots.clone();
+        let shutdown = watch::Sender::new(());
         let endpoint = get(move |ws: WebSocketUpgrade| async move {
-            router_feed.upgrade(ws, &router_slots, Duration::from_millis(200))
+            router_feed.upgrade(ws, &router_slots, &shutdown, Duration::from_millis(200))
         });
         let api = Router::new()
             .route("/hot", endpoint.clone())
@@ -615,7 +703,14 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn public_streams_acknowledge_only_peer_close_frames() {
+    async fn public_streams_acknowledge_peer_close_and_drain_on_restart() {
+        let logs = crate::logging::tests::Buffer::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = summer::tracing::subscriber::set_default(subscriber);
         use tokio_tungstenite::tungstenite::{
             error::ProtocolError,
             protocol::{frame::coding::CloseCode, CloseFrame},
@@ -627,13 +722,16 @@ pub(crate) mod tests {
         feed.publish_distinct(&snapshot);
         let slots = Arc::new(Semaphore::new(4));
         let permits = slots.clone();
-        let api =
-            Router::new().route(
+        let shutdown = watch::Sender::new(());
+        let signal = shutdown.clone();
+        let api = Router::new()
+            .route(
                 "/live",
                 get(move |ws: WebSocketUpgrade| async move {
-                    feed.upgrade(ws, &permits, Duration::ZERO)
+                    feed.upgrade(ws, &permits, &signal, Duration::ZERO)
                 }),
-            );
+            )
+            .layer(axum::middleware::from_fn(crate::logging::request));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/live", listener.local_addr().unwrap());
         let (stop, stopped) = oneshot::channel();
@@ -641,18 +739,25 @@ pub(crate) mod tests {
             axum::serve(listener, api)
                 .with_graceful_shutdown(async { stopped.await.unwrap() })
                 .await
-                .unwrap()
+                .unwrap();
+            drain_public_streams(&shutdown).await;
         });
         let subscribe = || async {
-            let (mut client, _) = connect_async(&url).await.unwrap();
+            let (mut client, response) = connect_async(&url).await.unwrap();
             assert_eq!(frame(&mut client).await, snapshot);
-            client
+            (
+                client,
+                response.headers()["x-request-id"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+            )
         };
-        let (mut coded, mut empty, lost, mut invalid) =
+        let ((mut coded, a), (mut empty, b), (lost, c), (mut invalid, d)) =
             tokio::join!(subscribe(), subscribe(), subscribe(), subscribe());
         let done = CloseFrame {
             code: CloseCode::Normal,
-            reason: "done".into(),
+            reason: "private close reason".into(),
         };
         time::timeout(Duration::from_secs(3), async {
             drop(lost);
@@ -676,9 +781,56 @@ pub(crate) mod tests {
         })
         .await
         .expect("close handshake or slot release timed out");
-        subscribe().await.close(None).await.unwrap();
+        let ((mut ack, e), (mut silent, f), (mut broken, g)) =
+            tokio::join!(subscribe(), subscribe(), subscribe());
+        let started = time::Instant::now();
         stop.send(()).unwrap();
-        server.await.unwrap();
+        time::timeout(Duration::from_secs(4), async {
+            for client in [&mut ack, &mut silent, &mut broken] {
+                assert!(matches!(
+                    client.next().await,
+                    Some(Ok(Message::Close(Some(CloseFrame {
+                        code: CloseCode::Restart,
+                        ..
+                    }))))
+                ));
+            }
+            ack.flush().await.unwrap();
+            drop(broken);
+            // Do not flush the queued response on the silent socket.
+            server.await.unwrap();
+            assert!(started.elapsed() >= RESTART_HANDSHAKE);
+            assert_eq!(slots.available_permits(), 4);
+        })
+        .await
+        .expect("silent reader blocked shutdown");
+        {
+            let bytes = logs.0.lock().unwrap();
+            let raw = std::str::from_utf8(&bytes).unwrap();
+            assert!(!raw.contains("private close reason"));
+            let events: Vec<Value> = raw
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            for (id, expected) in [
+                (a, "peer_close"),
+                (b, "peer_close"),
+                (c, "read_error"),
+                (d, "unexpected_frame"),
+                (e, "restart_ack"),
+                (f, "restart_timeout"),
+                (g, "restart_error"),
+            ] {
+                let mut records = events
+                    .iter()
+                    .map(|e| &e["fields"])
+                    .filter(|f| f["event"] == "public_stream_closed" && f["request_id"] == id);
+                let record = records.next().expect("missing public stream termination");
+                assert_eq!(record["reason"], expected);
+                assert!(record["duration_ms"].is_number());
+                assert!(records.next().is_none());
+            }
+        }
     }
 
     #[tokio::test]
@@ -686,13 +838,13 @@ pub(crate) mod tests {
         let feed = Feed::default();
         let endpoint = feed.clone();
         let slots = Arc::new(Semaphore::new(2));
-        let api =
-            Router::new().route(
-                "/live",
-                get(move |ws: WebSocketUpgrade| async move {
-                    endpoint.upgrade(ws, &slots, Duration::ZERO)
-                }),
-            );
+        let shutdown = watch::Sender::new(());
+        let api = Router::new().route(
+            "/live",
+            get(move |ws: WebSocketUpgrade| async move {
+                endpoint.upgrade(ws, &slots, &shutdown, Duration::ZERO)
+            }),
+        );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/live", listener.local_addr().unwrap());
         let (stop, stopped) = oneshot::channel();

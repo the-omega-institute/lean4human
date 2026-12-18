@@ -19,7 +19,7 @@ mod tree;
 pub(crate) mod work_sources;
 mod works;
 pub(crate) use community::{threshold as review_threshold, HonorRestriction};
-pub(crate) use works::discovery;
+pub(crate) use works::{discovery, FirstPages};
 pub(crate) mod execution;
 use super::*;
 use publication_policy::revisions::{self, Phase};

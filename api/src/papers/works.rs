@@ -8,6 +8,103 @@ use std::time::Duration;
 
 const ORDER: &str = "paperWorkOrder";
 
+#[derive(Default)]
+pub(crate) struct FirstPages {
+    works: [PageRead<Result<Json<Value>>>; 2],
+    discovery: [PageRead<std::result::Result<Json<Value>, JsonError>>; 2],
+}
+
+// The weak pointer only groups waiters. A new request must not join a read
+// that may already have observed a source whose visibility has since changed.
+struct PageRead<T> {
+    reading: tokio::sync::Mutex<()>,
+    waiting: std::sync::Mutex<std::sync::Weak<tokio::sync::OnceCell<T>>>,
+}
+
+impl<T> Default for PageRead<T> {
+    // verus-boundary 47f2f0d4ceeb786fbc54040d69ecc4bff921537023a837c41a4575bb5add28a5 Initialize a replica-local Tokio read lock with no pending readers.
+    fn default() -> Self {
+        Self {
+            reading: Default::default(),
+            waiting: Default::default(),
+        }
+    }
+}
+
+impl<T: Clone> PageRead<T> {
+    // verus-boundary c65a489337e520b78b9f84606b300264ab17596232676fc9a40360d4c5e79c28 Coordinate pending readers via a Tokio mutex and OnceCell, detaching the group before polling database I/O.
+    async fn read(&self, request: impl std::future::Future<Output = T>) -> T {
+        let batch = {
+            let mut pending = self.waiting.lock().expect("paper page waiters");
+            pending.upgrade().unwrap_or_else(|| {
+                let new = Arc::new(tokio::sync::OnceCell::new());
+                *pending = Arc::downgrade(&new);
+                new
+            })
+        };
+        batch
+            .get_or_init(|| async {
+                let _turn = self.reading.lock().await;
+                {
+                    let mut pending = self.waiting.lock().expect("paper page waiters");
+                    // A cancelled initializer can be replaced by another waiter.
+                    // Its old batch must not detach the newer queue.
+                    if pending.ptr_eq(&Arc::downgrade(&batch)) {
+                        *pending = Default::default();
+                    }
+                }
+                request.await
+            })
+            .await
+            .clone()
+    }
+}
+
+#[cfg(test)]
+mod first_page_tests {
+    use super::PageRead;
+    use futures_util::poll;
+    use std::pin::pin;
+
+    #[tokio::test]
+    async fn waiters_share_only_the_next_read_and_never_keep_a_failed_result() {
+        let page = PageRead::default();
+        let (finish, release) = tokio::sync::oneshot::channel();
+        let mut old = pin!(page.read(async {
+            release.await.unwrap();
+            Ok("published")
+        }));
+        assert!(poll!(&mut old).is_pending());
+        let mut next = pin!(page.read(async { Err("unavailable") }));
+        let mut same = pin!(page.read(async { panic!("duplicate read") }));
+        assert!(poll!(&mut next).is_pending());
+        assert!(poll!(&mut same).is_pending());
+        finish.send(()).unwrap();
+        assert_eq!(old.await, Ok("published"));
+        assert_eq!(next.await, Err("unavailable"));
+        assert_eq!(page.read(async { Ok("withdrawn") }).await, Ok("withdrawn"));
+        assert_eq!(same.await, Err("unavailable"));
+    }
+
+    #[tokio::test]
+    async fn cancelled_initializer_releases_the_next_read_and_another_waiter_takes_over() {
+        let page = PageRead::default();
+        let mut running = Box::pin(page.read(std::future::pending()));
+        assert!(poll!(&mut running).is_pending());
+        let mut leader = Box::pin(page.read(std::future::pending()));
+        let mut follower = pin!(page.read(async { "new read" }));
+        assert!(poll!(&mut leader).is_pending());
+        assert!(poll!(&mut follower).is_pending());
+        drop(running);
+        assert!(poll!(&mut leader).is_pending());
+        let mut later = pin!(page.read(async { "later" }));
+        assert!(poll!(&mut later).is_pending());
+        drop(leader);
+        assert_eq!(later.await, "later");
+        assert_eq!(follower.await, "new read");
+    }
+}
+
 // The dictionary stores only opaque keys. Membership always comes from this
 // request's authorized sources, including when an old key remains indexed.
 // verus-boundary e23f05354fd15b66dd264031734d664398e19a8e69884d38843bed5fd8e312fe Request indexed keys with repair for verified source values.
@@ -801,7 +898,7 @@ async fn indexed_page(
 #[utoipa::path(get,path="/api/v1/paper-works",operation_id="listPaperWorks",
 params(("q"=Option<String>, Query, description="Search by title, citation, DOI, arXiv identifier or RFC number, such as RFC 9000."),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
 responses((status=200,description="Public works grouped by bibliographic identity, newest first by earliest known collection among visible sources. Ties use ascending work ID. Undated works come last. Pass nextCursor unchanged. Counts use distinct ready problem IDs and current public rounds. Each work includes edgeCounts for create, local, external and derived receipts from its latest charted public round.")))]
-// verus-boundary c0550759eff4f5e4a9b79be1641998f6dc4819c0e93e2c60b67f85c0273aebeb Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
+// verus-boundary c336ba62f70e5a63b8211400fd6f933594beaf300f76bb8cab660a1ed3850f83 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
 pub(super) async fn list(
     State(app): State<App>,
     Query(query): Query<Browse>,
@@ -814,9 +911,28 @@ pub(super) async fn list(
     if term.chars().count() > 120 || query.cursor.as_ref().is_some_and(|v| v.len() > 180) {
         return Err(BAD);
     }
+    let read = list_page(&app, locale, query.cursor.as_deref(), term);
+    if let Some(slot) = publication_policy::discovery::shared_first_page(
+        !term.is_empty(),
+        query.cursor.is_some(),
+        locale == "en",
+        locale == "zh",
+    ) {
+        return app.paper_first_pages.works[slot].read(read).await;
+    }
+    read.await
+}
+
+// verus-boundary 59cc97f60b67c40060b699e18bdd5dfb3bc8e92cb56e3c15129320dea685fe1e Read the indexed public page from MongoDB and serialize the selected rows, counts and cursor.
+async fn list_page(
+    app: &App,
+    locale: &str,
+    cursor: Option<&str>,
+    term: &str,
+) -> Result<Json<Value>> {
     let result = {
         let _read = crate::telemetry::phase("paper_works", "read");
-        indexed_page(&app, locale, query.cursor.as_deref(), term, &[], true).await?
+        indexed_page(app, locale, cursor, term, &[], true).await?
     };
     let _prepare = crate::telemetry::phase("paper_works", "prepare");
     let (works, next) = rows(&result, "works", "id", work_summary)?;
