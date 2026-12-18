@@ -2,7 +2,7 @@
 use super::{App, State};
 use crate::stats_redis::{ResearchLease, ResearchOwner, ResearchPresence, SiteRedis};
 use axum::{
-    extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
+    extract::ws::{close_code, CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
     response::Response,
 };
 use futures_util::{SinkExt, TryStreamExt};
@@ -27,6 +27,7 @@ const UNAVAILABLE: &str = r#"{"type":"unavailable"}"#;
 pub(super) const MAX_CONNECTIONS: usize = 4096;
 const HOT_PUSH_INTERVAL: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(25);
+const RESTART_HANDSHAKE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Default)]
 struct Publication {
@@ -137,15 +138,22 @@ impl Feed {
         &self,
         upgrade: WebSocketUpgrade,
         slots: &Arc<Semaphore>,
+        shutdown: &watch::Sender<()>,
         interval: Duration,
     ) -> super::Result<Response> {
         let mut updates = self.0.subscribe();
         updates.mark_changed();
         // Axum runs the upgraded socket outside the HTTP task-local scope.
         let request_id = crate::logging::http_request_id().try_get().ok();
-        connect(upgrade, slots, move |socket| async move {
+        // Register before the upgrade can escape the HTTP server's shutdown barrier.
+        let mut stopping = shutdown.subscribe();
+        connect(upgrade, slots, move |mut socket| async move {
             let started = time::Instant::now();
-            let reason = stream(socket, updates, interval).await;
+            let reason = tokio::select! {
+                biased;
+                _ = stopping.changed() => restart(&mut socket).await,
+                reason = stream(&mut socket, updates, interval) => reason,
+            };
             if let Some(request_id) = request_id {
                 summer::tracing::info!(
                     event = "public_stream_closed",
@@ -154,6 +162,7 @@ impl Feed {
                     duration_ms = started.elapsed().as_millis() as u64,
                 );
             }
+            drop(stopping);
         })
     }
 }
@@ -440,9 +449,47 @@ impl Observer {
     }
 }
 
+/// HTTP has stopped accepting upgrades. Wait for the detached handlers to log their outcomes.
+pub(super) async fn drain_public_streams(shutdown: &watch::Sender<()>) {
+    shutdown.send_replace(());
+    if time::timeout(
+        RESTART_HANDSHAKE + Duration::from_secs(1),
+        shutdown.closed(),
+    )
+    .await
+    .is_err()
+    {
+        summer::tracing::warn!(
+            event = "public_stream_drain_timeout",
+            remaining = shutdown.receiver_count(),
+        );
+    }
+}
+
+async fn restart(socket: &mut WebSocket) -> &'static str {
+    let handshake = async {
+        let close = CloseFrame {
+            code: close_code::RESTART,
+            reason: "service restart".into(),
+        };
+        socket.send(Message::Close(Some(close))).await?;
+        while let Some(frame) = socket.recv().await {
+            if matches!(frame?, Message::Close(_)) {
+                return Ok::<_, axum::Error>("restart_ack");
+            }
+        }
+        Ok("restart_eof")
+    };
+    match time::timeout(RESTART_HANDSHAKE, handshake).await {
+        Ok(Ok(reason)) => reason,
+        Ok(Err(_)) => "restart_error",
+        Err(_) => "restart_timeout",
+    }
+}
+
 // verus-boundary a63f60ff1503ad9c0604d27b0fb8df21d1f5e62ee6a0205d591efd18ddb5009f Exchange bounded WebSocket frames, drive verified socket_step heartbeats and report the terminating I/O outcome.
 async fn stream(
-    mut socket: WebSocket,
+    socket: &mut WebSocket,
     mut updates: watch::Receiver<Publication>,
     interval: Duration,
 ) -> &'static str {
@@ -526,8 +573,12 @@ pub(super) async fn leaderboard(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
 ) -> super::Result<Response> {
-    app.leaderboard_feed
-        .upgrade(upgrade, &app.live_slots, Duration::ZERO)
+    app.leaderboard_feed.upgrade(
+        upgrade,
+        &app.live_slots,
+        &app.public_stream_shutdown,
+        Duration::ZERO,
+    )
 }
 
 // verus-boundary e0c1f016e490ef8b4aa3cf361230dde490dcf9fd4bb2f46061ebd0d1a99217e3 Upgrade the HTTP connection for catalog overview publications.
@@ -535,9 +586,12 @@ pub(super) async fn overview(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
 ) -> super::Result<Response> {
-    app.catalog_overview
-        .feed
-        .upgrade(upgrade, &app.live_slots, Duration::ZERO)
+    app.catalog_overview.feed.upgrade(
+        upgrade,
+        &app.live_slots,
+        &app.public_stream_shutdown,
+        Duration::ZERO,
+    )
 }
 
 // verus-boundary 1a8a286c223fe9f7b65f4a95987cb18b7439afb14c4308c0b13293795df36f7b Upgrade the HTTP connection for the requested locale and hold its semaphore slot through disconnect.
@@ -546,9 +600,12 @@ pub(super) async fn hot(
     axum::extract::Query(query): axum::extract::Query<super::LocaleQuery>,
     upgrade: WebSocketUpgrade,
 ) -> super::Result<Response> {
-    app.hot_feed
-        .locale(query.resolve()?)?
-        .upgrade(upgrade, &app.live_slots, HOT_PUSH_INTERVAL)
+    app.hot_feed.locale(query.resolve()?)?.upgrade(
+        upgrade,
+        &app.live_slots,
+        &app.public_stream_shutdown,
+        HOT_PUSH_INTERVAL,
+    )
 }
 
 #[cfg(test)]
@@ -595,8 +652,9 @@ pub(crate) mod tests {
         let slots = Arc::new(Semaphore::new(1));
         let router_feed = feed.clone();
         let router_slots = slots.clone();
+        let shutdown = watch::Sender::new(());
         let endpoint = get(move |ws: WebSocketUpgrade| async move {
-            router_feed.upgrade(ws, &router_slots, Duration::from_millis(200))
+            router_feed.upgrade(ws, &router_slots, &shutdown, Duration::from_millis(200))
         });
         let api = Router::new()
             .route("/hot", endpoint.clone())
@@ -643,7 +701,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn public_streams_acknowledge_only_peer_close_frames() {
+    async fn public_streams_acknowledge_peer_close_and_drain_on_restart() {
         let logs = crate::logging::tests::Buffer::default();
         let writer = logs.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -662,11 +720,13 @@ pub(crate) mod tests {
         feed.publish_distinct(&snapshot);
         let slots = Arc::new(Semaphore::new(4));
         let permits = slots.clone();
+        let shutdown = watch::Sender::new(());
+        let signal = shutdown.clone();
         let api = Router::new()
             .route(
                 "/live",
                 get(move |ws: WebSocketUpgrade| async move {
-                    feed.upgrade(ws, &permits, Duration::ZERO)
+                    feed.upgrade(ws, &permits, &signal, Duration::ZERO)
                 }),
             )
             .layer(axum::middleware::from_fn(crate::logging::request));
@@ -677,7 +737,8 @@ pub(crate) mod tests {
             axum::serve(listener, api)
                 .with_graceful_shutdown(async { stopped.await.unwrap() })
                 .await
-                .unwrap()
+                .unwrap();
+            drain_public_streams(&shutdown).await;
         });
         let subscribe = || async {
             let (mut client, response) = connect_async(&url).await.unwrap();
@@ -718,6 +779,29 @@ pub(crate) mod tests {
         })
         .await
         .expect("close handshake or slot release timed out");
+        let ((mut ack, e), (mut silent, f), (mut broken, g)) =
+            tokio::join!(subscribe(), subscribe(), subscribe());
+        let started = time::Instant::now();
+        stop.send(()).unwrap();
+        time::timeout(Duration::from_secs(4), async {
+            for client in [&mut ack, &mut silent, &mut broken] {
+                assert!(matches!(
+                    client.next().await,
+                    Some(Ok(Message::Close(Some(CloseFrame {
+                        code: CloseCode::Restart,
+                        ..
+                    }))))
+                ));
+            }
+            ack.flush().await.unwrap();
+            drop(broken);
+            // Do not flush the queued response on the silent socket.
+            server.await.unwrap();
+            assert!(started.elapsed() >= RESTART_HANDSHAKE);
+            assert_eq!(slots.available_permits(), 4);
+        })
+        .await
+        .expect("silent reader blocked shutdown");
         {
             let bytes = logs.0.lock().unwrap();
             let raw = std::str::from_utf8(&bytes).unwrap();
@@ -731,6 +815,9 @@ pub(crate) mod tests {
                 (b, "peer_close"),
                 (c, "read_error"),
                 (d, "unexpected_frame"),
+                (e, "restart_ack"),
+                (f, "restart_timeout"),
+                (g, "restart_error"),
             ] {
                 let mut records = events
                     .iter()
@@ -742,9 +829,6 @@ pub(crate) mod tests {
                 assert!(records.next().is_none());
             }
         }
-        subscribe().await.0.close(None).await.unwrap();
-        stop.send(()).unwrap();
-        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -752,13 +836,13 @@ pub(crate) mod tests {
         let feed = Feed::default();
         let endpoint = feed.clone();
         let slots = Arc::new(Semaphore::new(2));
-        let api =
-            Router::new().route(
-                "/live",
-                get(move |ws: WebSocketUpgrade| async move {
-                    endpoint.upgrade(ws, &slots, Duration::ZERO)
-                }),
-            );
+        let shutdown = watch::Sender::new(());
+        let api = Router::new().route(
+            "/live",
+            get(move |ws: WebSocketUpgrade| async move {
+                endpoint.upgrade(ws, &slots, &shutdown, Duration::ZERO)
+            }),
+        );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/live", listener.local_addr().unwrap());
         let (stop, stopped) = oneshot::channel();

@@ -162,6 +162,7 @@ pub struct Application {
     research: std::sync::Mutex<std::sync::Weak<live::Research>>,
     hot_feed: votes::HotFeed,
     live_slots: Arc<tokio::sync::Semaphore>,
+    public_stream_shutdown: tokio::sync::watch::Sender<()>,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
     research_board: ActorRef<research_org::Board>,
     research_indexes: tokio::sync::OnceCell<()>,
@@ -326,6 +327,7 @@ impl Application {
             research: Default::default(),
             hot_feed,
             live_slots: Arc::new(tokio::sync::Semaphore::new(live::MAX_CONNECTIONS)),
+            public_stream_shutdown: tokio::sync::watch::Sender::new(()),
             public_problems,
             problem_votes,
         });
@@ -660,6 +662,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         _ = proofs::run_pending(&app) => unreachable!(),
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
+    live::drain_public_streams(&app.public_stream_shutdown).await;
     indexes.abort();
     organization_projection.abort();
     let _ = organization_projection.await;
