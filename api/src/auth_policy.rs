@@ -590,6 +590,19 @@ pub fn research_name<'a>(profile: &'a str, signed: &'a str) -> &'a str {
     }
 }
 
+/// Missing claims carry no update. An authenticated empty profile withdraws the fallback.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (profile_checked || name@.len() > 0),
+    result.is_some() ==> result == Some(name),
+))]
+pub fn research_name_update(profile_checked: bool, name: &str) -> Option<&str> {
+    if profile_checked || !name.is_empty() {
+        Some(name)
+    } else {
+        None
+    }
+}
+
 /// Return a prefix of at most 120 Unicode scalar values, even for multibyte names.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result@ == value@.take(if value@.len() <= 120 { value@.len() as int } else { 120 }),
