@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { paperWorkDetail, paperWorks } from './papers.ts'
+import { paperWorkDetail, paperWorks, type PaperWorkDetail } from './papers.ts'
 import { discoveryFacets, type PaperDirectoryRoute } from './paperRoutes.ts'
 
 const text = z.string()
@@ -40,6 +40,20 @@ export type DiscoveryList = z.infer<typeof discoveredWorks>
 export type DiscoveryDetail = z.infer<typeof discoveredDetail>
 export type DiscoveryWork = z.infer<typeof work>
 export type DiscoveryRoute = Exclude<PaperDirectoryRoute, {view:'rounds'}>
+
+export function submissionCount(work: PaperWorkDetail['work']) {
+  return work.roundCount + (work.treeCount ?? 0)
+}
+
+// Both endpoints page public receipts by ascending ID, strictly after the cursor.
+// Beyond the first unfinished page boundary an unseen receipt may sort before a visible one.
+export function submissionPage(data: PaperWorkDetail) {
+  const next = [data.nextRoundCursor, data.nextTreeCursor].filter((id): id is string => !!id).sort()[0]
+  const rows = [...data.rounds, ...data.trees ?? []]
+    .filter(row => !next || row.id <= next)
+    .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  return { rows, next }
+}
 
 export function discoveryError(code:string, copy:Record<string,string>) {
   if (code==='paper_search_index_unavailable' || code==='paper_supplement_index_unavailable') return copy.discoverIndexUnavailable

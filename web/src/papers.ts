@@ -110,7 +110,7 @@ export const reviewActivity = z.strictObject({
 }).refine(data => data.recent !== null || data.workload !== null)
 const sourceLink = z.url({ protocol: /^https?$/ }).nullable()
 const work = z.object({
-  id: text, title: text, identityConfirmed: z.boolean(), sourceUrl: sourceLink, roundCount: count,
+  id: text, title: text, identityConfirmed: z.boolean(), sourceUrl: sourceLink, roundCount: count, treeCount: count.optional(),
   problemCounts: z.record(z.enum(workProblemStatuses), count),
   edgeCounts: edgeCounts.optional(), latestRoundId: optionalText, contributor: optionalText,
   addressedCommentCount: count.optional(),
@@ -175,7 +175,7 @@ export type TreePage = z.infer<typeof treePage>
 export const paperWorkDetail = z.object({
   work,
   paperCdn: z.string().optional(),
-  trees: z.array(versionRef.extend({ title: text, status: text })).optional(), nextTreeCursor: text.nullish(),
+  trees: z.array(versionRef.extend({ id: text, title: text, status: text })).optional(), nextTreeCursor: text.nullish(),
   problems: z.array(z.object({ problemId: text, title: text, status: z.enum(workProblemStatuses), locator: text.nullable(), sourceUrl: sourceLink })),
   rounds: z.array(summary), nextProblemCursor: text.nullable(), nextRoundCursor: text.nullable(),
   topology: workTopology.optional(),

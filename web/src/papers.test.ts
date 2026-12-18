@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, parsePaperRoute, treePath, workStatusHref, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
 import { archiveReading, catalogUrl } from './paperLocations.ts'
-import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute, discoveryError } from './paperDiscoveryModel.ts'
+import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute, discoveryError, submissionCount, submissionPage } from './paperDiscoveryModel.ts'
 
 test('an unavailable text index is distinct from an invalid query or an empty page', () => {
   const copy = {discoverIndexUnavailable:'index', discoverInvalid:'invalid', unavailable:'retry'}
@@ -653,6 +653,66 @@ test('PDF transport keeps the authenticated subject, raw bytes and request failu
     return Response.json({error:'file_too_large'},{status:413})
   })
   await assert.rejects(paperRequest('/api/paper-files/123','owner',{method:'PUT',body}),{status:413,message:'file_too_large'})
+})
+
+test('both directories retain the public root count and the fixed review receipt', () => {
+  const work = { id: 'abc', title: 'Article', sourceUrl: null, identityConfirmed: true, roundCount: 0, treeCount: 1,
+    problemCounts: { unproved: 0, proved: 0, disproved: 0, unknown: 0 } }
+  const list = { works: [work], total: 1, nextCursor: null }
+  assert.deepEqual(paperWorks.parse(list), list)
+  const hit = { ...work, matchedProblemCount: 0, matchedProblemIds: [], matchKind: 'all', missing: [], metadata: {} }
+  assert.deepEqual(discoveredWorks.parse({ ...list, works: [hit], facets: {} }).works[0], hit)
+  const tree = { id: '6b255177c8f55fc100df2112', treeId: '6b254e86469d6f21fd1aab6c', revision: 12, title: 'Article', status: 'pending' }
+  const detail = { work, trees: [tree], problems: [], rounds: [], nextProblemCursor: null, nextRoundCursor: null }
+  assert.deepEqual(paperWorkDetail.parse(detail), detail)
+  assert.equal(submissionCount(work), 1)
+  assert.deepEqual(submissionPage(detail).rows, [tree])
+  assert.equal(submissionCount({ ...work, roundCount: 2 }), 3)
+  assert.equal(submissionCount({ ...work, treeCount: undefined }), 0)
+  assert.equal(paperWorks.safeParse({ ...list, works: [{ ...work, treeCount: -1 }] }).success, false)
+})
+
+test('merged pages resume both streams at the first incomplete boundary without losing or repeating receipts', t => {
+  const work = { id: 'abc', title: 'Article', sourceUrl: null, identityConfirmed: true, roundCount: 41, treeCount: 24,
+    problemCounts: { unproved: 0, proved: 0, disproved: 0, unknown: 0 } }
+  const ids = Array.from({ length: 65 }, (_, i) => i.toString(16).padStart(24, '0'))
+  const data = (after: string) => {
+    const available = ids.filter(id => id > after)
+    const rounds = available.filter(id => ids.indexOf(id) % 2 || ids.indexOf(id) >= 48)
+    const trees = available.filter(id => !rounds.includes(id))
+    return { work, problems: [], nextProblemCursor: null,
+      rounds: rounds.slice(0, 20).map(id => ({ id, title: 'A', pointCount: 3, status: 'completed' })),
+      trees: trees.slice(0, 20).map(id => ({ id, title: 'B', treeId: ids[0], revision: 12, status: 'pending' })),
+      nextRoundCursor: rounds.length > 20 ? rounds[19] : null, nextTreeCursor: trees.length > 20 ? trees[19] : null }
+  }
+  const first = data('')
+  const result = submissionPage(first)
+  assert.equal(result.next, ids[38])
+  const second = submissionPage(data(result.next))
+  const last = submissionPage(data(second.next!))
+  assert.equal(last.next, undefined)
+  assert.deepEqual([...result.rows, ...second.rows, ...last.rows].map(r => r.id), ids)
+  assert.deepEqual(submissionPage(data(ids[64])).rows, [])
+  assert.equal(submissionCount(work), 65)
+  const times = Array.from({ length: 1000 }, () => {
+    const start = performance.now()
+    submissionPage(first)
+    return performance.now() - start
+  }).sort((a, b) => a - b)
+  t.diagnostic('40 public receipts, 1000 merges, P95 ms ' + times[949])
+  assert.ok(times[949] < 16)
+})
+
+test('a failed page and a withdrawn edition do not become empty results', async t => {
+  const path = '/api/v1/paper-works/key?roundCursor=a&treeCursor=a'
+  const replies = [Response.json({ error: 'database_unavailable' }, { status: 503 }),
+    Response.json({ ok: true }), Response.json({ error: 'not_found' }, { status: 404 })]
+  const requests = t.mock.method(globalThis, 'fetch', async () => replies.shift()!)
+  await assert.rejects(paperRequest(path, null), { status: 503 })
+  assert.deepEqual(await paperRequest(path, null), { ok: true })
+  const edition = path.split('?')[0] + '/trees/6b254e86469d6f21fd1aab6c/12'
+  await assert.rejects(paperRequest(edition, null), { status: 404 })
+  assert.deepEqual(requests.mock.calls.map(c => c.arguments[0]), [path, path, edition])
 })
 
 test('directory responses distinguish zero from missing evidence and missing counts', () => {
