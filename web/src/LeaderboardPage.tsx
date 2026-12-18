@@ -11,7 +11,7 @@ import { PaperParticipation } from './AccountHonors'
 import { PaperRankings, usePublicPaperPage } from './PaperContributors'
 import { FrontierMosaic } from './FrontierMosaic'
 import { countText, shownEdges } from './knowledgeEdges'
-import { paperHref } from './paperRoutes'
+import { paperRoundHref } from './paperRoutes'
 import { problemHref, shortSha } from './problems'
 import { messages } from './messages'
 import { shortPseudonym } from './trophyCard'
@@ -191,23 +191,27 @@ function PublicPaperRounds({ locale, copy }: { locale: Locale; copy: Copy }) {
       : state.data[0].length === 0 ? <p className="leaderboard-empty">{copy.papersEmpty}</p>
       : <ul className="honors-paper-list">{state.data[0].map(round => {
         const { progress } = round
-        const points = plural.select(round.pointCount) === 'one' ? copy.papersPointsOne : copy.papersPointsOther
-        const edges = shownEdges(round.edgeCounts)
-        const corrections = round.addressedCommentCount ?? 0
+        const href = paperRoundHref(locale, round)
+        const fixed = 'treeId' in round
+        const detail = fixed ? state.data[1].draftVersion + ' ' + round.revision
+          : (plural.select(round.pointCount) === 'one' ? copy.papersPointsOne : copy.papersPointsOther)
+            .replace('{count}', number.format(round.pointCount))
+        const edges = fixed ? undefined : shownEdges(round.edgeCounts)
+        const corrections = fixed ? 0 : round.addressedCommentCount ?? 0
         return <li key={round.id}>
           <article className="honors-paper-card" aria-labelledby={'honors-paper-' + round.id}>
-            <a className="honors-paper-title" id={'honors-paper-' + round.id} href={paperHref(locale, { id: round.id })}>{round.title}</a>
+            <a className="honors-paper-title" id={'honors-paper-' + round.id} href={href}>{round.title}</a>
             <span className="honors-paper-meta">
               <span className="honors-paper-status" data-tone={progress.tone}>{state.data[1][progress.status] ?? progress.status}</span>
-              {!edges && <span>{points.replace('{count}', number.format(round.pointCount))}</span>}
+              {!edges && <span>{detail}</span>}
             </span>
             {edges && <EdgeBreakdown counts={edges} locale={locale} />}
-            {(round.contributor || corrections > 0) && <p className="honors-paper-credit">
+            {!fixed && (round.contributor || corrections > 0) && <p className="honors-paper-credit">
               {round.contributor && <span className="honors-paper-curator">{edgeCopy.curatorAlias}{' '}
                 <code title={round.contributor} translate="no">{shortPseudonym(round.contributor)}</code></span>}
               {corrections > 0 && <span className="honors-paper-corrections">{countText(edgeCopy, 'addressedComments', locale, corrections)}</span>}
             </p>}
-            <a className="honors-paper-open" href={paperHref(locale, { id: round.id })}
+            <a className="honors-paper-open" href={href}
               aria-describedby={'honors-paper-' + round.id}>{copy.papersOpenRound}<ArrowRight size={14} aria-hidden="true" /></a>
           </article>
         </li>

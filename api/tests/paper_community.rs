@@ -1932,6 +1932,19 @@ async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_reco
     let payload = json!({"revision":1,"node":"root","public":true});
     let round = expect(&app, M::POST, &reviews, &owner(), payload.clone(), 200).await;
     let work = auth::sha256(&format!("paper-tree/{id}"));
+    let visible = json!([{"id":round["id"],"title":"Unsupplied denominator","status":"pending",
+        "workId":work,"treeId":id,"revision":1}]);
+    let check_list = async |reader: &App, published: bool| {
+        let rows = if published {
+            visible.clone()
+        } else {
+            json!([])
+        };
+        let counts = json!({"pending":rows.as_array().unwrap().len(),"adjudicating":0,"verified":0,
+            "materializing":0,"completed":0,"blocked":0,"changes-requested":0});
+        catalogue_page(reader, "", &rows, Value::Null, &counts).await;
+    };
+    check_list(&app, true).await;
     let work_url = format!("/api/v1/paper-works/{work}");
     let detail = format!("{work_url}/trees/{id}/1?locale=en");
     let published = expect(&app, M::GET, &detail, &anon, Value::Null, 200).await;
@@ -1981,6 +1994,7 @@ async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_reco
     expect(&paused, M::POST, &reviews, &owner(), payload.clone(), 404).await;
     expect(&paused, M::GET, &detail, &anon, Value::Null, 404).await;
     expect(&paused, M::GET, &work_url, &anon, Value::Null, 404).await;
+    check_list(&paused, false).await;
     assert_eq!(
         expect(&paused, M::GET, catalog, &anon, Value::Null, 200).await,
         before
@@ -2000,6 +2014,7 @@ async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_reco
     .await;
     assert!(task["paper"].is_null());
     let (fresh, _third) = fixture_on(env).await;
+    check_list(&fresh, true).await;
     assert_eq!(
         expect(&fresh, M::GET, &old_url, &anon, Value::Null, 200).await,
         old
@@ -2020,6 +2035,7 @@ async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_reco
     assert_eq!(after_revoke["id"], round["id"]);
     assert_eq!(after_revoke["treeScope"]["public"], false);
     expect(&fresh, M::GET, &detail, &anon, Value::Null, 404).await;
+    check_list(&fresh, false).await;
     let resumed = expect(&fresh, M::POST, base, &owner(), draft, 200).await;
     assert_eq!(resumed["revision"], 2);
     assert_eq!(
@@ -3378,6 +3394,144 @@ async fn public_catalogue(
         assert_eq!(own["status"], status);
         assert_eq!(own["isOwner"], true);
     }
+}
+
+async fn catalogue_page(app: &App, query: &str, rows: &Value, next: Value, counts: &Value) {
+    let anon = HeaderMap::new();
+    let path = format!("{PAPERS}{query}");
+    let separator = if query.is_empty() { '?' } else { '&' };
+    let counted = format!("{path}{separator}includeCounts=true");
+    let page = expect(app, M::GET, &counted, &anon, Value::Null, 200).await;
+    assert_eq!(&page["statusCounts"], counts, "{counted}");
+    assert_eq!(&page["papers"], rows, "{counted}");
+    assert_eq!(page.get("nextCursor"), Some(&next), "{counted}");
+    let plain = expect(app, M::GET, &path, &anon, Value::Null, 200).await;
+    assert!(plain.get("statusCounts").is_none(), "{path}");
+    assert_eq!(plain["papers"], page["papers"], "{path}");
+    assert_eq!(plain.get("nextCursor"), Some(&next), "{path}");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_catalogue_pages_whole_papers_and_only_authorized_complete_roots() {
+    use std::time::{Duration, Instant};
+
+    let mut env = mongo_settings();
+    let (app, _server) = fixture_on(env.clone()).await;
+    let anon = HeaderMap::new();
+    let rounds = app.store.db.collection::<Document>("papers");
+    // Even IDs are whole papers. Root 3 is the last row on the first pending page.
+    let id = |n: u8| ObjectId::from_bytes([n; 12]);
+    let tree = |n: u8| id(n + 100).to_hex();
+    let work = |n| auth::sha256(&format!("paper-tree/{}", tree(n)));
+    let root = |n, status: &str, channel: &str, public: bool, pins: Vec<ObjectId>| {
+        doc! {"_id":id(n),"title":"Atlas","status":status,"owner":id(n).to_hex(),
+        "submissionChannel":channel,"decisionSlot":id(n).to_hex(),"pointCount":0,
+        "votes":["private ballot"],"contentLicense":"CC-BY-4.0",
+        "workSource":{"id":work(n),"title":"Atlas","confirmed":false},
+        "treeScope":{"node":"root","treeId":tree(n),"revision":2_i64,"public":public,
+            "pinnedRoundIds":pins,"text":"private material","reviewDigest":"private digest"}}
+    };
+    let mut docs = vec![
+        doc! {"_id":id(1),"title":"Chapter","status":"verified","pointCount":7,
+        "contentLicense":"CC-BY-4.0","treeScope":{"treeId":tree(3),"revision":1_i64,
+            "node":"chapter","public":false,"pinnedRoundIds":[]}},
+        root(3, "pending", "proxy", true, vec![id(1)]),
+        root(39, "verified", "browser", true, vec![]),
+        root(41, "pending", "proxy", false, vec![]),
+        root(42, "pending", "browser", true, vec![]),
+        root(43, "pending", "proxy", true, vec![id(99)]),
+        root(44, "withdrawn", "proxy", true, vec![]),
+    ];
+    let mut whole = Vec::new();
+    for n in (1_u8..=20).rev() {
+        let key = id(2 * n).to_hex();
+        docs.push(
+            doc! {"_id":id(2*n),"owner":&key,"title":"Inventory","status":"pending","pointCount":1},
+        );
+        whole.push(json!({"id":key,"title":"Inventory","status":"pending","pointCount":1}));
+    }
+    let size = docs.len();
+    rounds.insert_many(docs).await.unwrap();
+    let edition = |n, status: &str| {
+        json!({"id":id(n).to_hex(),"title":"Atlas","status":status,
+            "workId":work(n),"treeId":tree(n),"revision":2})
+    };
+    let pending_root = edition(3, "pending");
+    let directory = format!("/api/v1/paper-works/{}", work(3));
+    let detail = expect(&app, M::GET, &directory, &anon, Value::Null, 200).await;
+    assert_eq!(detail["work"]["treeCount"], 1);
+    assert_eq!(detail["rounds"], json!([]));
+    assert_eq!(detail["trees"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["trees"][0]["id"], pending_root["id"]);
+    let inventory = format!("{PAPERS}/{}", id(3).to_hex());
+    expect(&app, M::GET, &inventory, &anon, Value::Null, 404).await;
+
+    // Measure identical requests before any pin changes, including on the original implementation.
+    let path = format!("{PAPERS}?includeCounts=true");
+    let mut samples = [Duration::ZERO; 20];
+    let mut first = None;
+    for elapsed in &mut samples {
+        let start = Instant::now();
+        let page = expect(&app, M::GET, &path, &anon, Value::Null, 200).await;
+        *elapsed = start.elapsed();
+        if let Some(previous) = &first {
+            assert_eq!(previous, &page);
+        } else {
+            first = Some(page);
+        }
+    }
+    samples.sort_unstable();
+    let p95 = samples[18];
+    eprintln!("GET {path} papers={size} requests=20 concurrency=1 P95={p95:?}");
+    assert!(p95 < Duration::from_secs(1), "P95={p95:?}");
+
+    let mut counts = json!({"pending":21,"adjudicating":0,"verified":1,"materializing":0,
+        "completed":0,"blocked":0,"changes-requested":0});
+    assert_eq!(first.unwrap()["statusCounts"], counts);
+    let mut pending = whole.clone();
+    pending.insert(19, pending_root);
+    let mut all = pending.clone();
+    all.insert(1, edition(39, "verified"));
+    for (query, rows) in [("", &all), ("?status=pending", &pending)] {
+        let cursor = rows[19]["id"].as_str().unwrap();
+        catalogue_page(&app, query, &json!(rows[..20]), json!(cursor), &counts).await;
+        let separator = if query.is_empty() { '?' } else { '&' };
+        let tail = format!("{query}{separator}before={cursor}");
+        catalogue_page(&app, &tail, &json!(rows[20..]), Value::Null, &counts).await;
+    }
+
+    // A withdrawn pinned chapter hides the root in both readers. Its restoration reopens the page.
+    for (status, visible) in [("withdrawn", false), ("verified", true)] {
+        let changed = rounds
+            .update_one(doc! {"_id":id(1)}, doc! {"$set":{"status":status}})
+            .await
+            .unwrap();
+        assert_eq!(changed.modified_count, 1);
+        expect(
+            &app,
+            M::GET,
+            &directory,
+            &anon,
+            Value::Null,
+            if visible { 200 } else { 404 },
+        )
+        .await;
+        let rows = if visible { &pending } else { &whole };
+        counts["pending"] = json!(rows.len());
+        let next = if visible {
+            json!(id(3).to_hex())
+        } else {
+            Value::Null
+        };
+        catalogue_page(&app, "?status=pending", &json!(rows[..20]), next, &counts).await;
+    }
+    env.insert("PAPER_TREES_DISABLED".into(), "1".into());
+    let (paused, _other) = fixture_on(env).await;
+    counts["pending"] = json!(20);
+    counts["verified"] = json!(0);
+    catalogue_page(&paused, "", &json!(whole), Value::Null, &counts).await;
+    app.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]
