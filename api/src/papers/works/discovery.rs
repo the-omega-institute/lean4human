@@ -763,17 +763,31 @@ params(("locale"=Option<String>,Query),
 ("facetCursor"=Option<String>,Query)),
 responses((status=200,description="Public works, exact total, nextCursor and requested facets. Each work includes metadata, metadataSource, matchKind, matchSource, requestedVersion, missing fields, matchedProblemCount and the first five matchedProblemIds. Repeat a group for OR, repeat author for AND. One problem must satisfy all problem groups. Facet counts exclude that group's current choices."),
 (status=400,description="Invalid query field or cursor."),(status=503,description="Public records unavailable.")))]
-// verus-boundary 99d8a316c35f4e65348beb0c10477250e755cc278e46964394792183bbce5727 Decode public filters and serialize the discovery page with its full candidate count.
+// verus-boundary 83cca8df9b9d5232b762d7aa53e8d185df93acf1884cf107d72a833b15efd376 Decode public filters and serialize the discovery page with its full candidate count.
 pub(in crate::papers) async fn list(
     State(app): State<App>,
     RawQuery(raw): RawQuery,
 ) -> ResponseResult<Json<Value>> {
     let s = Search::parse(raw.as_deref().unwrap_or_default(), false)?;
-    if let Some(page) = catalog::progress_page(&app, &s).await? {
+    let read = list_page(&app, &s);
+    if let Some(slot) = policy::shared_first_page(
+        s.params.keys().any(|k| k != "locale" && k != "cursor"),
+        s.has("cursor"),
+        s.locale == "en",
+        s.locale == "zh",
+    ) {
+        return app.paper_first_pages.discovery[slot].read(read).await;
+    }
+    read.await
+}
+
+// verus-boundary 39ec90d3c24a3f6327c798e938059aea36a1002aa81e23757d38fc6828570fca Read the indexed public page from MongoDB and serialize the selected rows, counts and cursor.
+async fn list_page(app: &App, s: &Search) -> ResponseResult<Json<Value>> {
+    if let Some(page) = catalog::progress_page(app, s).await? {
         return Ok(Json(page));
     }
-    let (candidates, total) = catalog::candidates(&app, &s).await?;
-    Ok(Json(listed(&app, &s, candidates.as_deref(), total).await?))
+    let (candidates, total) = catalog::candidates(app, s).await?;
+    Ok(Json(listed(app, s, candidates.as_deref(), total).await?))
 }
 
 // verus-boundary dd778aa2e49b09b7b7f046d5cf05c8ae6fd7e5900b7a57ba10e89de269efafd1 Check counted keys against current public matches and rebuild on a lost grant or match.
