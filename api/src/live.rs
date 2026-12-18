@@ -133,7 +133,7 @@ impl Feed {
         });
     }
 
-    // verus-boundary de293875eba7d0b27c2c3e86cd83a00544d8be3fcc20a7bc4ce39de0ac623630 Subscribe to the latest watch frame and correlate the upgraded socket's termination with the HTTP request.
+    // verus-boundary 6c3641a4b2ec0ab2f8b0d8bef6aaf6b914f13af2dba83cfb4f958d29e05259bb Subscribe to the latest watch frame and correlate the upgraded socket's termination with the HTTP request.
     pub(crate) fn upgrade(
         &self,
         upgrade: WebSocketUpgrade,
@@ -450,6 +450,7 @@ impl Observer {
 }
 
 /// HTTP has stopped accepting upgrades. Wait for the detached handlers to log their outcomes.
+// verus-boundary cdfc8a5c98efb47deb5be659bbfa5fd68bbd9e25ededbb84c9a990aba202b95d Notify upgraded Axum handlers and bound the wait for their Tokio watch receivers to drop.
 pub(super) async fn drain_public_streams(shutdown: &watch::Sender<()>) {
     shutdown.send_replace(());
     if time::timeout(
@@ -466,6 +467,7 @@ pub(super) async fn drain_public_streams(shutdown: &watch::Sender<()>) {
     }
 }
 
+// verus-boundary 669d797bd32ea9cb8c115eabc844f5402b4387d423fa718e38631df4de2fdde4 Send a WebSocket restart close frame and report the bounded transport handshake outcome.
 async fn restart(socket: &mut WebSocket) -> &'static str {
     let handshake = async {
         let close = CloseFrame {
@@ -487,7 +489,7 @@ async fn restart(socket: &mut WebSocket) -> &'static str {
     }
 }
 
-// verus-boundary a63f60ff1503ad9c0604d27b0fb8df21d1f5e62ee6a0205d591efd18ddb5009f Exchange bounded WebSocket frames, drive verified socket_step heartbeats and report the terminating I/O outcome.
+// verus-boundary 4e76d160ab8e77dec1d25e1099ed9765a713722926c0f257bd51e280ba806122 Exchange bounded WebSocket frames, drive verified socket_step heartbeats and report the terminating I/O outcome.
 async fn stream(
     socket: &mut WebSocket,
     mut updates: watch::Receiver<Publication>,
@@ -568,7 +570,7 @@ async fn stream(
     }
 }
 
-// verus-boundary 23d3631ba04638d206ecc95dd5f8978e357a276fbf43cafdc5fe016fa9d21603 Upgrade the HTTP connection for leaderboard publications.
+// verus-boundary 375e076f3ebbe8e33a47d893c5c2131c1bf04c1eac2a6c004e266b9c6552fb9b Upgrade the HTTP connection for leaderboard publications.
 pub(super) async fn leaderboard(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
@@ -581,7 +583,7 @@ pub(super) async fn leaderboard(
     )
 }
 
-// verus-boundary e0c1f016e490ef8b4aa3cf361230dde490dcf9fd4bb2f46061ebd0d1a99217e3 Upgrade the HTTP connection for catalog overview publications.
+// verus-boundary 8bab3110ca8f1ce7fe9308a9d812f750a3b3cd0a07ead2479b9720c1257a4aa2 Upgrade the HTTP connection for catalog overview publications.
 pub(super) async fn overview(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
@@ -594,7 +596,7 @@ pub(super) async fn overview(
     )
 }
 
-// verus-boundary 1a8a286c223fe9f7b65f4a95987cb18b7439afb14c4308c0b13293795df36f7b Upgrade the HTTP connection for the requested locale and hold its semaphore slot through disconnect.
+// verus-boundary 569d7ebdf2131c4d90455951233b3d0d5d15bfdd608f73e25732e1629fa8c466 Upgrade the HTTP connection for the requested locale and hold its semaphore slot through disconnect.
 pub(super) async fn hot(
     State(app): State<App>,
     axum::extract::Query(query): axum::extract::Query<super::LocaleQuery>,
