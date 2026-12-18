@@ -4,8 +4,8 @@ import type { ZodType, infer as Infer } from 'zod'
 import { EdgeBreakdown } from './EdgeBreakdown'
 import { countText, edgeTotal, shownEdges } from './knowledgeEdges'
 import { messages } from './messages'
-import { contributionTermsHref, dispositions, paperHref, roundStatuses, treePath, workProblemStatuses, workStatusHref, type PaperDirectoryRoute, type PaperTreeRoute } from './paperRoutes'
-import { countedPaperList, paperRequest, paperWorkDetail, paperWorks, reviewActivity, treePage, type EdgeCounts, type PaperWorkDetail, type TreePage } from './papers'
+import { contributionTermsHref, dispositions, paperHref, paperReturnHref, paperRoundHref, roundStatuses, treePath, treeRoundAnchor, workProblemStatuses, workStatusHref, type PaperDirectoryRoute, type PaperTreeRoute } from './paperRoutes'
+import { countedPaperList, paperRequest, paperWorkDetail, paperWorks, reviewActivity, treePage, type PaperWorkDetail, type PublicRound, type TreePage } from './papers'
 import { MathText } from './MathText'
 import { PaperReading } from './PaperReading'
 import { archiveReading, catalogUrl } from './paperLocations'
@@ -23,8 +23,6 @@ import { BibliographicRecord, DiscoverySearch, DiscoverySources, FacetBrowser, P
 import { discoveredDetail, discoveredWorks, discoveryError, discoveryUrl, submissionCount, submissionPage, type DiscoveryList, type DiscoveryDetail } from './paperDiscoveryModel'
 
 type Props = { locale: Locale; copy: Record<string, string> }
-type Round = { id: string; title: string; status: string; pointCount: number; edgeCounts?: EdgeCounts }
-type FixedRound = NonNullable<PaperWorkDetail['trees']>[number] & { from: Route<'work'> }
 type Route<V extends PaperDirectoryRoute['view']> = Extract<PaperDirectoryRoute, { view: V }>
 
 function directoryHref(locale: Locale, directory: PaperDirectoryRoute) {
@@ -78,20 +76,19 @@ function PublicPage<T>({ path, schema, copy, children, intervalMs = 0, restore =
   return children(result.data, result.received)
 }
 
-export function RoundRows({ rounds, locale, copy, mine = false, from }: Props & { rounds: (Round | FixedRound)[]; mine?: boolean; from?: PaperDirectoryRoute }) {
+export function RoundRows({ rounds, locale, copy, mine = false, from }: Props & { rounds: PublicRound[]; mine?: boolean; from?: PaperTreeRoute['from'] }) {
   return <ul className="paper-list">{rounds.map(row => {
     const fixed = 'treeId' in row
     const edges = fixed ? undefined : shownEdges(row.edgeCounts)
-    const href = fixed
-      ? paperHref(locale, { tree: { treeId: row.treeId, revision: row.revision, workId: row.from.workId, from: row.from } })
-      : paperHref(locale, { id: row.id, mine, from })
+    const href = mine ? paperHref(locale, { id: row.id, mine }) : paperRoundHref(locale, row, from)
+    const titleId = fixed && from?.view === 'rounds' ? treeRoundAnchor(row) : 'paper-title-' + row.id
     return <li key={row.id}>
-      <a className="paper-record" href={href} aria-labelledby={'paper-title-' + row.id}
-        onClick={from ? () => rememberRow('paper-title-' + row.id) : undefined}
+      <a className="paper-record" href={href} aria-labelledby={titleId}
+        onClick={from ? () => rememberRow(titleId) : undefined}
         aria-describedby={'paper-meta-' + row.id + (edges ? ' paper-edges-' + row.id : '')}>
         <BookOpenText className="paper-record-icon" aria-hidden="true" size={23} />
         <div className="paper-record-text">
-          <span className="paper-record-title" id={'paper-title-' + row.id}>{row.title}</span>
+          <span className="paper-record-title" id={titleId}>{row.title}</span>
           <span className="paper-record-meta" id={'paper-meta-' + row.id}><PaperStatus status={row.status} copy={copy} />
             {fixed ? <span>{copy.draftVersion} {row.revision}</span>
               : <span>{row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</span>}
@@ -304,7 +301,7 @@ export function RoundCatalog({ route, locale, copy }: Props & { route: Route<'ro
   </>
 }
 
-function LiveRoundRows({ rounds, locale, copy, route }: Props & { rounds: Round[]; route: Route<'rounds'> }) {
+function LiveRoundRows({ rounds, locale, copy, route }: Props & { rounds: PublicRound[]; route: Route<'rounds'> }) {
   // Keep a reader's place while new rounds arrive. Never keep rows no longer in the public response.
   const [shown, setShown] = useState(() => new Set(rounds.map(row => row.id)))
   const retained = rounds.filter(row => shown.has(row.id))
@@ -322,9 +319,8 @@ export function TreeReader({ route, locale, copy }: Props & { route: PaperTreeRo
   const endpoint = treePath(route, true)
   const path = endpoint + (endpoint.includes('?') ? '&' : '?') + 'locale=' + locale
   const [attempt, retry] = useState(0)
-  const work = route.from ?? { view: 'work', workId: route.workId }
   return <>
-    <a className="back-link" href={directoryHref(locale, work) + '#work-rounds'}>← {copy.publicRounds}</a>
+    <a className="back-link" href={paperReturnHref(locale, { tree: route })}>← {route.from?.view === 'rounds' ? copy.roundsTab : copy.publicRounds}</a>
     <PublicPage key={path + ':' + attempt} path={path} schema={treePage} copy={copy}>{data =>
       data.treeId === route.treeId && data.revision === route.revision && (!route.node || route.node === data.node)
         ? <>
@@ -511,7 +507,7 @@ function WorkSubmissions({ route, locale, copy, data }: Props & { route: Route<'
   return <section id="work-rounds">
     <h2>{copy.publicRounds} · {total.toLocaleString(locale)}</h2>
     {total > 0 && <p className="paper-record-note">{copy.roundOutcome}</p>}
-    {rows.length ? <RoundRows rounds={rows.map(row => 'treeId' in row ? { ...row, from: route } : row)}
+    {rows.length ? <RoundRows rounds={rows.map(row => 'treeId' in row ? { ...row, workId: route.workId } : row)}
       locale={locale} copy={copy} from={route} /> : <p>{total ? copy.noRoundsOnPage : copy.noInventory}</p>}
     <PageLinks first={(route.roundCursor || route.treeCursor) && page()} next={next && page(next)} copy={copy} />
   </section>
