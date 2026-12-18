@@ -20,10 +20,11 @@ import { workGraph } from './workKnowledgeGraphModel'
 import { usePaperRefresh } from './usePaperRefresh'
 import { PaperUpdates } from './PaperUpdates'
 import { BibliographicRecord, DiscoverySearch, DiscoverySources, FacetBrowser, ProblemSources } from './PaperDiscovery'
-import { discoveredDetail, discoveredWorks, discoveryError, discoveryUrl, type DiscoveryList, type DiscoveryDetail } from './paperDiscoveryModel'
+import { discoveredDetail, discoveredWorks, discoveryError, discoveryUrl, submissionCount, submissionPage, type DiscoveryList, type DiscoveryDetail } from './paperDiscoveryModel'
 
 type Props = { locale: Locale; copy: Record<string, string> }
 type Round = { id: string; title: string; status: string; pointCount: number; edgeCounts?: EdgeCounts }
+type FixedRound = NonNullable<PaperWorkDetail['trees']>[number] & { from: Route<'work'> }
 type Route<V extends PaperDirectoryRoute['view']> = Extract<PaperDirectoryRoute, { view: V }>
 
 function directoryHref(locale: Locale, directory: PaperDirectoryRoute) {
@@ -58,7 +59,8 @@ function PublicPage<T>({ path, schema, copy, children, intervalMs = 0, restore =
   const retry = usePaperRefresh(read, true, intervalMs)
   useLayoutEffect(() => {
     if (!restore || restored.current || !result || !('data' in result)) return
-    const id = history.state?.paperAnchor || location.hash.slice(1)
+    const anchor = history.state?.paperAnchor || location.hash.slice(1)
+    const id = anchor === 'work-trees' ? 'work-rounds' : anchor
     if (id && /^(work-|paper-title-)/.test(id)) {
       const block = id === 'work-problems' || id === 'work-rounds' ? 'start' : 'center'
       document.getElementById(id)?.scrollIntoView({ block })
@@ -76,19 +78,24 @@ function PublicPage<T>({ path, schema, copy, children, intervalMs = 0, restore =
   return children(result.data, result.received)
 }
 
-export function RoundRows({ rounds, locale, copy, mine = false, from }: Props & { rounds: Round[]; mine?: boolean; from?: PaperDirectoryRoute }) {
+export function RoundRows({ rounds, locale, copy, mine = false, from }: Props & { rounds: (Round | FixedRound)[]; mine?: boolean; from?: PaperDirectoryRoute }) {
   return <ul className="paper-list">{rounds.map(row => {
-    const edges = shownEdges(row.edgeCounts)
+    const fixed = 'treeId' in row
+    const edges = fixed ? undefined : shownEdges(row.edgeCounts)
+    const href = fixed
+      ? paperHref(locale, { tree: { treeId: row.treeId, revision: row.revision, workId: row.from.workId, from: row.from } })
+      : paperHref(locale, { id: row.id, mine, from })
     return <li key={row.id}>
-      <a className="paper-record" href={paperHref(locale, { id: row.id, mine, from })} aria-labelledby={'paper-title-' + row.id}
+      <a className="paper-record" href={href} aria-labelledby={'paper-title-' + row.id}
         onClick={from ? () => rememberRow('paper-title-' + row.id) : undefined}
         aria-describedby={'paper-meta-' + row.id + (edges ? ' paper-edges-' + row.id : '')}>
         <BookOpenText className="paper-record-icon" aria-hidden="true" size={23} />
         <div className="paper-record-text">
           <span className="paper-record-title" id={'paper-title-' + row.id}>{row.title}</span>
           <span className="paper-record-meta" id={'paper-meta-' + row.id}><PaperStatus status={row.status} copy={copy} />
-            <span>{row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</span>
-            {!mine && row.status === 'changes-requested' && <span>{copy.revisionDirectory}</span>}
+            {fixed ? <span>{copy.draftVersion} {row.revision}</span>
+              : <span>{row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</span>}
+            {!fixed && !mine && row.status === 'changes-requested' && <span>{copy.revisionDirectory}</span>}
           </span>
           {edges && <EdgeBreakdown id={'paper-edges-' + row.id} counts={edges} locale={locale} variant="pills" />}
         </div>
@@ -230,6 +237,7 @@ export function WorkCatalog({ route, locale, copy, subject }: Props & { route: R
       <ul className="work-list">{data.works.map(work => {
         const directory = { view: 'work', workId: work.id, q: route.q, cursor: route.cursor, discovery:route.discovery } as const
         const count = Object.values(work.problemCounts).reduce((sum, n) => sum + n, 0)
+        const submissions = submissionCount(work)
         return <li key={work.id}>
           <div className="work-citation">
             <a className="work-title" id={'work-' + work.id} href={directoryHref(locale, directory)}
@@ -247,7 +255,7 @@ export function WorkCatalog({ route, locale, copy, subject }: Props & { route: R
             </>}
             <div className="paper-record-meta">
               <span>{copy.problemTotal.replace('{count}', String(count))}</span>
-              <span>{work.roundCount ? copy.roundTotal.replace('{count}', String(work.roundCount)) : copy.noInventory}</span>
+              <span>{submissions ? copy.roundTotal.replace('{count}', submissions.toLocaleString(locale)) : copy.noInventory}</span>
               {!work.identityConfirmed && <span className="work-unconfirmed">{copy.sourceUnconfirmed}</span>}
             </div>
             {work.edgeCounts && <EdgeBreakdown counts={work.edgeCounts} locale={locale} variant="pills" />}
@@ -316,7 +324,7 @@ export function TreeReader({ route, locale, copy }: Props & { route: PaperTreeRo
   const [attempt, retry] = useState(0)
   const work = route.from ?? { view: 'work', workId: route.workId }
   return <>
-    <a className="back-link" href={directoryHref(locale, work) + '#work-trees'}>← {copy.treeVersions}</a>
+    <a className="back-link" href={directoryHref(locale, work) + '#work-rounds'}>← {copy.publicRounds}</a>
     <PublicPage key={path + ':' + attempt} path={path} schema={treePage} copy={copy}>{data =>
       data.treeId === route.treeId && data.revision === route.revision && (!route.node || route.node === data.node)
         ? <>
@@ -389,9 +397,9 @@ function TreeSection({ data, route, locale, copy }: Props & { data: TreePage; ro
       </p>}
     </header>
     <div className="reader-body">
-      {annotated ? data.nodes.length > 1 && <details className="reading-outline">
+      {data.nodes.length > 1 && (annotated ? <details className="reading-outline">
         <summary>{copy.draftOutline}</summary><nav aria-label={copy.draftOutline}><ol>{entry('root')}</ol></nav>
-      </details> : <nav aria-label={copy.draftOutline}><h2>{copy.draftOutline}</h2><ol>{entry('root')}</ol></nav>}
+      </details> : <nav aria-label={copy.draftOutline}><h2>{copy.draftOutline}</h2><ol>{entry('root')}</ol></nav>)}
       <div className="reader-section" id="work-tree-coverage">
         {(!annotated || current !== root) && <><h2>{current.title}</h2>
           <p>{copy.draftVersion} {current.revision} · <PaperStatus status={current.status} copy={copy} />
@@ -496,6 +504,19 @@ function WorkPdf({work, paperCdn = '', problems, locale, copy}: PaperWorkDetail 
   </>
 }
 
+function WorkSubmissions({ route, locale, copy, data }: Props & { route: Route<'work'>; data: PaperWorkDetail }) {
+  const total = submissionCount(data.work)
+  const { rows, next } = submissionPage(data)
+  const page = (cursor?: string) => directoryHref(locale, { ...route, roundCursor: cursor, treeCursor: cursor }) + '#work-rounds'
+  return <section id="work-rounds">
+    <h2>{copy.publicRounds} · {total.toLocaleString(locale)}</h2>
+    {total > 0 && <p className="paper-record-note">{copy.roundOutcome}</p>}
+    {rows.length ? <RoundRows rounds={rows.map(row => 'treeId' in row ? { ...row, from: route } : row)}
+      locale={locale} copy={copy} from={route} /> : <p>{total ? copy.noRoundsOnPage : copy.noInventory}</p>}
+    <PageLinks first={(route.roundCursor || route.treeCursor) && page()} next={next && page(next)} copy={copy} />
+  </section>
+}
+
 export function WorkDetail({ route, locale, copy, subject }: Props & { route: Route<'work'>; subject:string|null }) {
   const params = new URLSearchParams({ locale })
   if (route.treeCursor) params.set('treeCursor', route.treeCursor)
@@ -528,16 +549,6 @@ export function WorkDetail({ route, locale, copy, subject }: Props & { route: Ro
       {'supplements' in data && <DiscoverySources data={data} locale={locale} copy={copy}/>}
       <WorkPdf {...data} locale={locale} copy={copy} />
       <p className="work-credit">{copy.workCredit}{' '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
-      {Boolean(data.trees?.length || route.treeCursor) && <section className="paper-records" id="work-trees">
-        <h2>{copy.treeVersions}</h2>
-        <ul>{data.trees?.map(tree => <li key={tree.treeId + ':' + tree.revision}>
-          <a href={paperHref(locale, { tree: { treeId: tree.treeId, revision: tree.revision, workId: route.workId, from: route } })}>
-            {tree.title} · {copy.draftVersion} {tree.revision}</a>{' '}
-          <PaperStatus status={tree.status} copy={copy} />
-        </li>)}</ul>
-        <PageLinks first={route.treeCursor && directoryHref(locale, { ...route, treeCursor: undefined }) + '#work-trees'}
-          next={data.nextTreeCursor ? directoryHref(locale, { ...route, treeCursor: data.nextTreeCursor }) + '#work-trees' : undefined} copy={copy} />
-      </section>}
       <WorkTopology data={data} locale={locale} copy={copy} route={route} />
       <section className="paper-records" id="work-problems"><h2>{copy.relatedProblems}</h2>
         {'supplements' in data ? <p>{copy.discoverMatch.replace('{count}', String(data.work.matchedProblemCount))} · <a href={directoryHref(locale,{view:'work',workId:route.workId})+'#work-problems'}>{copy.allProblems}</a></p> : <nav className="directory-filters" aria-label={copy.relatedProblems}>
@@ -555,12 +566,7 @@ export function WorkDetail({ route, locale, copy, subject }: Props & { route: Ro
         <PageLinks first={route.problemCursor && directoryHref(locale, { ...route, problemCursor: undefined }) + '#work-problems'}
           next={data.nextProblemCursor ? directoryHref(locale, { ...route, problemCursor: data.nextProblemCursor }) + '#work-problems' : undefined} copy={copy} />
       </section>
-      <section id="work-rounds"><h2>{copy.publicRounds} · {data.work.roundCount.toLocaleString(locale)}</h2>
-        {data.work.roundCount > 0 && <p className="paper-record-note">{copy.roundOutcome}</p>}
-        {data.rounds.length ? <RoundRows rounds={data.rounds} locale={locale} copy={copy} from={route} /> : <p>{copy.noInventory}</p>}
-        <PageLinks first={route.roundCursor && directoryHref(locale, { ...route, roundCursor: undefined }) + '#work-rounds'}
-          next={data.nextRoundCursor ? directoryHref(locale, { ...route, roundCursor: data.nextRoundCursor }) + '#work-rounds' : undefined} copy={copy} />
-      </section>
+      <WorkSubmissions route={route} locale={locale} copy={copy} data={data} />
     </>}</PublicPage>
   </>
 }
