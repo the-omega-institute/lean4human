@@ -88,6 +88,7 @@
   "action.problem.review": "审核已固定的题目命题",
   "action.proof.review": "复核并合入已验证的证明",
   "paperSettings": "论文设置",
+  "paperSettingCurrent": "当前已保存的值为 {count}。",
   "thresholdLabel": "新版本所需的独立支持票数",
   "thresholdSave": "保存票数",
   "thresholdSaved": "已保存。之后创建的版本需要 {count} 份独立支持。",

@@ -88,6 +88,7 @@
   "action.problem.review": "Review a fixed problem statement",
   "action.proof.review": "Review and merge verified proofs",
   "paperSettings": "Paper settings",
+  "paperSettingCurrent": "Saved value is {count}.",
   "thresholdLabel": "Required approvals for new versions",
   "thresholdSave": "Save threshold",
   "thresholdSaved": "The site saved {count} required approvals for new versions.",

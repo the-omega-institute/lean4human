@@ -378,7 +378,9 @@ function PaperSettingsEditor({ subject, copy }: { subject: string; copy: Copy })
         }}>
           <div>
             <label htmlFor={field}>{copy[prefix + 'Label']}</label>
-            <p id={field + '-scope'}>{copy[prefix + 'Scope']}</p>
+            <p id={field + '-scope'}>{copy[prefix + 'Scope']}
+              {value !== stored[field] && <> {copy.paperSettingCurrent.replace('{count}', String(stored[field]))}</>}
+            </p>
           </div>
           <input id={field} type="number" inputMode="numeric" required min={field === 'approvalThreshold' ? 1 : 0}
             step={1} max={2147483647} value={draft} aria-invalid={value === null}
