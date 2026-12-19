@@ -422,7 +422,11 @@ AI <-> research-watch 0.8.0 <-> 核对代次后投递 <--- researchDeliveries
 - 两种语言的投稿入口可定位协议。读者从具体清单或纠错核对授权、公开署名与版本链接，可在遵守许可条件时改编和发表后续论文，包括商业出版。引用原文、使用第三方材料和题仓代码时分别查其出处及许可。论文作者、清单代号和形式化贡献者按实际贡献署名。独立核验者保持匿名。[路线图与验收](https://github.com/the-omega-institute/lean4human/issues/1029)
 
 - 读取已受理清单时按保存的原文重建核验提取稿与 Lean 目标，并以实际字节计算摘要。个别新建条目的材料无法重建时，详情标出缺口，保留轮次、引文与可用回执。新投稿仍执行当前展示校验，独立核验须取得完整材料。
+登录读者可在中英文论文页提名 DOI 或有权共享的 PDF。按[提名与社区整理](paper-nominations.zh.md)独立预留和消费提名额度，参与者自愿处理，沿既有投稿路径交稿。平台不运行 Agent，不改变双向分发契约。
+
 Paper 的[可选补交、扩展检索和关注](paper-supplements.zh.md)只在独立入口使用。原目录、投稿与核验没有新增前置条件。
+
+作品页[同页阅读 #1796](https://github.com/the-omega-institute/lean4human/issues/1796)将公开题目和投稿清单分别列出。题面与假设在读者首次展开时读取。没有投稿也能读题。单篇清单、固定稿目录、原文和条目沿用各自公开接口。一次只打开一份，默认取当前合并页末项，不能推断它已通过审核。切换投稿清除前一份的定位，章节、筛选和翻页保留作品地址。分享条目绑定投稿编号。编号不在本页时提示重新选择，不凭地址直接取稿。原有独立题页、轮次和固定版链接继续可读。
 
 - 访客通过 `GET /api/v1/paper-works`，按题名、引文、DOI、arXiv 或 RFC 标识或受支持的来源 URL，跨清单与已就绪题目检索可公开归属的作品。同一标识的不同写法与受支持的链接归一为同一个 `doi:`、`arxiv:` 或 `rfc:` 作品键，RFC 链接包括 RFC Editor 与 IETF Datatracker。作品详情列出当前公开轮次，以及去重后的已就绪题号、证明状态和原文定位。身份待确认的来源保留各自记录。最后一条公开来源撤下后，目录及作品链接同步撤下。MongoDB 副本集使用快照读取，独立开发数据库使用同一聚合与多数读关注。旧写者退出后可用既有 `rebuild-public-evidence` 重新核对书目标识。[来源检索 #938](https://github.com/the-omega-institute/lean4human/issues/938)
 - 按原始出处引用派生作品来源。适用条件为来源 URL 可归一为 `doi:`、`arxiv:` 或 `rfc:` 标识，或 `source` 标签为 `research-paper`、`arxiv`、`arxiv-preprint`、`research-note`、`doctoral-dissertation`、`doctoral-thesis`、`journal-problem`、`research-dossier`、`research-preregistration`、`monograph`、`axiom-system`，或既有规约类 `protocol-specification`、`system-specification`、`standard`、`technical-report`。后续解答引用排除在外。清单与已就绪题目按同一规范标识共用作品键。派生来源以 `workSourcesRule: 3` 幂等对账，每批最多 128 条、8 MiB，并在写入时核对记录版本，保全并发编辑、既有 `doi:` 和 `arxiv:` 作品键及冻结发布原稿的字节。[作品来源分类 #1072](https://github.com/the-omega-institute/lean4human/issues/1072) · [跨领域作品与 RFC #1074](https://github.com/the-omega-institute/lean4human/issues/1074) · [第四期路线图 #1077](https://github.com/the-omega-institute/lean4human/issues/1077) · [主站审计与规格 #1116](https://github.com/the-omega-institute/lean4human/issues/1116) · [科学来源资格 #1118](https://github.com/the-omega-institute/lean4human/issues/1118) · [逻辑空间路线图 #1122](https://github.com/the-omega-institute/lean4human/issues/1122)
@@ -446,6 +450,7 @@ Paper 的[可选补交、扩展检索和关注](paper-supplements.zh.md)只在�
 - 个人核验者可在原轮次的私人报告接口用 `assignmentId` 核对该票是否仍有效、已交、被报告引发的阶段切换撤销或已到期。截止时刻起按原票条款处理超时。撤销依据与报告同写，随轮次保留，超时回收明细每轮保留最近 512 张。缺少本人证据返回 404。重领不改变原票结果，其他人的身份与意见不可见。[原票回读 #1469](https://github.com/the-omega-institute/lean4human/issues/1469)
 - 版本与评论保存在站内。普通用户可公开定位纠错、引用直接前版的评论、接手修订。管理员配置正整数支持票数，默认三票，每版采用提交时的值。同一执行决定最多选出一个版本，新版重新接受独立核验。胜出版本引用的纠错按账号记分。
 - 新轮次冻结逐项疑点协议。摘要相符、核验完整、逐行认同处置且无待决疑点时，含待判断行的报告也可计为支持。支持数达到冻结门槛时，含待判断行的清单退修。独立复核者逐项提交确认、排除或材料不足的依据。排除甲的疑点后另提的新问题，由下一位独立核验者核对。确认具体疑点后，提出者与确认者同轮各最多得一分。按时交回材料不足的任务不计科学票、积分或核验里程碑。过期派单与重放不能改变新疑点。个人活动可查本人角色，公开退修反馈只列科学理由，旧轮次沿当时规则完成。[需求与验收 #616](https://github.com/the-omega-institute/lean4human/issues/616)
+- 登录用户在账号页通过 ORCID 本人授权绑定 iD。账号和 iD 各限绑定一次，管理员通过 [Paper 设置](https://github.com/the-omega-institute/lean4human/issues/1792) 单独调整奖励，默认 100 分，0 表示不赠分。首次绑定写入当次奖励，之后改配置只对新绑定生效。旧记录没有奖励字段时固定计 100 分。没有投稿也计入余额。个人论文、荣耀、普通与树投稿统一采用该余额，处分照常生效。署名、拒绝、失败和冲突不赠分，重复请求不追加积分，不产生论文归属、核验记录或里程碑。[路线图 #1785](https://github.com/the-omega-institute/lean4human/issues/1785) · [授权与恢复](../api/oauth.zh.md#绑定-orcid)
 - 接纳及经复核成立的纠错可获论文积分。新规则下每张超时未交的单扣一分，重放只计一次，余额可以为负。系统提前撤销的有效派单免扣。余额至少三分可有两篇待核验清单。具备 `paper.moderate` 的治理者可记录证据、降级或禁用论文参与，下达处分后本人可申诉。[需求 #360](https://github.com/the-omega-institute/lean4human/issues/360) · [设计与交付路线图](../docs/paper-inventories.zh.md)
 - 治理者可以从原报告进入同一账号在不同论文上的报告历史。对跨论文重复质量问题作出降级处置时，逐份引用实际报告，记录原文定位和错误。服务按存储中的账号、论文身份及摘要核对引用，本人可以读到各项依据并申诉。[跨论文案件](../docs/paper-inventories.zh.md#跨论文质量案件)
 - 治理案件列表自动展示跨论文科学分歧、原文定位、独立复核及分母。有效派单上的合格完整报告若声明了矛盾的源摘要，按不同论文及不同原件去重，首例警告、两例按短档降级（默认 7 天）。恢复后两例按长档降级（默认 30 天），再恢复后两例禁用论文参与直至成功申诉。每次处置向本人提供原始依据，并在到期时重新计算有效资格。[规则与验收](../docs/paper-inventories.zh.md#系统怎样发现跨题风险并自动处置)

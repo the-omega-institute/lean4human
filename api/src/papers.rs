@@ -12,6 +12,7 @@ mod dispatch_monitor;
 pub(crate) mod files;
 mod follows;
 pub(crate) mod governance_policy;
+mod nominations;
 mod overview;
 mod settings;
 mod supplements;
@@ -19,6 +20,8 @@ mod tree;
 pub(crate) mod work_sources;
 mod works;
 pub(crate) use community::{threshold as review_threshold, HonorRestriction};
+pub(crate) use settings::orcid_reward;
+pub(crate) use supplements::orcid;
 pub(crate) use works::{discovery, FirstPages};
 pub(crate) mod execution;
 use super::*;
@@ -1150,12 +1153,12 @@ async fn read(
     Ok(Json(data))
 }
 #[utoipa::path(get,path="/api/v1/account/papers",operation_id="readMyPaperContributions",params(("before"=Option<String>, Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Own submissions, earned paper credits and pending slot limit")))]
-// verus-boundary 9e595b523ebc2ab2daed262538eb16e347cd76375d611338da489631c1f8f12c Reads the caller's submitted rounds and governance receipts and returns the account page.
+// verus-boundary 0d4792b6ba365dc2744392f9a79da845cd3fdba47731402bad34806e88678717 Reads the caller's submitted rounds and governance receipts and returns the account page.
 async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
     let (issuer, sub, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let key = account_key(&issuer, &sub);
     let c = collection(&a).await?;
-    let points = community::credits(c, &key).await?;
+    let points = community::credits(&a, &key).await?;
     let mut filter = before_filter(q.before.as_deref())?;
     filter.insert("owner", &key);
     let mut data = summary_page(page_rows(c, filter).await?)?;
@@ -1185,7 +1188,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state with the original contentLicense, null when no grant was recorded"),(status=400,description="Missing or invalid contentLicense confirmation, or an invalid inventory. For inventory field errors, use path (JSON Pointer) and diagnostic to correct the submitted field."),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary 93ec4da1fc9f2e89199f86c8de4cc26f4e5a7484580772bdfe6c18b0320f6b22 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary b5f7b8968edeb42c85757b3d09659b2e40606e397bb4da42cc51eb11017c80a8 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -1286,12 +1289,13 @@ async fn submit(
     authors.sort();
     authors.dedup();
     row.insert("reviewAuthors", authors);
+    nominations::exclude_requester(&a, &mut row).await?;
     if !comment_authors.is_empty() {
         row.insert("commentAuthors", comment_authors);
     }
     // Validate the exact output a reviewer will receive before committing a round.
     inventory_view(&row, MaterialUse::Submit)?;
-    let points = community::credits(c, &owner).await?;
+    let points = community::credits(&a, &owner).await?;
     let limit = community::submission_limit(&a, &owner, points).await?;
     if limit == 0 {
         return Err(ApiError(
@@ -1599,6 +1603,12 @@ async fn withdraw(
         follows::read,
         follows::edit,
         follows::updates,
+        nominations::list,
+        nominations::read,
+        nominations::create,
+        nominations::upload,
+        nominations::act,
+        nominations::pdf,
         list,
         read,
         mine,
@@ -1652,6 +1662,8 @@ async fn withdraw(
     ),
     components(schemas(
         Inventory,
+        nominations::Create,
+        nominations::Action,
         supplements::SupplementWrite,
         supplements::PaperMetadata,
         supplements::PaperAuthor,
@@ -1674,6 +1686,7 @@ async fn withdraw(
         FindingVerdict,
         FindingResponse,
         settings::ReviewSettings,
+        settings::ReviewSettingsEdit,
         tree::review::Submission,
         governance_policy::PolicyVersion,
         governance_policy::PolicyEdit,
@@ -1688,7 +1701,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 0588f39d7243c95bdad8b51329f415e221ef38dc1ed83941ff398ad0b3249e79 Wires public Paper routes and authenticated supplement and follow handlers to Axum.
+// verus-boundary d6941653925c87b0668729062f20c489532f3c24b98c7bf44fc28ec054a79f77 Wires public Paper routes and authenticated supplement and follow handlers to Axum.
 pub(crate) fn routes(paused: bool) -> Router<App> {
     let routes = Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
@@ -1818,5 +1831,6 @@ pub(crate) fn routes(paused: bool) -> Router<App> {
     };
     routes
         .layer(DefaultBodyLimit::max(1024 * 1024))
+        .merge(nominations::routes())
         .merge(files::routes(paused))
 }

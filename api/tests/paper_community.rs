@@ -3,6 +3,8 @@ use crate::papers::assignment_io::{commit, inspect, Commit, Inspect, Inspection,
 use crate::test_http::{call, expect};
 use mongodb::bson::{doc, DateTime, Document};
 
+#[path = "paper_nominations.rs"]
+mod paper_nominations;
 #[path = "paper_quality.rs"]
 mod paper_quality;
 #[path = "paper_review_pilot.rs"]
@@ -3802,6 +3804,191 @@ async fn personal_balance(app: &App, who: &str) -> (i64, i64) {
         account["credits"].as_i64().unwrap(),
         account["pendingLimit"].as_i64().unwrap(),
     )
+}
+
+#[test]
+fn orcid_credit_obeys_balance_bounds_and_standing() {
+    use crate::publication_policy::assignment::{balance, submission_limit, Standing};
+
+    let max_reward = i64::from(i32::MAX);
+    assert_eq!(balance(0, 0, 0), Some(0));
+    assert_eq!(balance(0, 0, 100), Some(100));
+    assert_eq!(balance(0, 101, 100), Some(-1));
+    assert_eq!(balance(0, i64::MAX, 100), Some(100 - i64::MAX));
+    assert_eq!(balance(i64::MAX, 0, 0), Some(i64::MAX));
+    assert_eq!(balance(i64::MAX, max_reward - 1, i32::MAX), None);
+    assert_eq!(balance(i64::MAX, max_reward, i32::MAX), Some(i64::MAX));
+    assert_eq!(balance(-1, 0, 100), None);
+    assert_eq!(balance(0, -1, 100), None);
+    assert_eq!(balance(0, 0, -1), None);
+
+    let before = balance(4, 2, 0).unwrap();
+    let after = balance(4, 2, 1).unwrap();
+    assert_eq!((before, after), (2, 3));
+    assert_eq!(submission_limit(Standing::Normal, before), 1);
+    assert_eq!(submission_limit(Standing::Normal, after), 2);
+    assert_eq!(submission_limit(Standing::Downgraded, after), 1);
+    assert_eq!(submission_limit(Standing::Banned, after), 0);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn orcid_credit_without_rounds_is_private_and_creates_no_honors() {
+    let (app, _server) = fixture().await;
+    let who = "linked-reader";
+    let key = auth::account_key("https://issuer.test", who);
+    let user = browser(&app, who, None);
+    let path = "/api/v1/account/honors";
+    let mut expected = expect(&app, M::GET, path, &user, Value::Null, 200).await;
+    assert_eq!(expected["papers"]["credits"], 0);
+    assert_eq!(expected["milestones"], json!([]));
+    assert_eq!(personal_balance(&app, who).await, (0, 1));
+    assert!(crate::orcid_store::bind(&app, &key, "0000-0002-1825-0097")
+        .await
+        .unwrap());
+    expected["papers"]["credits"] = json!(100);
+    expected["papers"]["pendingLimit"] = json!(2);
+    let (mine, again, honors) = tokio::join!(
+        personal_balance(&app, who),
+        personal_balance(&app, who),
+        expect(&app, M::GET, path, &user, Value::Null, 200)
+    );
+    assert_eq!((mine, again), ((100, 2), (100, 2)));
+    assert_eq!(honors, expected);
+    assert_eq!(personal_balance(&app, "other-reader").await, (0, 1));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn orcid_credit_keeps_legacy_and_zero_rewards_after_settings_change() {
+    let (app, _server) = fixture().await;
+    let legacy = auth::account_key("https://issuer.test", "legacy");
+    let zero = auth::account_key("https://issuer.test", "zero");
+    app.store
+        .durable_collection("orcidBindings")
+        .insert_one(doc! {"_id":legacy,"orcid":"0000-0002-1825-0097","linkedAt":DateTime::now()})
+        .await
+        .unwrap();
+    let settings = app.store.durable_collection("settings");
+    settings
+        .insert_one(doc! {"_id":"paper-review","approvalThreshold":3,"orcidReward":0})
+        .await
+        .unwrap();
+    let id = "0000-0001-5109-3700";
+    assert!(crate::orcid_store::bind(&app, &zero, id).await.unwrap());
+    assert_eq!(personal_balance(&app, "legacy").await, (100, 2));
+    assert_eq!(personal_balance(&app, "zero").await, (0, 1));
+
+    settings
+        .update_one(
+            doc! {"_id":"paper-review"},
+            doc! {"$set":{"orcidReward":77}},
+        )
+        .await
+        .unwrap();
+    assert!(crate::orcid_store::bind(&app, &zero, id).await.unwrap());
+    let new = auth::account_key("https://issuer.test", "new");
+    assert!(crate::orcid_store::bind(&app, &new, "0000-0002-1694-233X")
+        .await
+        .unwrap());
+    for (who, credits, limit) in [("legacy", 100, 2), ("zero", 0, 1), ("new", 77, 2)] {
+        assert_eq!(personal_balance(&app, who).await, (credits, limit));
+        let honors = expect(
+            &app,
+            M::GET,
+            "/api/v1/account/honors",
+            &browser(&app, who, None),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(honors["papers"]["credits"], credits);
+        assert_eq!(honors["papers"]["pendingLimit"], limit);
+    }
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn orcid_credit_opens_the_second_slot_for_both_submission_modes() {
+    let (app, _server) = fixture().await;
+    let who = "linked-author";
+    let key = auth::account_key("https://issuer.test", who);
+    let user = browser(&app, who, None);
+    let rounds = app.store.durable_collection("papers");
+    for _ in 0..2 {
+        rounds
+            .insert_one(doc! {"status":"completed","owner":"other","credits":[&key],
+            "title":"Completed round","votes":[],"tickets":[]})
+            .await
+            .unwrap();
+    }
+    create(&app, who, 'a').await;
+    let base = "/api/v1/account/paper-trees";
+    let draft = json!({"requestId":uuid::Uuid::new_v4().to_string(),"expectedRevision":0,"freeze":true,
+        "contentLicense":"CC-BY-4.0","nodes":[{"key":"root","title":"Preface"}],
+        "edit":{"node":"root","text":"This preface contains acknowledgements only."}});
+    let tree = expect(&app, M::POST, base, &user, draft, 200).await;
+    let path = format!("{base}/{}/reviews", tree["treeId"].as_str().unwrap());
+    let node = json!({"revision":1,"node":"root"});
+    assert_eq!(personal_balance(&app, who).await, (2, 1));
+    expect(&app, M::POST, &path, &user, node.clone(), 429).await;
+    expect(&app, M::POST, PAPERS, &user, inventory('b'), 429).await;
+    app.store
+        .durable_collection("settings")
+        .insert_one(doc! {"_id":"paper-review","approvalThreshold":3,"orcidReward":1})
+        .await
+        .unwrap();
+    assert!(crate::orcid_store::bind(&app, &key, "0000-0002-1825-0097")
+        .await
+        .unwrap());
+    assert_eq!(personal_balance(&app, who).await, (3, 2));
+    let honors = expect(
+        &app,
+        M::GET,
+        "/api/v1/account/honors",
+        &user,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(honors["papers"]["credits"], 3);
+    assert_eq!(honors["papers"]["pendingLimit"], 2);
+    // Keep the first slot occupied while each submission path uses the second.
+    let second = create(&app, who, 'b').await;
+    let withdraw = format!("{PAPERS}/{}/withdraw", second["id"].as_str().unwrap());
+    expect(&app, M::POST, &withdraw, &user, Value::Null, 200).await;
+    expect(&app, M::POST, &path, &user, node, 200).await;
+    expect(&app, M::POST, PAPERS, &user, inventory('c'), 429).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn orcid_credit_read_failure_does_not_publish_a_balance_or_admit_a_paper() {
+    let (app, _server) = fixture().await;
+    let who = "broken-binding";
+    let key = auth::account_key("https://issuer.test", who);
+    let user = browser(&app, who, None);
+    app.store
+        .durable_collection("orcidBindings")
+        .insert_one(doc! {"_id":&key,"orcid":false,"linkedAt":DateTime::now()})
+        .await
+        .unwrap();
+    for path in [MINE, "/api/v1/account/honors"] {
+        expect(&app, M::GET, path, &user, Value::Null, 503).await;
+    }
+    expect(&app, M::POST, PAPERS, &user, inventory('a'), 503).await;
+    assert_eq!(
+        app.store
+            .durable_collection("papers")
+            .count_documents(doc! {"owner":&key})
+            .await
+            .unwrap(),
+        0
+    );
+    app.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]

@@ -94,6 +94,37 @@ export async function requestSession(
   return { ...provider, enabled: true, user: { subject: data.user.subject, name: data.user.name } }
 }
 
+export const orcidReward = z.int32().nonnegative()
+const orcidAccount = z.object({
+  enabled: z.boolean(),
+  orcid: z.string().regex(/^(?:[0-9]{4}-){3}[0-9]{3}[0-9X]$/).nullable(),
+  reward: orcidReward,
+})
+
+export function readOrcidAccount(subject: string, signal: AbortSignal, request: typeof fetch = fetch) {
+  return readAccountSample('/api/v1/account/orcid', orcidAccount, subject, signal, request)
+}
+
+function orcidNotice(marker: string | null) {
+  switch (marker) {
+    case 'linked': return 'orcidUnconfirmed'
+    case 'cancelled': return 'orcidCancelled'
+    case 'conflict': return 'orcidConflict'
+    case 'failed': return 'orcidFailed'
+    case 'unavailable': return 'orcidUnavailable'
+    default: return ''
+  }
+}
+
+export function orcidAccountView({ enabled, orcid, reward }: z.infer<typeof orcidAccount>, locale: Locale, marker: string | null) {
+  // Only the account read confirms the one-time credit. The callback is a hint.
+  if (orcid) return { kind: 'linked', orcid, href: 'https://orcid.org/' + orcid, reward } as const
+  if (!enabled) return { kind: 'disabled' } as const
+  return {
+    kind: 'unlinked', action: '/api/auth/orcid/start?' + new URLSearchParams({ locale }), notice: orcidNotice(marker), reward,
+  } as const
+}
+
 export type GitHubAccountStatus = {
   enabled: boolean
   identity: { githubId: string; login: string } | null

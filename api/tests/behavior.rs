@@ -3206,6 +3206,51 @@ mod oidc_renewal {
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
+    async fn resumed_browser_authenticates_before_inline_disclosure() {
+        let login = Login::new(Reply::Rotate).await;
+        let body = json!({
+            "ownerType":"personal","visibility":"private","title":"Review","body":"Check the first lemma.",
+            "agentDisclosure":{"agents":[{"tool":"fixture","model":"fixture-v1","role":"review"}]}
+        });
+        let path = "/api/v1/threads";
+        let (status, headers, result) = call(
+            &login.app,
+            M::POST,
+            path,
+            login.headers.clone(),
+            body.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{result}");
+        let id = headers["x-agent-disclosure-id"].to_str().unwrap();
+        let receipt = format!("/api/v1/account/agent-disclosures/{id}");
+        expect(
+            &login.app,
+            M::GET,
+            &receipt,
+            &login.headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        let mut foreign = login.headers.clone();
+        foreign.insert("origin", "https://foreign.test".parse().unwrap());
+        expect(&login.app, M::POST, path, &foreign, body.clone(), 403).await;
+        login
+            .app
+            .store
+            .grants()
+            .await
+            .unwrap()
+            .delete_one(doc! {"subject":"alice"})
+            .await
+            .unwrap();
+        expect(&login.app, M::POST, path, &login.headers, body, 401).await;
+        login.app.store.db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
     async fn rotation_preserves_github_flow_and_updates_organization_grant() {
         let login = Login::new(Reply::Rotate).await;
         let start = expect(
@@ -6251,7 +6296,26 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     );
     let paper_settings = "/api/v1/admin/papers/settings";
     let initial = expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await;
-    assert_eq!(initial, json!({"approvalThreshold":3}));
+    assert_eq!(initial, json!({"approvalThreshold":3,"orcidReward":100}));
+    let gift = json!({"orcidReward":0});
+    expect(&app, M::PUT, paper_settings, &bob, gift.clone(), 403).await;
+    expect(
+        &app,
+        M::PUT,
+        paper_settings,
+        &alice,
+        json!({"orcidReward":-1}),
+        400,
+    )
+    .await;
+    assert_eq!(
+        expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await,
+        initial
+    );
+    assert_eq!(
+        expect(&app, M::PUT, paper_settings, &alice, gift, 200).await,
+        json!({"approvalThreshold":3,"orcidReward":0})
+    );
     let threshold = json!({"approvalThreshold":4});
     expect(&app, M::PUT, paper_settings, &bob, threshold.clone(), 403).await;
     let mut switched = alice.clone();
@@ -6276,11 +6340,24 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     .await;
     assert_eq!(
         expect(&app, M::PUT, paper_settings, &alice, threshold.clone(), 200).await,
-        threshold
+        json!({"approvalThreshold":4,"orcidReward":0})
+    );
+    let updated = json!({"approvalThreshold":4,"orcidReward":75});
+    assert_eq!(
+        expect(
+            &app,
+            M::PUT,
+            paper_settings,
+            &alice,
+            json!({"orcidReward":75}),
+            200
+        )
+        .await,
+        updated
     );
     assert_eq!(
         expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await,
-        threshold
+        updated
     );
     check_admin_paper_overview(&app, &alice, &bob, &switched).await;
     check_admin_dispatch(&app, &alice, &bob, &switched).await;

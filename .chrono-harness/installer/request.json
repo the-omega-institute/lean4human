@@ -23,6 +23,7 @@
 {"command": "chrono-worktree", "repository": "chrono-harness/chrono-harness-worktree", "selector": "pinned"}
 ],
   "selection": "receipt",
+  "bind_receipt_inputs": true,
   "command_lines": {
     "channel": 11,
 "checksum": 191,

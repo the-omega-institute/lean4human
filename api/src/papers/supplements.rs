@@ -334,8 +334,8 @@ struct Record {
     receipt: SupplementReceipt,
 }
 
-// verus-boundary e661bdc9a7db364aabd8c06ff1f989fa89bbd1057a06137cb6fa5f8cd894f821 Parses DOI spellings and passes the resolver URL to work_sources::identity and verified doi_identifier.
-fn doi(raw: &str) -> Option<String> {
+// verus-boundary 36105fb2e85cb955d16a1a3493626cc104282a8081ea7642a2cfa062f7ed6c6b Parses DOI spellings and passes the resolver URL to work_sources::identity and verified doi_identifier.
+pub(super) fn doi(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if !checked_text(raw, 2048) || raw.contains(char::is_control) {
         return None;
@@ -355,8 +355,8 @@ fn doi(raw: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-// verus-boundary cf319f2f95a8c0772b291e2293c667f53b13acdc3018da7013f54326f855f377 Decodes ORCID characters and applies orcid_step and orcid_check before rendering the canonical identifier.
-pub(super) fn orcid(raw: &str) -> Option<String> {
+// verus-boundary 31ca7e0b58087d09d744a037d4de26178ca481d3229cd6120e63beb4d85c4c8d Decodes ORCID characters and applies orcid_step and orcid_check before rendering the canonical identifier.
+pub(crate) fn orcid(raw: &str) -> Option<String> {
     let raw = raw.trim();
     let id = raw.strip_prefix("https://orcid.org/").unwrap_or(raw);
     let compact = id.replace('-', "").to_ascii_uppercase();

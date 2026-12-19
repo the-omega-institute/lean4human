@@ -4,13 +4,13 @@ import { progressChanged, submissionGroup } from './papers'
 import { paperReturnHref } from './paperRoutes'
 import type { FormEvent } from 'react'
 import { SkillInvocation } from './SkillInvocation'
-import { Activity, ArrowDown, ArrowUpRight, BookOpenText, FilePenLine, Library, ListChecks, UserRound } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUpRight, BookOpenText, FilePenLine, Library, ListChecks, NotebookPen, UserRound } from 'lucide-react'
 import type { BrowserAccount } from './useBrowserAccount'
 import { PaperAssignments } from './PaperAssignments'
 import { RoundCatalog, RoundRows, TreeReader, WorkCatalog, WorkDetail } from './PaperDirectory'
 import { PaperProgress, PaperStatus } from './PaperProgress'
 import { ConsensusTally, FindingResults, PaperHistory, PublicAlias } from './PaperHistory'
-import { PaperInventory, PaperSubmission, ResultTarget, RoundProblems } from './PaperInventory'
+import { ccBy, LicenseNotice, PaperInventory, PaperSubmission, ResultTarget, RoundProblems } from './PaperInventory'
 import { paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
 import en from './messages/en/papers.json'
@@ -26,14 +26,9 @@ import { countGraphItems, itemsFromPaper } from './workKnowledgeGraphModel'
 
 type Copy = typeof en & Record<string, string>
 const catalogs: Record<string, Copy> = { en, zh }
-const ccBy = 'https://creativecommons.org/licenses/by/4.0/'
 const PaperEditor = lazy(() => import('./PaperEditor'))
+const PaperNominations = lazy(() => import('./PaperNominations.tsx'))
 
-function LicenseNotice({ value, copy, locale }: { value?: string | null; copy: Copy; locale: Locale }) {
-  return <small>{copy.originalWriting}{' · '}{value === 'CC-BY-4.0'
-    ? <a href={ccBy}>CC BY 4.0</a>
-    : copy.noCcLicense}{' · '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></small>
-}
 function errorMessage(copy: Copy, err: unknown) {
   return err instanceof Error && Object.hasOwn(copy, err.message) ? copy[err.message] : copy.unavailable
 }
@@ -416,6 +411,7 @@ export default function PapersPage({ locale, account, route, hash }: {
   const copy = catalogs[locale] ?? en
   const id = route?.id
   const mine = Boolean(route?.mine)
+  const nominations = route?.nominations
   const subject = account.session?.user?.subject ?? null
   const href = paperHref(locale, {})
   const rounds = route?.directory?.view === 'rounds'
@@ -433,7 +429,7 @@ export default function PapersPage({ locale, account, route, hash }: {
   const checking = account.checkingSession && !!subject
   const privateView = (account.checkingSession && !subject) || account.leaving ? <p role="status">{copy.loading}</p>
     : account.error ? <p role="alert">{copy.unavailable} <button className="secondary-button" onClick={account.refresh}>{copy.retry}</button></p>
-    : !subject ? <p><a href={pageHref(locale, 'account')}>{copy.signInPapers}</a></p> : null
+    : !subject ? <p><a href={pageHref(locale, 'account')}>{nominations ? copy.nominationLogin : copy.signInPapers}</a></p> : null
   if (route.draft) return <main className="shell papers-page" hidden={checking}>
     {privateView ?? (subject && <Suspense fallback={<p role="status">{copy.loading}</p>}>
       <PaperEditor key={JSON.stringify([subject, route.draft])} subject={subject} locale={locale} copy={copy} route={route.draft} />
@@ -441,34 +437,38 @@ export default function PapersPage({ locale, account, route, hash }: {
   </main>
   if (id) return <main className="shell papers-page" hidden={checking}>{mine && privateView ? privateView :
     <Detail key={JSON.stringify([id, subject])} locale={locale} subject={subject} id={id} route={route} hash={hash} copy={copy} />}</main>
-  return <main className="shell papers-page" hidden={mine && checking}>
+  return <main className="shell papers-page" hidden={(mine || !!nominations) && checking}>
     <header className="paper-catalog-heading">
-      <div><h1>{mine ? copy.mine : copy.heading}</h1>{!mine && <p>{copy.catalogIntro}</p>}</div>
+      <div><h1>{nominations ? copy.nominations : mine ? copy.mine : copy.heading}</h1>
+        {nominations ? <p>{copy.nominationIntro}</p> : !mine && <p>{copy.catalogIntro}</p>}</div>
       <div className="paper-entry-links">
         <a href={paperHref(locale, { draft: {} })}><BookOpenText size={17} aria-hidden="true" />{copy.drafts}</a>
-        <a href={mine ? href + '#paper-submit' : '#paper-submit'}><FilePenLine size={17} aria-hidden="true" />{copy.submitPrompt}</a>
-        <a href={mine ? href + '#paper-review' : '#paper-review'}><ListChecks size={17} aria-hidden="true" />{copy.reviewPrompt}</a>
+        <a href={mine || nominations ? href + '#paper-submit' : '#paper-submit'}><FilePenLine size={17} aria-hidden="true" />{copy.submitPrompt}</a>
+        <a href={mine || nominations ? href + '#paper-review' : '#paper-review'}><ListChecks size={17} aria-hidden="true" />{copy.reviewPrompt}</a>
       </div>
     </header>
     <nav className="paper-directory-nav" aria-label={copy.paperNavigation}>
-      <a href={href} aria-current={!mine && !rounds ? 'page' : undefined}><Library size={16} aria-hidden="true" />{copy.worksTab}</a>
+      <a href={href} aria-current={!mine && !rounds && !nominations ? 'page' : undefined}><Library size={16} aria-hidden="true" />{copy.worksTab}</a>
       <a href={paperHref(locale, { directory: { view: 'rounds' } })} aria-current={rounds ? 'page' : undefined}><Activity size={16} aria-hidden="true" />{copy.roundsTab}</a>
       <a href={paperHref(locale, { mine: true })} aria-current={mine ? 'page' : undefined}><UserRound size={16} aria-hidden="true" />{copy.mine}</a>
+      <a href={paperHref(locale, { nominations: 'open' })} aria-current={nominations ? 'page' : undefined}><NotebookPen size={16} aria-hidden="true" />{copy.nominations}</a>
     </nav>
-    {mine ? privateView ?? (subject && <>
+    {nominations ? privateView ?? (subject && <Suspense fallback={<p role="status">{copy.loading}</p>}>
+      <PaperNominations key={subject} subject={subject} locale={locale} view={nominations} copy={copy} refreshSession={account.refresh} />
+    </Suspense>) : mine ? privateView ?? (subject && <>
       <PaperAssignments key={subject} subject={subject} locale={locale} copy={copy} onAccessChange={account.refresh} />
       <PersonalList key={subject} subject={subject} locale={locale} copy={copy} />
     </>) : route.directory?.view === 'rounds' ? <RoundCatalog route={route.directory} locale={locale} copy={copy} />
       : <WorkCatalog route={route.directory ?? { view: 'works' }} locale={locale} copy={copy} subject={reader} />}
-    {!mine && <PaperRules locale={locale} copy={copy} />}
-    {!mine && <section className="contribution-terms" aria-labelledby="contribution-terms">
+    {!mine && !nominations && <PaperRules locale={locale} copy={copy} />}
+    {!mine && !nominations && <section className="contribution-terms" aria-labelledby="contribution-terms">
       <h2 id="contribution-terms" tabIndex={-1}>{copy.contributionTerms}</h2>
       <p>{copy.grantTerms}{' '}<a href={ccBy}>{copy.licenseText}</a></p>
       <p>{copy.reuseTerms}</p>
       <p>{copy.creditTerms}</p>
       <p>{copy.sourceTerms}</p>
     </section>}
-    {!mine && <div className="paper-catalog-actions">
+    {!mine && !nominations && <div className="paper-catalog-actions">
       <section className="paper-skill-panel" id="paper-submit" aria-labelledby="paper-submit-title">
         <h2 id="paper-submit-title">{copy.submitPrompt}</h2>
         <p>{copy.submitHint}</p>

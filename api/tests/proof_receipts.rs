@@ -682,6 +682,99 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
 }
 
 #[test]
+fn compiler_evidence_requires_the_registered_workflow_and_allowed_axioms() {
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let registration = registration();
+    let attempt = attempt(&registration);
+    let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    run.path = PROOF_WORKFLOW.into();
+    run.event = "pull_request_target".into();
+    let current: Value =
+        serde_json::from_str(include_str!("fixtures/mathesis/template-contract.json")).unwrap();
+    let revision = &current["registry"]["harness_revision"];
+    let check = |plan: &Value, receipt: &Value| {
+        let mut registry = fixture["registry"].clone();
+        registry["harness_revision"] = plan["identity"]["harness_revision"].clone();
+        let archive = proof_zip(plan, receipt, b"original kernel result");
+        check_archive(
+            &attempt,
+            &run,
+            None,
+            serde_json::from_value(registry).unwrap(),
+            read_proof_entries(&archive)?,
+        )
+        .map(|(_, result)| result.as_str())
+    };
+    for verdict in ["proved", "disproved"] {
+        let mut identity = original_identity();
+        identity["harness_revision"] = revision.clone();
+        let (mut plan, mut receipt) = proof_documents(&fixture, verdict, identity);
+        plan["shards"][0]["upstream_mode"] = json!("disabled");
+        let rejected = Err("receipt_evidence_mismatch");
+        assert_eq!(check(&plan, &receipt), rejected);
+        receipt["comparison"]["backend"] = json!("lean-compiler.v1");
+        receipt["comparison"]["sandboxed"] = json!(false);
+        receipt["comparison"]["lean_kernel"] = json!(false);
+        receipt["comparison"]["nanoda"] = json!(false);
+        assert_eq!(check(&plan, &receipt), rejected);
+        receipt["receipt"]["axioms"] = json!(["sorryAx"]);
+        assert_eq!(check(&plan, &receipt), rejected);
+        receipt["receipt"]["axioms"] = json!(["propext"]);
+        assert_eq!(check(&plan, &receipt), Ok(verdict));
+        for field in ["lean_kernel", "sandboxed"] {
+            let mut altered = receipt.clone();
+            altered["comparison"][field] = json!(true);
+            assert_eq!(check(&plan, &altered), rejected);
+        }
+        let mut altered = receipt.clone();
+        altered["comparison"]["target_digest"] = json!(hash(b"another target"));
+        assert_eq!(check(&plan, &altered), rejected);
+        plan["identity"]["harness_revision"] = json!(RUN_UPSTREAM_CHECKER);
+        receipt["identity"] = plan["identity"].clone();
+        assert_eq!(check(&plan, &receipt), rejected);
+    }
+}
+
+#[test]
+fn lean_receipts_ignore_nanoda_but_still_require_sandboxed_kernel_evidence() {
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let registration = registration();
+    let attempt = attempt(&registration);
+    let run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    let pull = attempt.check_pull(&run).unwrap();
+    for verdict in ["proved", "disproved"] {
+        let (plan, mut receipt) = proof_documents(&fixture, verdict, original_identity());
+        let verify = |receipt: &Value| {
+            let archive = proof_zip(&plan, receipt, b"original kernel result");
+            check_archive(
+                &attempt,
+                &run,
+                pull,
+                serde_json::from_value(fixture["registry"].clone()).unwrap(),
+                read_proof_entries(&archive)?,
+            )
+            .map(|(_, result)| result.as_str().to_owned())
+        };
+        for nanoda in [true, false] {
+            receipt["comparison"]["nanoda"] = json!(nanoda);
+            assert_eq!(verify(&receipt).as_deref(), Ok(verdict));
+        }
+        receipt["comparison"]
+            .as_object_mut()
+            .unwrap()
+            .remove("nanoda");
+        assert_eq!(verify(&receipt).as_deref(), Ok(verdict));
+        for field in ["lean_kernel", "sandboxed"] {
+            let mut invalid = receipt.clone();
+            invalid["comparison"][field] = json!(false);
+            assert_eq!(verify(&invalid), Err("receipt_evidence_mismatch"));
+            invalid["comparison"].as_object_mut().unwrap().remove(field);
+            assert_eq!(verify(&invalid), Err("invalid_original_artifact"));
+        }
+    }
+}
+
+#[test]
 fn exact_source_and_pinned_receipt_are_required() {
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
     let registration = registration();

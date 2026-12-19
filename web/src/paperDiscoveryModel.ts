@@ -47,12 +47,13 @@ export function submissionCount(work: PaperWorkDetail['work']) {
 
 // Both endpoints page public receipts by ascending ID, strictly after the cursor.
 // Beyond the first unfinished page boundary an unseen receipt may sort before a visible one.
-export function submissionPage(data: PaperWorkDetail) {
+export function submissionPage(data: PaperWorkDetail, submission?: string) {
   const next = [data.nextRoundCursor, data.nextTreeCursor].filter((id): id is string => !!id).sort()[0]
   const rows = [...data.rounds, ...data.trees ?? []]
     .filter(row => !next || row.id <= next)
     .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-  return { rows, next }
+  const selected = submission ? rows.find(row => row.id === submission) : rows.at(-1)
+  return { rows, next, selected }
 }
 
 export function discoveryError(code:string, copy:Record<string,string>) {

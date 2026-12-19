@@ -1784,7 +1784,7 @@ impl Attempt<'_> {
         self.check_upload(run, &jobs)
     }
 
-    // verus-boundary d6b951755de40aab1bc4015b3d77d868ad98f02a6d7da17749f9564f7183c33b Reads GitHub job and step reports, RFC3339 timestamps and the pinned upload identity, applying topic_job to proof and maintenance outcomes.
+    // verus-boundary fb8bb469558e6ef5d411f2c0306ecdc0544a10350c4713820320ccd53122bce6 Reads GitHub job and step reports, RFC3339 timestamps and the pinned upload identity, applying topic_job to proof and maintenance outcomes.
     fn check_upload(&self, run: &Run, jobs: &Jobs) -> Verification<UploadWindow> {
         let stock = run.topic_workflow();
         if jobs.jobs.len() > jobs.total_count || !stock && jobs.total_count > 1 {
@@ -1815,7 +1815,13 @@ impl Attempt<'_> {
         let policy_upgrade = if stock {
             let proof = steps
                 .iter()
-                .find(|step| step.name == "Check the exact proof in the offline sandbox")
+                .find(|step| {
+                    matches!(
+                        step.name.as_str(),
+                        "Check the exact proof in the offline sandbox"
+                            | "Check the submitted proof against the fixed target"
+                    )
+                })
                 .ok_or(UPLOAD_PENDING)?;
             let step = match proof.conclusion.as_deref() {
                 Some("success") => policy::ProofStep::Successful,
@@ -2641,6 +2647,7 @@ struct Receipt {
 }
 #[derive(Deserialize)]
 struct Verdict {
+    axioms: Option<Vec<String>>,
     library_use: Option<mathesis_verifier::LibraryUse>,
     verdict: String,
     target_digest: String,
@@ -2652,7 +2659,6 @@ struct Comparison {
     backend: String,
     sandboxed: bool,
     lean_kernel: bool,
-    nanoda: bool,
     target_digest: String,
     solution_digest: String,
     toolchain: String,
@@ -3082,7 +3088,7 @@ fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     Ok((plan, receipt, hash(&log)))
 }
 
-// verus-boundary 4365bf8550eaa3a64ddb9b2c40913988c42eed12e46b94daf4a9248704c787e9 Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
+// verus-boundary a0c3e319922422053a1ab8456a945b8e5e28bd1e051a1b8a849b8b8d324aa765 Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
 fn check_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -3154,6 +3160,7 @@ fn check_archive(
     }
     let verdict = &receipt.receipt;
     let comparison = &receipt.comparison;
+    let compiler_only = identity.harness_revision == crate::provisioning::COMPILER_CHECKER;
     if receipt.schema != SCHEMA
         || !policy::kernel_evidence(policy::KernelReceipt {
             target_bound: receipt.target == shard.id
@@ -3167,11 +3174,22 @@ fn check_archive(
             toolchain_bound: !verdict.toolchain.is_empty()
                 && verdict.toolchain == shard.verification.toolchain
                 && comparison.toolchain == verdict.toolchain,
-            comparator_bound: comparison.backend == "lean-lake-comparator.v1",
+            compiler_only,
+            backend_bound: comparison.backend
+                == if compiler_only {
+                    "lean-compiler.v1"
+                } else {
+                    "lean-lake-comparator.v1"
+                },
+            axioms_allowed: verdict.axioms.as_ref().is_some_and(|axioms| {
+                axioms
+                    .iter()
+                    .all(|axiom| mathesis_verifier::STANDARD_AXIOMS.contains(&axiom.as_str()))
+            }),
             sandboxed: comparison.sandboxed,
             lean_kernel: comparison.lean_kernel,
-            nanoda: comparison.nanoda,
-            log_bound: comparison.report_digest == log_digest,
+            log_bound: comparison.report_digest == log_digest
+                && (!compiler_only || log_digest != hash(b"")),
         })
     {
         return Err("receipt_evidence_mismatch");
@@ -3406,6 +3424,13 @@ mod availability_tests {
             };
             let current = "e23bd358a985e46c85333ec5d51cdba90b7c58e2";
             assert_eq!(check(&jobs, current), Ok(()));
+            let mut compiled = jobs.clone();
+            compiled["jobs"][0]["steps"][1]["name"] =
+                json!("Check the submitted proof against the fixed target");
+            assert_eq!(
+                check(&compiled, crate::provisioning::COMPILER_CHECKER),
+                Ok(())
+            );
             assert_eq!(check(&jobs, CHECKER), Err(UPLOAD_UNAVAILABLE));
             let mut duplicate = jobs.clone();
             duplicate["jobs"][0]["steps"][2]["name"] = json!(UPLOAD_STEP);

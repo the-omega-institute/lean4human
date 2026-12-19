@@ -194,7 +194,7 @@ async fn reply(a: &App, row: &Document) -> Result<Response> {
     responses((status=200,description="Private Paper review round, or the existing receipt for an unchanged node."),
     (status=400,description="Missing review evidence."),(status=409,description="Freeze first. Resolve missing premises, child votes or missing page ranges. For paper_range_already_submitted, keep the original node key for that material and range."),
     (status=429,description="The ordinary pending Paper limit also applies to tree nodes.")))]
-// verus-boundary 5d3773913adf7bdfb1564d6810e8e3e328a62c8a1fe0f9430bc9401c3bb40f62 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
+// verus-boundary 9a5d2b7a304249537c2f74148242bf928904607b6e31a2897ad11110a6782568 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
 pub(in crate::papers) async fn submit_node(
     State(a): State<App>,
     h: HeaderMap,
@@ -329,9 +329,10 @@ pub(in crate::papers) async fn submit_node(
         work.insert("citationKey", Bson::Null);
     }
     row.insert("workSource", work);
+    nominations::exclude_requester(&a, &mut row).await?;
     inventory_view(&row, MaterialUse::Submit)?;
-    let limit =
-        community::submission_limit(&a, &owner, community::credits(c, &owner).await?).await?;
+    let points = community::credits(&a, &owner).await?;
+    let limit = community::submission_limit(&a, &owner, points).await?;
     if limit == 0 {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
