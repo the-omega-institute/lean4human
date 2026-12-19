@@ -10,7 +10,7 @@ import { PaperAssignments } from './PaperAssignments'
 import { RoundCatalog, RoundRows, TreeReader, WorkCatalog, WorkDetail } from './PaperDirectory'
 import { PaperProgress, PaperStatus } from './PaperProgress'
 import { ConsensusTally, FindingResults, PaperHistory, PublicAlias } from './PaperHistory'
-import { PaperInventory, PaperSubmission, ResultTarget, RoundProblems } from './PaperInventory'
+import { ccBy, LicenseNotice, PaperInventory, PaperSubmission, ResultTarget, RoundProblems } from './PaperInventory'
 import { paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
 import en from './messages/en/papers.json'
@@ -26,15 +26,9 @@ import { countGraphItems, itemsFromPaper } from './workKnowledgeGraphModel'
 
 type Copy = typeof en & Record<string, string>
 const catalogs: Record<string, Copy> = { en, zh }
-const ccBy = 'https://creativecommons.org/licenses/by/4.0/'
 const PaperEditor = lazy(() => import('./PaperEditor'))
 const PaperNominations = lazy(() => import('./PaperNominations.tsx'))
 
-function LicenseNotice({ value, copy, locale }: { value?: string | null; copy: Copy; locale: Locale }) {
-  return <small>{copy.originalWriting}{' · '}{value === 'CC-BY-4.0'
-    ? <a href={ccBy}>CC BY 4.0</a>
-    : copy.noCcLicense}{' · '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></small>
-}
 function errorMessage(copy: Copy, err: unknown) {
   return err instanceof Error && Object.hasOwn(copy, err.message) ? copy[err.message] : copy.unavailable
 }

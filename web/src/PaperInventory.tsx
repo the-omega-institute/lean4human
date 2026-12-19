@@ -4,13 +4,21 @@ import { useLayoutEffect } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { MathText } from './MathText'
 import { LeanCode } from './LeanCode'
-import type { Locale } from './locale'
+import { navigateTo, type Locale } from './locale'
 import { contributionTermsHref, dispositions, paperHref, type DispositionKind, type PaperRoute } from './paperRoutes'
 import { externalSource, hasPublicProblem, roundProblemItems, type Paper, type PaperPoint, type PlanResult } from './papers'
 import { problemHref } from './problems'
 import './paperInventory.css'
 
 type Copy = Record<string, string>
+
+export const ccBy = 'https://creativecommons.org/licenses/by/4.0/'
+
+export function LicenseNotice({ value, copy, locale }: { value?: string | null; copy: Copy; locale: Locale }) {
+  return <small>{copy.originalWriting}{' · '}{value === 'CC-BY-4.0'
+    ? <a href={ccBy}>CC BY 4.0</a>
+    : copy.noCcLicense}{' · '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></small>
+}
 
 export function PaperSubmission({ label, prompt, locale, copy }: { label: string; prompt: ResearchTask; locale: Locale; copy: Copy }) {
   return <>
@@ -133,11 +141,15 @@ export function PaperInventory({ paper, results, locale, copy, route, hash }: {
   for (const { disposition } of paper.points) {
     if (disposition) counts.set(disposition.kind, (counts.get(disposition.kind) ?? 0) + 1)
   }
-  const requestedFilter = route.disposition && counts.has(route.disposition) ? route.disposition : undefined
+  const work = route.directory?.view === 'work' ? route.directory : undefined
+  const disposition = work?.reading?.disposition ?? route.disposition
+  const permalink = work ? paperHref(locale, { directory: { ...work, reading: { submission: paper.id, disposition } } }) : ''
+  const requestedFilter = disposition && counts.has(disposition) ? disposition : undefined
   // A source link can lead to a main item outside the current filter.
   const filter = selected && selected.disposition?.kind !== requestedFilter ? undefined : requestedFilter
 
   function filterHref(kind?: DispositionKind) {
+    if (work) return paperHref(locale, { directory: { ...work, reading: { submission: paper.id, disposition: kind } } }) + '#paper-plan'
     return paperHref(locale, { ...route, disposition: kind }) + '#paper-plan'
   }
 
@@ -166,9 +178,9 @@ export function PaperInventory({ paper, results, locale, copy, route, hash }: {
       const { title, statement } = publicationText(point, locale)
       return <li id={id} key={point.locator} data-open={open || undefined}>
         <div className="inventory-line">
-          <a className="inventory-permalink" href={'#' + id} aria-label={copy.itemPermalink.replace('{n}', String(number))}>#{number}</a>
+          <a className="inventory-permalink" href={permalink + '#' + id} aria-label={copy.itemPermalink.replace('{n}', String(number))}>#{number}</a>
           <h3><button type="button" id={heading} aria-expanded={open} aria-controls={id + '-body'}
-            onClick={() => { location.hash = open ? heading : id }}>
+            onClick={() => navigateTo((permalink || location.pathname + location.search) + '#' + (open ? heading : id))}>
             <span className="inventory-item-name"><strong>{title ?? point.locatorLabel ?? point.locator}</strong>
               {title && <small>{point.locatorLabel ?? point.locator}</small>}
             </span>

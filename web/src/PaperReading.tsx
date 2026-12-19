@@ -1,18 +1,21 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpRight, BookOpenText, FileText, Link2 } from 'lucide-react'
+import { BookOpenText, FileText, Link2 } from 'lucide-react'
+import { WorkProblem } from './ProblemsPage'
 import type { Locale } from './locale'
 import { problemHref } from './problems'
-import { fragments, type Reading, type ReadingLocation } from './paperLocations'
+import { fragments, readingFragment, readingTarget, type Reading, type ReadingLocation } from './paperLocations'
 import { MathText } from './MathText'
 import { PaperPdf } from './PaperPdf'
 import './paperReading.css'
 
 type Props = {
+  chapter?: boolean
   data: Reading; text?: string | null; locale: Locale; copy: Record<string, string>; chapterLink: string
 }
 
-export function PaperReading({ data, text, copy, locale, chapterLink }: Props) {
-  const [active, setActive] = useState(() => location.hash.startsWith('#location-') ? location.hash.slice(10) : '')
+export function PaperReading({ data, text, copy, locale, chapterLink, chapter }: Props) {
+  const prefix = readingFragment(chapter)
+  const [active, setActive] = useState(() => readingTarget(location.hash, chapter))
   const selected = data.locations.find(row => row.id === active)
   const pdfMode = !text && Boolean(data.pdf)
   const [page, setPage] = useState<number>(selected?.pdf?.[0]?.page ??
@@ -29,8 +32,11 @@ export function PaperReading({ data, text, copy, locale, chapterLink }: Props) {
 
   function select(row: ReadingLocation) {
     setActive(row.id)
-    history.replaceState({...history.state, paperPdf: pdfMode, paperPage: page}, '', '#location-' + row.id)
-    if (row.id === active) document.getElementById('source-' + row.id)?.scrollIntoView({block:'center'})
+    history.replaceState({...history.state, paperPdf: pdfMode, paperPage: page}, '', chapterLink + prefix + row.id)
+    if (row.id === active) marker(row.id)?.scrollIntoView({block:'center'})
+  }
+  function marker(id: string) {
+    return pane.current?.querySelector('#' + CSS.escape('source-' + id))
   }
   useLayoutEffect(() => {
     if (data.pdf && page > data.pdf.pageCount) setPage(1)
@@ -46,7 +52,7 @@ export function PaperReading({ data, text, copy, locale, chapterLink }: Props) {
       const top = root.getBoundingClientRect().top
       let bottom = 0
       const offsets = Array.from(root.querySelectorAll<HTMLElement>('aside .reading-note'), el => {
-        const anchor = document.getElementById('source-' + el.dataset.id)
+        const anchor = marker(el.dataset.id!)
         const target = anchor ? anchor.getBoundingClientRect().top - top : 0
         const start = Math.max(bottom, target)
         const margin = start - bottom
@@ -62,24 +68,22 @@ export function PaperReading({ data, text, copy, locale, chapterLink }: Props) {
     return () => observer.disconnect()
   }, [data, pdfMode, page, compact])
   useLayoutEffect(() => {
-    if (active) document.getElementById('source-' + active)?.scrollIntoView({block: 'nearest'})
+    if (active) marker(active)?.scrollIntoView({block: 'nearest'})
   }, [active, pdfMode, page])
 
   function note(row: ReadingLocation) {
     const p = problems.get(row.problemId)!
     const code = p.problemId.match(/^L4H-\d{8}-\d{6}-([A-Za-z0-9]+)-/)?.[1]
-    return <div className="reading-note" key={row.id} data-id={row.id} id={'location-' + row.id}
+    return <div className="reading-note" key={row.id} data-id={row.id} id={prefix.slice(1) + row.id}
       data-active={active === row.id || undefined}>
       <button className="reading-marker" title={copy.readingSource} onClick={() => select(row)}>{numbers.get(row.id)}</button>
       <div>
-        <a className="reading-title" href={problemHref(locale,p.problemId)} title={p.problemId} onClick={() => select(row)}>
-          {p.title} <ArrowUpRight size={15} aria-hidden="true" />
-        </a>
+        <WorkProblem id={p.problemId} title={p.title} locale={locale} />
         <div className="reading-status">
           <span data-proof={p.status}>{copy['proof-' + p.status]}</span>
           <a title={p.problemId} href={problemHref(locale,p.problemId)} onClick={() => select(row)}>{code ? 'L4H-' + code : p.problemId}</a>
         </div>
-        <a href={chapterLink + '#location-' + row.id} className="reading-reference" title={copy.readingSource}
+        <a href={chapterLink + prefix + row.id} className="reading-reference" title={copy.readingSource}
           onClick={e => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); select(row) } }}>
           <Link2 size={13} aria-hidden="true" /> {row.locator}
         </a>

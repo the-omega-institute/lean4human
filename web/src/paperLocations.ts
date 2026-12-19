@@ -135,3 +135,11 @@ export function rotateRect(rect: Rect, degrees: number): Rect {
   for (let d = (degrees % 360 + 360) % 360; d > 0; d -= 90) [x,y,r,b] = [1-b,x,1-y,r]
   return [x,y,r,b]
 }
+export function readingFragment(chapter = false) {
+  return chapter ? '#chapter-location-' : '#location-'
+}
+
+export function readingTarget(hash: string, chapter = false) {
+  const prefix = readingFragment(chapter)
+  return hash.startsWith(prefix) ? hash.slice(prefix.length) : ''
+}
