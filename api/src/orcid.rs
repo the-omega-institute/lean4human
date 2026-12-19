@@ -124,9 +124,9 @@ pub(crate) struct OrcidStatus {
 /// Read the signed-in account's binding even when new authorizations are disabled.
 #[utoipa::path(get, path = "/api/v1/account/orcid", operation_id = "orcidStatus", security(("BrowserSession" = [])),
     params(("X-Chrono-Expected-Subject" = Option<String>, Header, description = "Percent-encoded account subject")),
-    responses((status = 200, body = OrcidStatus), (status = 401, description = "Browser sign-in required"),
+    responses((status = 200, description = "Current account's ORCID iD and authorization availability", body = OrcidStatus), (status = 401, description = "Browser sign-in required"),
         (status = 409, description = "Account changed"), (status = 503, description = "Storage unavailable")))]
-// verus-boundary 0ca297f359c516985f5c34705971f2e32497ee85b46c846c61fb23a7d8dc92e7 Reads the current binding by the same issuer and subject key as Paper and serializes only the iD and configuration flag.
+// verus-boundary 52b2d4ce8164354536bb0519ddfddd4b7450418f18dde17d834d604364cc64c6 Reads the current binding by the same issuer and subject key as Paper and serializes only the iD and configuration flag.
 pub(crate) async fn status(
     State(app): State<App>,
     headers: HeaderMap,
