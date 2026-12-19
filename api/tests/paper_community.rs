@@ -3806,6 +3806,133 @@ async fn personal_balance(app: &App, who: &str) -> (i64, i64) {
     )
 }
 
+#[test]
+fn orcid_credit_obeys_balance_bounds_and_standing() {
+    use crate::publication_policy::assignment::{balance, submission_limit, Standing};
+
+    assert_eq!(balance(0, 0, false), Some(0));
+    assert_eq!(balance(0, 0, true), Some(1));
+    assert_eq!(balance(0, 2, true), Some(-1));
+    assert_eq!(balance(0, i64::MAX, true), Some(1 - i64::MAX));
+    assert_eq!(balance(i64::MAX, 0, false), Some(i64::MAX));
+    assert_eq!(balance(i64::MAX, 0, true), None);
+    assert_eq!(balance(i64::MAX, 1, true), Some(i64::MAX));
+    assert_eq!(balance(-1, 0, true), None);
+    assert_eq!(balance(0, -1, true), None);
+
+    let before = balance(4, 2, false).unwrap();
+    let after = balance(4, 2, true).unwrap();
+    assert_eq!((before, after), (2, 3));
+    assert_eq!(submission_limit(Standing::Normal, before), 1);
+    assert_eq!(submission_limit(Standing::Normal, after), 2);
+    assert_eq!(submission_limit(Standing::Downgraded, after), 1);
+    assert_eq!(submission_limit(Standing::Banned, after), 0);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn orcid_credit_without_rounds_is_private_and_creates_no_honors() {
+    let (app, _server) = fixture().await;
+    let who = "linked-reader";
+    let key = auth::account_key("https://issuer.test", who);
+    let user = browser(&app, who, None);
+    let path = "/api/v1/account/honors";
+    let mut expected = expect(&app, M::GET, path, &user, Value::Null, 200).await;
+    assert_eq!(expected["papers"]["credits"], 0);
+    assert_eq!(expected["milestones"], json!([]));
+    assert_eq!(personal_balance(&app, who).await, (0, 1));
+    assert!(crate::orcid_store::bind(&app, &key, "0000-0002-1825-0097")
+        .await
+        .unwrap());
+    expected["papers"]["credits"] = json!(1);
+    let (mine, again, honors) = tokio::join!(
+        personal_balance(&app, who),
+        personal_balance(&app, who),
+        expect(&app, M::GET, path, &user, Value::Null, 200)
+    );
+    assert_eq!((mine, again), ((1, 1), (1, 1)));
+    assert_eq!(honors, expected);
+    assert_eq!(personal_balance(&app, "other-reader").await, (0, 1));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn orcid_credit_opens_the_second_slot_for_both_submission_modes() {
+    let (app, _server) = fixture().await;
+    let who = "linked-author";
+    let key = auth::account_key("https://issuer.test", who);
+    let user = browser(&app, who, None);
+    let rounds = app.store.durable_collection("papers");
+    for _ in 0..2 {
+        rounds
+            .insert_one(doc! {"status":"completed","owner":"other","credits":[&key],
+            "title":"Completed round","votes":[],"tickets":[]})
+            .await
+            .unwrap();
+    }
+    create(&app, who, 'a').await;
+    let base = "/api/v1/account/paper-trees";
+    let draft = json!({"requestId":uuid::Uuid::new_v4().to_string(),"expectedRevision":0,"freeze":true,
+        "contentLicense":"CC-BY-4.0","nodes":[{"key":"root","title":"Preface"}],
+        "edit":{"node":"root","text":"This preface contains acknowledgements only."}});
+    let tree = expect(&app, M::POST, base, &user, draft, 200).await;
+    let path = format!("{base}/{}/reviews", tree["treeId"].as_str().unwrap());
+    let node = json!({"revision":1,"node":"root"});
+    assert_eq!(personal_balance(&app, who).await, (2, 1));
+    expect(&app, M::POST, &path, &user, node.clone(), 429).await;
+    expect(&app, M::POST, PAPERS, &user, inventory('b'), 429).await;
+    assert!(crate::orcid_store::bind(&app, &key, "0000-0002-1825-0097")
+        .await
+        .unwrap());
+    assert_eq!(personal_balance(&app, who).await, (3, 2));
+    let honors = expect(
+        &app,
+        M::GET,
+        "/api/v1/account/honors",
+        &user,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(honors["papers"]["credits"], 3);
+    assert_eq!(honors["papers"]["pendingLimit"], 2);
+    // Keep the first slot occupied while each submission path uses the second.
+    let second = create(&app, who, 'b').await;
+    let withdraw = format!("{PAPERS}/{}/withdraw", second["id"].as_str().unwrap());
+    expect(&app, M::POST, &withdraw, &user, Value::Null, 200).await;
+    expect(&app, M::POST, &path, &user, node, 200).await;
+    expect(&app, M::POST, PAPERS, &user, inventory('c'), 429).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn orcid_credit_read_failure_does_not_publish_a_balance_or_admit_a_paper() {
+    let (app, _server) = fixture().await;
+    let who = "broken-binding";
+    let key = auth::account_key("https://issuer.test", who);
+    let user = browser(&app, who, None);
+    app.store
+        .durable_collection("orcidBindings")
+        .insert_one(doc! {"_id":&key,"orcid":false,"linkedAt":DateTime::now()})
+        .await
+        .unwrap();
+    for path in [MINE, "/api/v1/account/honors"] {
+        expect(&app, M::GET, path, &user, Value::Null, 503).await;
+    }
+    expect(&app, M::POST, PAPERS, &user, inventory('a'), 503).await;
+    assert_eq!(
+        app.store
+            .durable_collection("papers")
+            .count_documents(doc! {"owner":&key})
+            .await
+            .unwrap(),
+        0
+    );
+    app.store.db.drop().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn timeout_debits_once_across_parallel_account_reads_and_old_tickets_keep_their_terms() {

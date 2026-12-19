@@ -219,6 +219,27 @@ async fn net_credits_and_three_active_slots_hold_across_replicas() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn one_orcid_unit_reserves_once_without_changing_submission_standing() {
+    let (app, _server) = fixture().await;
+    let who = "orcid-reader";
+    let input = doi("orcid-gift");
+    post(&app, who, "", &input, 429).await;
+    assert!(
+        crate::orcid_store::bind(&app, &account(who), "0000-0002-1825-0097")
+            .await
+            .unwrap()
+    );
+    mine(&app, who, 1, 0).await;
+    let original = post(&app, who, "", &input, 200).await;
+    assert_eq!(post(&app, who, "", &input, 200).await, original);
+    post(&app, who, "", &doi("second"), 429).await;
+    mine(&app, who, 0, 1).await;
+    assert_eq!(personal_balance(&app, who).await, (1, 1));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn same_source_has_one_owner_and_request_keys_are_private() {
     let settings = mongo_settings();
     let (a, _s1) = fixture_on(settings.clone()).await;

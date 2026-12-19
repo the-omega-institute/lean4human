@@ -85,6 +85,19 @@ Open **Discussions** and select one of your organizations. The API verifies the 
 
 Account also uses this grant when you click **Add to my NyxID**. The API reads your personal connections and requests a hosted confirmation link when needed. [Service registration](README.md#let-people-add-the-deployment-to-their-own-nyxid)
 
+## Link an ORCID iD
+
+Sign in and select ORCID on the account page. The [ORCID authorization code flow](https://info.orcid.org/documentation/integration-guide/getting-started-with-your-orcid-integration/) requests only `/authenticate`. Each account and iD can be linked once. A successful link grants one Paper credit. Links cannot be reassigned and have no effect on author metadata.
+
+Set `ORCID_CLIENT_ID` and `ORCID_CLIENT_SECRET` in the API service secret store. Register both exact callback URLs on the shared client.
+
+- Production uses `https://lean4human.org/api/auth/orcid/callback`
+- Staging uses `https://just-for-staging.lean4human.org/api/auth/orcid/callback`
+
+The same-origin form sends the current subject to `POST /api/auth/orcid/start?locale=en`. The API derives the callback from PUBLIC_BASE_URL. MongoDB stores a single-use state digest in orcidOAuthStates for the initiating session, valid for ten minutes. The server exchanges the code and discards the token. The account page reads orcid and enabled from the private `GET /api/v1/account/orcid` response.
+
+The orcidBindings document is the credit receipt. Both the Paper account key and canonical iD are unique. After an interruption, refresh the account page and authorize again only if the link is missing. Disabling the client preserves existing credits. Restore this collection with the account data without issuing additional credits.
+
 ## Link a GitHub account
 
 Register `PUBLIC_BASE_URL/api/auth/github/callback` on the GitHub App using the NyxID sign-in origin. Configure `GITHUB_APP_CLIENT_ID` on the API and inject `GITHUB_APP_CLIENT_SECRET` from the deployment secret store. The API uses [GitHub App user authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) and checks the account with `GET /user`.

@@ -104,9 +104,9 @@ async fn account(a: &App, h: &HeaderMap, method: Method) -> Result<String> {
     Ok(account_key(&issuer, &sub))
 }
 
-// verus-boundary 16a4363274c4a5daeff1310c2022c6a0171e2c128f505f1cad91a4813f138c05 Reads verified credit and governance decisions for the authenticated participant.
+// verus-boundary 23a9b0f817539c33c22387fe836884f893c441265bd70a803c0aef90b475fb56 Reads verified credit and governance decisions for the authenticated participant.
 async fn eligible(a: &App, key: &str) -> Result<i64> {
-    let credits = community::credits(collection(a).await?, key).await?;
+    let credits = community::credits(a, key).await?;
     if community::submission_limit(a, key, credits).await? == 0 {
         return Err(DENIED);
     }
@@ -187,7 +187,7 @@ async fn quota(c: &Collection<Document>, key: &str, credits: i64) -> Result<(i64
 #[utoipa::path(get,path="/api/v1/account/paper-nominations",operation_id="listPaperNominations",
     params(("view"=Option<String>,Query,description="open, mine or claimed"),("before"=Option<String>,Query)),
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Available nomination units, active count, items and nextCursor")))]
-// verus-boundary fba6d527657326fdb89c6356fe653ee95d59fb2da35d14a649c55e205d9a5483 Applies view and cursor filters in MongoDB and renders authorized receipts with the current quota.
+// verus-boundary 14454aed4f7d06abd743f29be648586e763849e94707ac89effcdf8b04a2c09f Applies view and cursor filters in MongoDB and renders authorized receipts with the current quota.
 pub(super) async fn list(
     State(a): State<App>,
     h: HeaderMap,
@@ -224,12 +224,7 @@ pub(super) async fn list(
     } else {
         None
     };
-    let (available, active) = quota(
-        c,
-        &key,
-        community::credits(collection(&a).await?, &key).await?,
-    )
-    .await?;
+    let (available, active) = quota(c, &key, community::credits(&a, &key).await?).await?;
     Ok(Json(
         json!({"available":available,"active":active,"items":items,"nextCursor":next}),
     ))

@@ -131,11 +131,12 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
     }))
 }
 #[derive(OpenApi)]
-#[openapi(paths(health, app_config, me, presence::read, presence::renew, live::research_presence, live::binding::access, github::status, github::unlink, github::stop_delegation, github::start, github::callback, contributions::list, contributors::read, honors::read, leaderboard::read,
+#[openapi(paths(health, app_config, me, presence::read, presence::renew, live::research_presence, live::binding::access, github::status, github::unlink, github::stop_delegation, github::start, github::callback, orcid::status, orcid::start, orcid::callback, contributions::list, contributors::read, honors::read, leaderboard::read,
     research_org::account::get_affiliation, research_org::account::put_affiliation, research_org::account::put_profile,
     research_org::directory, research_org::board, research_org::profile, catalog_backup::download, permissions::read, permissions::update, permissions::options, permissions::read_service_account_grant, permissions::update_service_account_grant),
     components(schemas(stats_redis::ResearchPresence, stats_redis::FamilyCount, live::binding::ResearchAccess)),
     components(schemas(Health, AppConfig, Identity, presence::Sample, github::Status, github::Authorization, github::Identity,
+        orcid::OrcidStatus, orcid::OrcidStart,
         contributions::ContributionPage, contributions::Contribution, leaderboard::Leaderboard, leaderboard::Rankings, leaderboard::LeaderboardEntry, leaderboard::CategoryEntry,
         leaderboard::RepresentativeSolution, leaderboard::RecentHighlight, leaderboard::LeaderboardTotals,
         research_org::OrganizationRank, research_org::OrganizationBoard, research_org::OrganizationWork, research_org::OrganizationProfile,
