@@ -46,6 +46,7 @@ pub struct Store {
     pub db: Database,
     pub(crate) honors_projection: honors_projection::HonorsProjection,
     pub(crate) papers: OnceCell<Collection<Document>>,
+    pub(crate) paper_nominations: OnceCell<Collection<Document>>,
     pub(crate) paper_trees: OnceCell<Collection<Document>>,
     pub(crate) paper_locations: OnceCell<Collection<Document>>,
     pub(crate) work_sources_prepared: OnceCell<mongodb::options::ReadConcern>,
@@ -91,7 +92,7 @@ pub(crate) async fn client_options(
 }
 
 impl Store {
-    // verus-boundary 3b98751ff4687eeb3f0c5ef5a45a50c6fa85acf33527eea5e7d566a840c3448d Constructs MongoDB collections, driver pools, and lazy storage indexes for application state.
+    // verus-boundary 72f7420cdb0d1e1002d6fb72e28217c58a3381bb8dbf343b5063de29ad44f3ef Constructs MongoDB collections, driver pools, and lazy storage indexes for application state.
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
         let client = Client::with_options(client_options(env).await?)?;
         let configured = env
@@ -103,6 +104,7 @@ impl Store {
             db,
             honors_projection: Default::default(),
             papers: OnceCell::new(),
+            paper_nominations: OnceCell::new(),
             paper_trees: OnceCell::new(),
             paper_locations: OnceCell::new(),
             work_sources_prepared: OnceCell::new(),

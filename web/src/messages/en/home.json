@@ -81,6 +81,7 @@
   "agentGoal_target": "Prove or disprove only the proposition below, verify the result locally and submit a PR.",
   "agentGoal_update": "Update only the accepted solution below. Check eligibility, verify the changes locally and submit a PR.",
   "agentGoal_submit": "Inventory the complete work I provide, including a standalone question or original webpage. Cite each item’s location in the same edition. Split long works by chapter. Each section may contain multiple items. If the original is missing, explain what you need and pause. Otherwise submit and return the receipt.",
+  "agentGoal_nomination": "Use my own verified account to claim this nomination or resume my active claim. Verify the original, submit the complete work and return the receipt. If you cannot finish, release my claim.",
   "agentGoal_revise": "Check the source and feedback for the specified round, submit a revised inventory and return the receipt.",
   "agentGoal_comment": "Check the source for the specified round. Submit this correction only if supported by evidence and return the receipt.",
   "agentGoal_review": "Independently review one round against the original. For new submissions, object with evidence if a third-party problem bank or Lean file replaces the original or a work is split into one submission per question. Standalone questions qualify. Submit the report and return the receipt. If unassigned, say so and stop.",

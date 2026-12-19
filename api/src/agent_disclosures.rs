@@ -264,7 +264,7 @@ async fn complete(app: &App, key: &Document, id: &str, response: Response) -> Re
     Response::from_parts(parts, Body::from(body))
 }
 
-// verus-boundary 500d0a07fd0d6f9f65fe1da531defb217b9360b9af700893c57a317b89375255 Strips the server-only handle from incoming headers, decodes the inline HTTP envelope, scopes its authenticated MongoDB write and returns the business response.
+// verus-boundary 43e07e06d629e7b24648141e509af28f0fb87912053b9d16652e1b393ea966d5 Strips the server-only handle from incoming headers, decodes the inline HTTP envelope, scopes its authenticated MongoDB write and returns the business response.
 pub(super) async fn submission(State(app): State<App>, mut req: Request, next: Next) -> Response {
     req.headers_mut().remove(REQUEST_CONTEXT);
     let method = req.method().clone();
@@ -274,6 +274,7 @@ pub(super) async fn submission(State(app): State<App>, mut req: Request, next: N
         .map(MatchedPath::as_str)
         .unwrap_or_default();
     let community = template.starts_with("/api/v1/")
+        && template != "/api/v1/account/paper-nominations/pdf/{requestId}"
         && template != "/api/v1/account/presence"
         && !template.starts_with("/api/v1/account/agent-disclosures/");
     if !config_policy::agent_submission_operation(

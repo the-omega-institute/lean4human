@@ -22,7 +22,7 @@ export function canonicalSiteUrl(path: string, origin = canonicalSiteOrigin): st
 
 export type ResearchTask = {
   skill: 'lean4human-auto' | 'lean4human-prove' | 'lean4human-paper-submit' | 'lean4human-paper-review'
-  goal: AgentPromptMode | 'target' | 'update' | 'submit' | 'revise' | 'comment' | 'review'
+  goal: AgentPromptMode | 'target' | 'update' | 'submit' | 'revise' | 'comment' | 'review' | 'nomination'
   argument?: string
   details?: string
 }
@@ -32,7 +32,9 @@ export type SkillTask = ResearchTask | { skill: 'chrono-app-participate'; goal: 
 export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   const account = task.skill === 'chrono-app-participate'
   const source = account ? accountSkillSource : agentSkillsRepository
-  const skill = !account && task.argument ? task.skill + ' (' + task.argument + ')' : task.skill
+  const skill = !account && task.argument
+    ? task.skill + (task.goal === 'nomination' ? ' ' + task.argument : ' (' + task.argument + ')')
+    : task.skill
   const goal = account ? task.goal : copy['agentGoal_' + task.goal]
   const header = copy.agentGoal.replace('{skill}', () => skill).replace('{goal}', () => goal)
   const updates = account ? copy.agentAccountUpdates : copy.agentUpdates
@@ -54,6 +56,10 @@ export function paperSubmitPrompt(previousRound?: string): ResearchTask {
 }
 
 export const paperReviewPrompt: ResearchTask = { skill: 'lean4human-paper-review', goal: 'review' }
+
+export function nominationPrompt(id: string): ResearchTask {
+  return { skill: 'lean4human-paper-submit', goal: 'nomination', argument: 'nomination=' + id }
+}
 
 export function paperCommentPrompt(locale: Locale, roundId: string, locator?: string): ResearchTask {
   const label = locale === 'zh' ? '原文定位' : 'Source locator'

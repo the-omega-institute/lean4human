@@ -4,7 +4,7 @@ import en from './messages/en/home.json' with { type: 'json' }
 import zh from './messages/zh/home.json' with { type: 'json' }
 import {
   agentPromptModes, buildAgentParticipationPrompt, buildGoalPrompt, canonicalSiteUrl,
-  paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt,
+  paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt, nominationPrompt,
 } from './agentPrompt.ts'
 
 test('each home goal names the skill, scopes the work and checks stable releases', () => {
@@ -44,6 +44,15 @@ test('only the default autonomous research goal links to the public CMA entry', 
     assert.equal(buildGoalPrompt({ ...research, argument: 'custom' }, copy).cmaHref, undefined)
     assert.equal(buildGoalPrompt(paperReviewPrompt, copy).cmaHref, undefined)
     assert.equal(buildGoalPrompt({ skill: 'chrono-app-participate', goal: 'research' }, copy).cmaHref, undefined)
+  }
+})
+
+test('claiming a nomination requires an explicit personal invocation for the selected item', () => {
+  for (const copy of [en, zh]) {
+    const { text, cmaHref } = buildGoalPrompt(nominationPrompt('abc123'), copy)
+    assert.match(text, /lean4human-paper-submit nomination=abc123/)
+    assert.match(text, /本人|my own/)
+    assert.equal(cmaHref, undefined)
   }
 })
 
