@@ -56,7 +56,7 @@
 2. `.github/workflows/paper-proof.yml` 与 `.github/workflows/paper-publish.yml` 的原始字节 SHA-256 分别对应样本的 `proofSha256` 与 `publishSha256`。两者、来源审核能力、上传步骤序号和上游解析方式须来自同一检查器记录。未知检查器不能初始化题仓。不得用修改摘要的方法消除不匹配。
 3. 题仓向网站 `/api/github/webhook` 发送签名的 `workflow_run` 或 `pull_request` 事件。网站核实签名、安装及仓库身份，按运行编号和尝试次数保存并去重。通知只触发回查。按原仓、PR、base、head、工作流和同一 `run_id`、`run_attempt` 取正式结论及其必需产物。发布工作流另核对来源运行及保存步骤。禁止跨尝试拼接或凭步骤日志认定通过。
 4. 准入 Release 必须由 Actions bot 发布，标签与目标提交一致且非草稿。`mathesis.paper-elaboration-evidence.v1` 绑定仓库、提交、检查器、演绎摘要、工作流、运行编号、尝试及链接。`mathesis.target-elaboration.v1` 的环境与登记一致，唯一目标摘要匹配，`closed_prop_guard` 为真。核对默认分支的正式运行成功。
-5. 证明产物 `paper-proof-<PR 号>-<尝试次数>` 归属原上传窗口且名称唯一。核对压缩包摘要和 `plan.json`、`proof-output/receipt.json`、`proof-output/kernel.log`。计划与回执使用 `mathesis.paper-contribution.v1`，身份、唯一目标、输入、工具链和解答摘要须一致。核对 `lean-lake-comparator.v1`、沙箱、Lean 4 内核与日志摘要。网站对所有已登记版本均忽略 `comparison.nanoda`，允许缺少此字段。旧题仓仍按固定工作流运行，原运行失败、取消或缺证时仍拒收。维护任务的演绎产物不得充当证明。
+5. 证明产物 `paper-proof-<PR 号>-<尝试次数>` 归属原上传窗口且名称唯一。核对压缩包摘要和 `plan.json`、`proof-output/receipt.json`、`proof-output/kernel.log`。计划与回执使用 `mathesis.paper-contribution.v1`，身份、唯一目标、输入、工具链和解答摘要须一致。按固定工作流核对验证模式与非空报告的摘要。新题默认使用 `lean-compiler.v1`，编译证明、核对精确命题和允许的公理。`lean_kernel` 与 `sandboxed` 均为假，表示没有二次内核回放和断网沙箱。额外样例默认关闭。旧版 `lean-lake-comparator.v1` 回执仍要求原沙箱和内核回放证据。网站对所有已登记版本均忽略 `comparison.nanoda`，允许缺少此字段。旧题仓仍按固定工作流运行，原运行失败、取消或缺证时仍拒收。维护任务的演绎产物不得充当证明。
 
 ## 授权和发布顺序
 
