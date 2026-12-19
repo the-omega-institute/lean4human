@@ -50,7 +50,7 @@
   "stepReview": "盲审校图",
   "stepReviewText": "系统随机分派匿名核验者，限时 2 小时核对原文 SHA-256、假设、提取稿与 Target.lean 字节。出现异议时，由另一位核验者复查。",
   "stepAssay": "内核定真",
-  "stepAssayText": "未知节点冻结为独立 L4H- 题仓。手写或借助编程 Agent 提交 PR，离线 Lean 内核与 NanoDa 拒绝 sorry、新公理与改题。",
+  "stepAssayText": "未知节点冻结为独立 L4H- 题仓。手写或借助编程 Agent 提交 PR，系统离线运行 Lean 4 内核，拒绝 sorry、新公理与改题。",
   "stepInscribe": "坐标铭刻",
   "stepInscribeText": "首个通过核验并合入的证明或否证点亮这个节点，记下你的 GitHub 数字 ID、提交与 CI 运行，你也成为题仓维护者。",
   "journeyBranch": "锚定外部定理、连通站内节点和主从推导边只记连边回执，不另建题仓；只有新辟未知节点才分配 L4H- 题号。",
