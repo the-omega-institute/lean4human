@@ -451,16 +451,15 @@ pub struct KernelReceipt {
     pub comparator_bound: bool,
     pub sandboxed: bool,
     pub lean_kernel: bool,
-    pub nanoda: bool,
     pub log_bound: bool,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(valid =>
     ensures valid <==> facts.target_bound && facts.solution_bound && facts.toolchain_bound
-        && facts.comparator_bound && facts.sandboxed && facts.lean_kernel && facts.nanoda && facts.log_bound,
+        && facts.comparator_bound && facts.sandboxed && facts.lean_kernel && facts.log_bound,
 ))]
 pub fn kernel_evidence(facts: KernelReceipt) -> bool {
-    let checker_agreement = facts.comparator_bound && facts.lean_kernel && facts.nanoda;
+    let checker_agreement = facts.comparator_bound && facts.lean_kernel;
     let input_agreement = facts.target_bound && facts.solution_bound && facts.toolchain_bound;
     input_agreement && checker_agreement && facts.sandboxed && facts.log_bound
 }

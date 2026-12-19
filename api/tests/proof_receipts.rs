@@ -682,6 +682,45 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
 }
 
 #[test]
+fn lean_receipts_ignore_nanoda_but_still_require_sandboxed_kernel_evidence() {
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let registration = registration();
+    let attempt = attempt(&registration);
+    let run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    let pull = attempt.check_pull(&run).unwrap();
+    for verdict in ["proved", "disproved"] {
+        let (plan, mut receipt) = proof_documents(&fixture, verdict, original_identity());
+        let verify = |receipt: &Value| {
+            let archive = proof_zip(&plan, receipt, b"original kernel result");
+            check_archive(
+                &attempt,
+                &run,
+                pull,
+                serde_json::from_value(fixture["registry"].clone()).unwrap(),
+                read_proof_entries(&archive)?,
+            )
+            .map(|(_, result)| result.as_str().to_owned())
+        };
+        for nanoda in [true, false] {
+            receipt["comparison"]["nanoda"] = json!(nanoda);
+            assert_eq!(verify(&receipt).as_deref(), Ok(verdict));
+        }
+        receipt["comparison"]
+            .as_object_mut()
+            .unwrap()
+            .remove("nanoda");
+        assert_eq!(verify(&receipt).as_deref(), Ok(verdict));
+        for field in ["lean_kernel", "sandboxed"] {
+            let mut invalid = receipt.clone();
+            invalid["comparison"][field] = json!(false);
+            assert_eq!(verify(&invalid), Err("receipt_evidence_mismatch"));
+            invalid["comparison"].as_object_mut().unwrap().remove(field);
+            assert_eq!(verify(&invalid), Err("invalid_original_artifact"));
+        }
+    }
+}
+
+#[test]
 fn exact_source_and_pinned_receipt_are_required() {
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
     let registration = registration();

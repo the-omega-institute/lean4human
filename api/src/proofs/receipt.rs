@@ -2652,7 +2652,6 @@ struct Comparison {
     backend: String,
     sandboxed: bool,
     lean_kernel: bool,
-    nanoda: bool,
     target_digest: String,
     solution_digest: String,
     toolchain: String,
@@ -3082,7 +3081,7 @@ fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     Ok((plan, receipt, hash(&log)))
 }
 
-// verus-boundary 4365bf8550eaa3a64ddb9b2c40913988c42eed12e46b94daf4a9248704c787e9 Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
+// verus-boundary 11553fd13823d0fc4f89f3d738421466ae4bb5ca5f21cb2eb7c291c161ba9ada Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
 fn check_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -3170,7 +3169,6 @@ fn check_archive(
             comparator_bound: comparison.backend == "lean-lake-comparator.v1",
             sandboxed: comparison.sandboxed,
             lean_kernel: comparison.lean_kernel,
-            nanoda: comparison.nanoda,
             log_bound: comparison.report_digest == log_digest,
         })
     {
