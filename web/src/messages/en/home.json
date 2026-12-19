@@ -50,7 +50,7 @@
   "stepReview": "Blind review",
   "stepReviewText": "Randomly assigned anonymous reviewers have 2 hours to check the source file’s SHA-256, assumptions, manuscript and exact Target.lean bytes. A different reviewer checks any objection.",
   "stepAssay": "Kernel assay",
-  "stepAssayText": "Open nodes are frozen in their own L4H- repository. Open a PR by hand or with a coding agent. CI runs the Lean 4 kernel offline and rejects sorry, new axioms and target edits.",
+  "stepAssayText": "Open nodes are frozen in their own L4H- repository. Open a PR by hand or with a coding agent. CI compiles the proof with Lean 4, checks the statement and axioms, and rejects sorry, new axioms and target edits.",
   "stepInscribe": "Inscribe the node",
   "stepInscribeText": "The first verified proof or disproof to merge lights up the node and records your numeric GitHub ID, commit and CI run on the proposition, and you become its repository maintainer.",
   "journeyBranch": "External anchors, site links and derivation edges get an edge receipt, not a new repository. Only new open nodes receive an L4H- ID.",

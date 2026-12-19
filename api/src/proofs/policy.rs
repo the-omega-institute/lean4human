@@ -448,7 +448,9 @@ pub struct KernelReceipt {
     pub target_bound: bool,
     pub solution_bound: bool,
     pub toolchain_bound: bool,
-    pub comparator_bound: bool,
+    pub compiler_only: bool,
+    pub backend_bound: bool,
+    pub axioms_allowed: bool,
     pub sandboxed: bool,
     pub lean_kernel: bool,
     pub log_bound: bool,
@@ -456,12 +458,21 @@ pub struct KernelReceipt {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(valid =>
     ensures valid <==> facts.target_bound && facts.solution_bound && facts.toolchain_bound
-        && facts.comparator_bound && facts.sandboxed && facts.lean_kernel && facts.log_bound,
+        && facts.backend_bound && facts.log_bound
+        && (if facts.compiler_only {
+            facts.axioms_allowed && !facts.sandboxed && !facts.lean_kernel
+        } else {
+            facts.sandboxed && facts.lean_kernel
+        }),
 ))]
 pub fn kernel_evidence(facts: KernelReceipt) -> bool {
-    let checker_agreement = facts.comparator_bound && facts.lean_kernel;
+    let evidence = if facts.compiler_only {
+        facts.axioms_allowed && !facts.sandboxed && !facts.lean_kernel
+    } else {
+        facts.sandboxed && facts.lean_kernel
+    };
     let input_agreement = facts.target_bound && facts.solution_bound && facts.toolchain_bound;
-    input_agreement && checker_agreement && facts.sandboxed && facts.log_bound
+    input_agreement && facts.backend_bound && evidence && facts.log_bound
 }
 
 /// A policy-upgrade archive contains its maintenance plan and elaboration. A proof also supplies the kernel log.
