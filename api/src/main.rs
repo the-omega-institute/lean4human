@@ -164,7 +164,7 @@ pub struct Application {
     research: std::sync::Mutex<std::sync::Weak<live::Research>>,
     hot_feed: votes::HotFeed,
     live_slots: Arc<tokio::sync::Semaphore>,
-    public_stream_shutdown: tokio::sync::watch::Sender<()>,
+    public_stream_shutdown: tokio::sync::watch::Sender<bool>,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
     research_board: ActorRef<research_org::Board>,
     research_indexes: tokio::sync::OnceCell<()>,
@@ -196,7 +196,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 31014f2c6b14028143b9004eeb8ef39824fa8be36e9741c22ad047bd3834f8cd Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
+    // verus-boundary c7fe27db3467f3b61bfec11329d41f74905ebbc9fb949755ddfa7fff6aea0f82 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -334,7 +334,7 @@ impl Application {
             research: Default::default(),
             hot_feed,
             live_slots: Arc::new(tokio::sync::Semaphore::new(live::MAX_CONNECTIONS)),
-            public_stream_shutdown: tokio::sync::watch::Sender::new(()),
+            public_stream_shutdown: tokio::sync::watch::Sender::new(false),
             public_problems,
             problem_votes,
         });
@@ -564,7 +564,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary d48fded9608389cf1b4398a2a890b790054a5ef915c97fe52f6c1b7eaf6d66b8 Starts the existing server and background workers, including the independent Paper search index preparation, and handles shutdown.
+// verus-boundary 0d6034451f9a6cffe3bd617107da877b40baebb6467e890dcef700bb08627d4c Starts the existing server and background workers, including the independent Paper search index preparation, and handles shutdown.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -663,8 +663,12 @@ async fn serve() -> std::result::Result<(), &'static str> {
     let publisher = stats::run(&app);
     tokio::pin!(publisher);
     tracing::info!(event = "service_listening", port);
-    let server =
-        axum::serve(listener, api).with_graceful_shutdown(summer::signal::shutdown_signal("api"));
+    let server = serve_http(
+        listener,
+        api,
+        &app.public_stream_shutdown,
+        summer::signal::shutdown_signal("api"),
+    );
     let served = tokio::select! {
         result = server => result,
         _ = &mut publisher => unreachable!(),
@@ -672,7 +676,6 @@ async fn serve() -> std::result::Result<(), &'static str> {
         _ = proofs::run_pending(&app) => unreachable!(),
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
-    live::drain_public_streams(&app.public_stream_shutdown).await;
     indexes.abort();
     organization_projection.abort();
     let _ = organization_projection.await;
@@ -705,4 +708,24 @@ async fn serve() -> std::result::Result<(), &'static str> {
     served.map_err(|_| "serve_http")?;
     tracing::info!(event = "service_stopped");
     Ok(())
+}
+
+// verus-boundary 8d863c723048b4d4f28fe42017a46d6310ad34d3eb935138ed794483eb041d98 Forwards the shutdown signal to Axum and waits for both HTTP and the public WebSocket drain.
+async fn serve_http(
+    listener: tokio::net::TcpListener,
+    routes: Router,
+    streams: &tokio::sync::watch::Sender<bool>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    // Notify upgraded sockets as soon as shutdown starts, even with HTTP requests in flight.
+    let (stop, stopping) = tokio::sync::oneshot::channel();
+    let server = axum::serve(listener, routes).with_graceful_shutdown(async move {
+        shutdown.await;
+        let _ = stop.send(());
+    });
+    let (result, ()) = tokio::join!(async { server.await }, async {
+        let _ = stopping.await;
+        live::drain_public_streams(streams).await;
+    });
+    result
 }

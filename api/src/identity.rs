@@ -46,14 +46,14 @@ pub fn ident(s: &str) -> bool {
         s.chars().any(|c| c.is_control() || c.is_whitespace()),
     )
 }
-// verus-boundary d78f9755ae04fb1d1508ea9d3f6c6241c17d0c510e8878dad15253846e636484 Issues only NyxID GETs, applying retry_identity_get before repeating a timed-out header wait and preserving the original body deadline.
-pub(super) async fn read_headers(
+// verus-boundary cbdd917e6763a90fbe6a499078a54cb117e4174bb5a59ede223f7c20033dabd8 Issues only NyxID GETs, applying retry_identity_get before repeating a timed-out header wait and preserving the original body deadline.
+pub(super) async fn read_headers<T: serde::de::DeserializeOwned>(
     http: &reqwest::Client,
     url: &Url,
     token: Option<&str>,
     operation: &'static str,
     unavailable: ApiError,
-) -> Result<reqwest::Response> {
+) -> Result<(StatusCode, impl std::future::Future<Output = Result<T>>)> {
     use tokio::time::{timeout_at, Instant};
     let start = Instant::now();
     let deadline = start + Duration::from_secs(8);
@@ -68,31 +68,15 @@ pub(super) async fn read_headers(
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
-        // The response body keeps the remaining total budget even when headers arrive late.
-        let result = timeout_at(
-            until,
-            request
-                .timeout(deadline.saturating_duration_since(Instant::now()))
-                .send(),
-        )
-        .await;
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(unavailable)?;
+        let result = timeout_at(until, request.timeout(remaining).send()).await;
         let retry = policy::retry_identity_get(attempt, result.is_err(), Instant::now() < deadline);
-        if attempt > 1 || !matches!(&result, Ok(Ok(response)) if response.status().is_success()) {
-            let outcome = match &result {
-                Err(_) => "header_timeout",
-                Ok(Err(e)) if e.is_timeout() => "timeout",
-                Ok(Err(e)) if e.is_connect() => "connect",
-                Ok(Err(_)) => "transport",
-                Ok(Ok(_)) => "response",
-            };
+        let record = move |outcome: &'static str, http_status: Option<u16>| {
             let request_id = crate::logging::http_request_id()
                 .try_with(|id| id.to_string())
                 .ok();
-            let http_status = result
-                .as_ref()
-                .ok()
-                .and_then(|r| r.as_ref().ok())
-                .map(|r| r.status().as_u16());
             summer::tracing::info!(
                 event = "identity_read",
                 request_id,
@@ -103,11 +87,51 @@ pub(super) async fn read_headers(
                 http_status,
                 duration_ms = start.elapsed().as_millis() as u64
             );
+        };
+        let response = match result {
+            Err(_) => {
+                record("header_timeout", None);
+                if retry {
+                    attempt = 2;
+                    continue;
+                }
+                return Err(unavailable);
+            }
+            Ok(Err(e)) => {
+                let outcome = if e.is_timeout() {
+                    "timeout"
+                } else if e.is_connect() {
+                    "connect"
+                } else {
+                    "transport"
+                };
+                record(outcome, None);
+                return Err(unavailable);
+            }
+            Ok(Ok(response)) => response,
+        };
+        let status = response.status();
+        if !status.is_success() {
+            record("response", Some(status.as_u16()));
         }
-        if !retry {
-            return result.ok().and_then(|r| r.ok()).ok_or(unavailable);
-        }
-        attempt = 2;
+        // Callers decide whether to read the body. It cannot restart the clock or trigger a retry.
+        return Ok((status, async move {
+            let response = response.error_for_status().map_err(|_| unavailable)?;
+            let outcome = match timeout_at(deadline, response.json()).await {
+                Ok(Ok(value)) => {
+                    if attempt > 1 && status.is_success() {
+                        record("response", Some(status.as_u16()));
+                    }
+                    return Ok(value);
+                }
+                Err(_) => "body_timeout",
+                Ok(Err(e)) if e.is_timeout() => "body_timeout",
+                Ok(Err(e)) if e.is_decode() => "body_decode",
+                Ok(Err(_)) => "body_transport",
+            };
+            record(outcome, Some(status.as_u16()));
+            Err(unavailable)
+        }));
     }
 }
 
@@ -160,7 +184,7 @@ impl Keys {
         Ok(set)
     }
 
-    // verus-boundary b82680349dccbc81872f9c1d945b9557834c04bd788e6d3fa66410ff49d3554e Parses the header, acquires a JWKS snapshot and applies matching_key and jsonwebtoken signature, issuer, audience and time validation.
+    // verus-boundary 7b7deb77c5d3474c5c774c2021367d7af7bb4a07b608f13231d96bcee5c34d46 Parses the header, acquires a JWKS snapshot and applies matching_key and jsonwebtoken signature, issuer, audience and time validation.
     pub async fn claims(
         &self,
         http: &reqwest::Client,
@@ -182,13 +206,8 @@ impl Keys {
         }
         let keys = self
             .key_set(kid, async {
-                read_headers(http, uri, None, "jwks", DOWN)
-                    .await?
-                    .error_for_status()
-                    .map_err(|_| DOWN)?
-                    .json()
-                    .await
-                    .map_err(|_| DOWN)
+                let (_, body) = read_headers(http, uri, None, "jwks", DOWN).await?;
+                body.await
             })
             .await?;
         let mut matching = keys.keys.iter().filter(|k| {
@@ -408,13 +427,57 @@ impl Verifier {
 #[cfg(test)]
 mod key_tests {
     use super::*;
-    use crate::auth::tests::{jwks, signed_with_kid};
+    use crate::auth::tests::{jwks, signed_with_kid, MockServer};
     use futures_util::future::join_all;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn malformed_jwks_body_is_logged_once_without_retry() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let server = MockServer::start(Router::new().route(
+            "/private-keys",
+            get(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async { "private-body" }
+            }),
+        ))
+        .await;
+        let uri = server.url.join("private-keys").unwrap();
+        let token = signed_with_kid(&json!({"sub":"user"}), "test");
+        let id = uuid::Uuid::new_v4();
+        let (result, events) =
+            crate::logging::tests::capture(crate::logging::http_request_id().scope(id, async {
+                Keys::new()
+                    .claims(
+                        &reqwest::Client::new(),
+                        &uri,
+                        "issuer",
+                        &["service"],
+                        &token,
+                        true,
+                    )
+                    .await
+            }))
+            .await;
+        assert_eq!(result.unwrap_err().1, DOWN.1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut reads = events
+            .iter()
+            .map(|e| &e["fields"])
+            .filter(|f| f["event"] == "identity_read");
+        let fields = reads.next().unwrap();
+        assert!(reads.next().is_none());
+        assert_eq!(fields["request_id"], id.to_string());
+        assert_eq!(fields["operation"], "jwks");
+        assert_eq!(fields["http_status"], 200);
+        assert_eq!(fields["outcome"], "body_decode");
+        assert_eq!(fields["retry"], false);
+        assert!(!fields.to_string().contains("private-"));
+    }
 
     #[tokio::test]
     async fn identity_read_stops_on_denial_and_bounds_and_redacts_a_stall() {
-        use crate::auth::tests::MockServer;
-        use std::sync::atomic::{AtomicUsize, Ordering};
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
         let server = MockServer::start(axum::Router::new().route(
@@ -436,9 +499,13 @@ mod key_tests {
         .await;
         let url = server.url.join("private-id").unwrap();
         let http = reqwest::Client::new();
-        let read = || read_headers(&http, &url, Some("private-token"), "profile", DOWN);
+        let read = || async {
+            let (status, _) =
+                read_headers::<Value>(&http, &url, Some("private-token"), "profile", DOWN).await?;
+            Ok::<_, ApiError>(status)
+        };
         for status in [401, 403, 503] {
-            assert_eq!(read().await.unwrap().status().as_u16(), status);
+            assert_eq!(read().await.unwrap().as_u16(), status);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         let id = uuid::Uuid::new_v4();
@@ -464,14 +531,12 @@ mod key_tests {
             assert_eq!(fields["retry"], index == 0);
             assert!(!fields.to_string().contains("private-"));
         }
-        assert_eq!(read().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(read().await.unwrap(), StatusCode::OK);
         assert_eq!(calls.load(Ordering::SeqCst), 6);
     }
 
     #[tokio::test]
     async fn stalled_jwks_read_recovers_once_for_concurrent_callers() {
-        use crate::auth::tests::MockServer;
-        use std::sync::atomic::{AtomicUsize, Ordering};
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
         let server = MockServer::start(axum::Router::new().route(

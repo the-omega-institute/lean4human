@@ -1326,7 +1326,7 @@ pub(crate) async fn paper_principal(
     }
     Ok((session.issuer, session.subject, "browser"))
 }
-// verus-boundary a0ed6692884ca2bcbef480df12d375ee1c050a60654ac6ec6f319e0899aab0c6 Makes the bearer-authenticated HTTP request and translates the response with org_reply before decoding its JSON.
+// verus-boundary 3088750dee74a29aa893f33a98cf1c67241e3aae267e336e7b7b45b4bc162205 Makes the bearer-authenticated HTTP request and translates the response with org_reply before decoding its JSON.
 async fn read_org(
     a: &App,
     operation: &'static str,
@@ -1335,11 +1335,12 @@ async fn read_org(
     membership: bool,
 ) -> Result<Value> {
     let url = a.org_base.join(path).map_err(|_| ORG_DOWN)?;
-    let reply = identity::read_headers(&a.http, &url, Some(token), operation, ORG_DOWN).await?;
-    match policy::org_reply(reply.status().as_u16(), membership) {
+    let (status, body) =
+        identity::read_headers(&a.http, &url, Some(token), operation, ORG_DOWN).await?;
+    match policy::org_reply(status.as_u16(), membership) {
         policy::OrgReply::SignIn => Err(ORG_LOGIN),
         policy::OrgReply::NoMembership => Ok(Value::Null),
-        policy::OrgReply::Read => reply.json().await.map_err(|_| ORG_DOWN),
+        policy::OrgReply::Read => body.await,
         policy::OrgReply::Unavailable => Err(ORG_DOWN),
     }
 }
@@ -1761,3 +1762,59 @@ fn role(row: &Value) -> Result<&str> {
 #[cfg(test)]
 #[path = "../tests/behavior.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn stalled_org_body_after_retry_keeps_the_original_deadline() {
+    use futures_util::{stream, StreamExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let server = tests::MockServer::start(Router::new().route(
+        "/private-org",
+        get(move || {
+            let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    std::future::pending::<()>().await;
+                }
+                let partial = stream::iter([Ok::<_, std::io::Error>(r#"{"id":"private-body"#)]);
+                axum::body::Body::from_stream(partial.chain(stream::pending()))
+            }
+        }),
+    ))
+    .await;
+    let mut app = Application::new(tests::defaults(), &Settings::new())
+        .await
+        .unwrap();
+    Arc::get_mut(&mut app).unwrap().org_base = server.url.clone();
+    let id = uuid::Uuid::new_v4();
+    let read = read_org(&app, "profile", "/private-org", "private-token", true);
+    let start = std::time::Instant::now();
+    let (result, events) = tokio::time::timeout(
+        Duration::from_secs(9),
+        crate::logging::tests::capture(crate::logging::http_request_id().scope(id, read)),
+    )
+    .await
+    .expect("identity body exceeded the original budget");
+    assert!((Duration::from_secs(8)..Duration::from_secs(9)).contains(&start.elapsed()));
+    assert_eq!(result.unwrap_err().1, ORG_DOWN.1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let reads: Vec<_> = events
+        .iter()
+        .map(|e| &e["fields"])
+        .filter(|f| f["event"] == "identity_read")
+        .collect();
+    assert_eq!(reads.len(), 2);
+    for fields in &reads {
+        assert_eq!(fields["request_id"], id.to_string());
+        assert_eq!(fields["operation"], "profile");
+        assert!(!fields.to_string().contains("private-"));
+    }
+    assert_eq!(reads[0]["outcome"], "header_timeout");
+    assert_eq!(reads[1]["attempt"], 2);
+    assert_eq!(reads[1]["http_status"], 200);
+    assert_eq!(reads[1]["outcome"], "body_timeout");
+    assert_eq!(reads[1]["retry"], false);
+}

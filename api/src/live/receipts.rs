@@ -150,25 +150,29 @@ impl Changes {
     }
 }
 
-// verus-boundary 2d40c054f62af22ba3ffc2dd2cbd8510a4a85f5ee57ccb7818a0acb7b299438b Upgrade the Axum socket under the existing shared limit and request a fresh window.
+// verus-boundary 85f60edacd272ae30b88ec02cc0cbc79f3b439520752d06581e99911bebed670 Upgrade the Axum socket under the existing shared limit and request a fresh window.
 pub(crate) async fn subscribe(
     State(app): State<App>,
     upgrade: WebSocketUpgrade,
 ) -> crate::Result<Response> {
-    let slots = app.live_slots.clone();
-    super::connect(upgrade, &slots, move |mut socket| async move {
-        let changes = &app.public_problems.receipts;
-        let mut updates = changes.feed.0.subscribe();
-        let mut refreshed = changes.refreshed.subscribe();
-        // A cached frame can belong to a different epoch. Join the next shared read.
-        let opened = Instant::now();
-        changes.wake.notify_one();
-        let next = refreshed.wait_for(|start| start.is_some_and(|t| t >= opened));
-        if matches!(timeout(FIRST_FRAME_DEADLINE, next).await, Ok(Ok(_))) {
-            updates.mark_changed();
-            super::stream(&mut socket, updates, Duration::ZERO).await;
-        }
-    })
+    let problems = app.public_problems.clone();
+    super::public_stream(
+        upgrade,
+        &app.live_slots,
+        &app.public_stream_shutdown,
+        Duration::ZERO,
+        async move {
+            let changes = &problems.receipts;
+            let updates = changes.feed.0.subscribe();
+            let mut refreshed = changes.refreshed.subscribe();
+            // A cached frame can belong to a different epoch. Join the next shared read.
+            let opened = Instant::now();
+            changes.wake.notify_one();
+            let next = refreshed.wait_for(|start| start.is_some_and(|t| t >= opened));
+            let ready = matches!(timeout(FIRST_FRAME_DEADLINE, next).await, Ok(Ok(_)));
+            ready.then_some(updates)
+        },
+    )
 }
 
 #[cfg(test)]

@@ -6,6 +6,73 @@ use axum::{
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+#[tokio::test]
+async fn restart_reaches_subscribers_before_pending_http_completes() {
+    use axum::{extract::ws::WebSocketUpgrade, routing::get, Router};
+    use futures_util::{SinkExt, StreamExt};
+    use std::{sync::Arc, time::Duration};
+    use tokio::sync::{oneshot, watch, Semaphore};
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{protocol::frame::coding::CloseCode, Message},
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let (release, pending) = watch::channel(());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let waiting = entered.clone();
+    let streams = watch::Sender::new(false);
+    let signal = streams.clone();
+    let feed = crate::live::Feed::default();
+    feed.publish_distinct(&json!({"ready":true}));
+    let routes = Router::new()
+        .route(
+            "/live",
+            get(move |ws: WebSocketUpgrade| async move {
+                feed.upgrade(ws, &Arc::new(Semaphore::new(1)), &signal, Duration::ZERO)
+            }),
+        )
+        .route(
+            "/slow",
+            get(move || {
+                let mut pending = pending.clone();
+                let entered = entered.clone();
+                async move {
+                    entered.notify_one();
+                    pending.changed().await.unwrap();
+                    "done"
+                }
+            }),
+        );
+    let server = tokio::spawn(async move {
+        crate::serve_http(listener, routes, &streams, async { stopped.await.unwrap() })
+            .await
+            .unwrap();
+    });
+    let (mut socket, _) = connect_async(format!("ws://{address}/live")).await.unwrap();
+    assert!(matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+    let request = tokio::spawn(reqwest::get(format!("http://{address}/slow")));
+    tokio::time::timeout(Duration::from_secs(3), waiting.notified())
+        .await
+        .unwrap();
+    stop.send(()).unwrap();
+    let frame = tokio::time::timeout(Duration::from_secs(2), socket.next()).await;
+    release.send(()).unwrap();
+    assert_eq!(
+        request.await.unwrap().unwrap().text().await.unwrap(),
+        "done"
+    );
+    if frame.is_ok() {
+        socket.flush().await.unwrap();
+    }
+    server.await.unwrap();
+    assert!(
+        matches!(frame, Ok(Some(Ok(Message::Close(Some(close))))) if close.code == CloseCode::Restart)
+    );
+}
+
 pub(crate) async fn call(
     app: &App,
     method: Method,
