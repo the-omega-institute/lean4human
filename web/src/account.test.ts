@@ -155,13 +155,26 @@ test('ORCID status uses the current browser account and rejects missing or malfo
       assert.equal(init?.cache, 'no-store')
       assert.equal(init?.signal, signal)
       assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), 'Ada%2F%E7%94%B2')
-      return Response.json({ enabled: false, orcid })
+      return Response.json({ enabled: false, orcid, reward: 100 })
     })
-    assert.deepEqual(status, { enabled: false, orcid })
+    assert.deepEqual(status, { enabled: false, orcid, reward: 100 })
   }
   for (const data of [{ enabled: true }, { enabled: 1, orcid: null }, { enabled: true, orcid: '' },
     { enabled: true, orcid: 'https://example.test' }, { enabled: true, orcid: '000X-0002-1825-0097' }]) {
-    await assert.rejects(readOrcidAccount('Ada', signal, async () => Response.json(data)))
+    await assert.rejects(readOrcidAccount('Ada', signal, async () => Response.json({ reward: 100, ...data })))
+  }
+})
+
+test('the account API must supply the reward, including zero and the legacy receipt amount', async () => {
+  const signal = new AbortController().signal
+  for (const orcid of [null, '0000-0002-1825-0097']) {
+    const read = (reward: unknown) => readOrcidAccount('Ada', signal, async () => Response.json({ enabled: true, orcid, reward }))
+    for (const reward of [0, 1, 100, 2147483647]) {
+      const view = orcidAccountView(await read(reward), 'en', 'linked')
+      assert.equal(view.kind, orcid ? 'linked' : 'unlinked')
+      assert.equal(view.reward, reward)
+    }
+    for (const invalid of [undefined, null, '100', -1, 0.5, 2147483648]) await assert.rejects(read(invalid))
   }
 })
 
@@ -177,23 +190,23 @@ test('only a confirmed ORCID iD shows a receipt, even when new links are disable
   const orcid = '0000-0002-1825-0097'
   for (const enabled of [true, false]) {
     for (const marker of [null, 'linked', 'failed']) {
-      assert.deepEqual(orcidAccountView({ enabled, orcid }, 'zh', marker), {
-        kind: 'linked', orcid, href: 'https://orcid.org/' + orcid,
+      assert.deepEqual(orcidAccountView({ enabled, orcid, reward: 100 }, 'zh', marker), {
+        kind: 'linked', orcid, href: 'https://orcid.org/' + orcid, reward: 100,
       })
     }
   }
-  assert.deepEqual(orcidAccountView({ enabled: false, orcid: null }, 'en', 'linked'), { kind: 'disabled' })
+  assert.deepEqual(orcidAccountView({ enabled: false, orcid: null, reward: 100 }, 'en', 'linked'), { kind: 'disabled' })
 })
 
 test('ORCID callback markers only select fixed notices for an unlinked account', () => {
-  const status = { enabled: true, orcid: null }
+  const status = { enabled: true, orcid: null, reward: 0 }
   for (const locale of ['en', 'zh'] as const) {
     for (const [marker, notice] of [
       ['linked', 'orcidUnconfirmed'], ['cancelled', 'orcidCancelled'], ['conflict', 'orcidConflict'],
       ['failed', 'orcidFailed'], ['unavailable', 'orcidUnavailable'], ['constructor', ''], [null, ''],
     ] as const) {
       assert.deepEqual(orcidAccountView(status, locale, marker), {
-        kind: 'unlinked', action: '/api/auth/orcid/start?locale=' + locale, notice,
+        kind: 'unlinked', action: '/api/auth/orcid/start?locale=' + locale, notice, reward: 0,
       })
     }
   }

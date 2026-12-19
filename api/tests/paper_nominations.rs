@@ -223,6 +223,11 @@ async fn one_orcid_unit_reserves_once_without_changing_submission_standing() {
     let (app, _server) = fixture().await;
     let who = "orcid-reader";
     let input = doi("orcid-gift");
+    app.store
+        .durable_collection("settings")
+        .insert_one(doc! {"_id":"paper-review","approvalThreshold":3,"orcidReward":1})
+        .await
+        .unwrap();
     post(&app, who, "", &input, 429).await;
     assert!(
         crate::orcid_store::bind(&app, &account(who), "0000-0002-1825-0097")

@@ -87,12 +87,18 @@
   "action.problem.publish": "Publish or recover a problem",
   "action.problem.review": "Review a fixed problem statement",
   "action.proof.review": "Review and merge verified proofs",
-  "paperReview": "Paper review settings",
+  "paperSettings": "Paper settings",
   "thresholdLabel": "Required approvals for new versions",
   "thresholdSave": "Save threshold",
   "thresholdSaved": "The site saved {count} required approvals for new versions.",
-  "thresholdUnavailable": "The site could not confirm the current approval threshold.",
-  "thresholdReload": "Reload review requirement",
+  "thresholdInvalid": "Enter a whole number from 1 to 2147483647.",
   "thresholdScope": "Each inventory version keeps the approval threshold in effect when it was created.",
-  "loadingThreshold": "Loading the approval threshold…"
+  "orcidRewardLabel": "Paper credits for linking an ORCID iD",
+  "orcidRewardScope": "The default is 100. Changes apply only to future first-time links. Past awards stay the same. Setting 0 still allows linking.",
+  "orcidRewardSave": "Save reward",
+  "orcidRewardSaved": "Saved. The reward for new ORCID links is now {count}.",
+  "orcidRewardInvalid": "Enter a whole number from 0 to 2147483647.",
+  "paperSettingsUnavailable": "Couldn’t confirm the current paper settings. Reload to check the saved values.",
+  "paperSettingsReload": "Reload paper settings",
+  "loadingPaperSettings": "Loading paper settings…"
 }

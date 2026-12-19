@@ -140,20 +140,19 @@ pub(crate) fn ticket_state(
     }
 }
 
-/// The account's unique ORCID binding contributes once, independent of round count.
+/// Add the amount awarded at first binding once, independent of round count.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    r is Some <==> earned >= 0 && missed >= 0 &&
-        (!orcid_linked || (earned as int - missed as int) < i64::MAX),
-    r matches Some(balance) ==> balance == earned as int - missed as int
-        + (if orcid_linked { 1int } else { 0int }),
-    earned >= 0 && missed > earned as int + (if orcid_linked { 1int } else { 0int })
+    r is Some <==> earned >= 0 && missed >= 0 && orcid_reward >= 0 &&
+        earned as int - missed as int + orcid_reward as int <= i64::MAX,
+    r matches Some(balance) ==> balance == earned as int - missed as int + orcid_reward as int,
+    earned >= 0 && orcid_reward >= 0 && missed > earned as int + orcid_reward as int
         ==> (r matches Some(balance) && balance < 0),
 ))]
-pub(crate) fn balance(earned: i64, missed: i64, orcid_linked: bool) -> Option<i64> {
-    if earned < 0 || missed < 0 {
+pub(crate) fn balance(earned: i64, missed: i64, orcid_reward: i32) -> Option<i64> {
+    if earned < 0 || missed < 0 || orcid_reward < 0 {
         return None;
     }
-    (earned - missed).checked_add(if orcid_linked { 1 } else { 0 })
+    (earned - missed).checked_add(orcid_reward as i64)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -178,18 +177,16 @@ pub(crate) fn submission_limit(standing: Standing, credits: i64) -> i32 {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    fn orcid_slot_threshold(earned: i64, missed: i64)
-        requires earned >= 0, missed >= 0, earned as int - missed as int == 2,
+    fn orcid_slot_threshold(earned: i64, missed: i64, reward: i32)
+        requires earned >= 0, missed >= 0, reward >= 0, earned as int - missed as int == 2,
     {
-        let before = balance(earned, missed, false);
-        let after = balance(earned, missed, true);
-        assert(before == Some(2i64));
-        assert(after == Some(3i64));
-        let old_limit = submission_limit(Standing::Normal, before.unwrap());
-        let normal = submission_limit(Standing::Normal, after.unwrap());
-        let downgraded = submission_limit(Standing::Downgraded, after.unwrap());
-        let banned = submission_limit(Standing::Banned, after.unwrap());
-        assert(old_limit == 1 && normal == 2 && downgraded == 1 && banned == 0);
+        let credits = balance(earned, missed, reward).unwrap();
+        assert(credits == 2 + reward as int);
+        let normal = submission_limit(Standing::Normal, credits);
+        let downgraded = submission_limit(Standing::Downgraded, credits);
+        let banned = submission_limit(Standing::Banned, credits);
+        assert(normal == (if reward == 0 { 1i32 } else { 2i32 }));
+        assert(downgraded == 1 && banned == 0);
     }
 
     // The storage adapter applies Some(delta) by matching this ticket's exact id,

@@ -189,6 +189,21 @@ pub(crate) fn threshold(uses_setting: bool, stored: Option<i32>) -> Option<i32> 
     }
 }
 
+/// Missing settings and legacy receipts share a fixed default. A later
+/// settings change must not reprice a receipt that has no stored amount.
+#[cfg_attr(verus_keep_ghost, verus_spec(value => ensures
+    !present ==> value == Some(100i32),
+    present ==> (value.is_some() == (saved matches Some(n) && n >= 0)),
+    present && value.is_some() ==> value == saved,
+))]
+pub(crate) fn orcid_reward(present: bool, saved: Option<i32>) -> Option<i32> {
+    match (present, saved) {
+        (false, _) => Some(100),
+        (true, Some(n)) if n >= 0 => Some(n),
+        _ => None,
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     (result == Some(true)) == digest_matches,
     (result == Some(false)) == (!digest_matches && !complete && checks == 0),

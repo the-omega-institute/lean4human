@@ -11,7 +11,7 @@ async fn two_replicas_cannot_reassign_an_orcid_or_double_reward_an_account() {
     let (env, db) = mongo_fixture().await;
     let a = Application::new(defaults(), &env).await.unwrap();
     let b = Application::new(defaults(), &env).await.unwrap();
-    assert_eq!(read(&a, "ada").await.unwrap(), None);
+    assert!(read(&a, "ada").await.unwrap().is_none());
     assert!(bind(&a, "ada", "not-an-id").await.is_err());
     let (left, right) = tokio::join!(bind(&a, "ada", FIRST), bind(&b, "grace", FIRST));
     let winner = match (left.unwrap(), right.unwrap()) {
@@ -23,15 +23,29 @@ async fn two_replicas_cannot_reassign_an_orcid_or_double_reward_an_account() {
     assert!(replay.unwrap());
     assert!(!replace.unwrap());
     let recovered = Application::new(defaults(), &env).await.unwrap();
-    assert_eq!(
-        read(&recovered, winner).await.unwrap().as_deref(),
-        Some(FIRST)
-    );
+    let stored = read(&recovered, winner).await.unwrap().unwrap();
+    assert_eq!(stored.orcid, FIRST);
+    assert_eq!(stored.reward, 100);
     let rows = db.collection::<Document>("orcidBindings");
     assert_eq!(rows.count_documents(doc! {}).await.unwrap(), 1);
     let row = rows.find_one(doc! {}).await.unwrap().unwrap();
-    assert_eq!(row.len(), 3);
+    assert_eq!(row.len(), 4);
+    assert_eq!(row.get_i32("reward").unwrap(), 100);
     assert!(row.get_datetime("linkedAt").is_ok());
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn orcid_receipt_rejects_corrupt_amounts() {
+    let (env, db) = mongo_fixture().await;
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let bindings = a.store.durable_collection(COLLECTION);
+    bindings
+        .insert_one(doc! {"_id":"bad","orcid":FIRST,"linkedAt":DateTime::now(),"reward":-1})
+        .await
+        .unwrap();
+    assert!(read(&a, "bad").await.is_err());
     db.drop().await.unwrap();
 }
 
@@ -56,7 +70,9 @@ async fn orcid_receipt_cost_and_cardinality() {
         for (key, id) in &samples {
             let start = Instant::now();
             if phase == "read" {
-                assert_eq!(read(&app, key).await.unwrap().as_ref(), Some(id));
+                let stored = read(&app, key).await.unwrap().unwrap();
+                assert_eq!(&stored.orcid, id);
+                assert_eq!(stored.reward, 100);
             } else {
                 assert!(bind(&app, key, id).await.unwrap());
             }

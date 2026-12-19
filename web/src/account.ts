@@ -94,9 +94,11 @@ export async function requestSession(
   return { ...provider, enabled: true, user: { subject: data.user.subject, name: data.user.name } }
 }
 
+export const orcidReward = z.int32().nonnegative()
 const orcidAccount = z.object({
   enabled: z.boolean(),
   orcid: z.string().regex(/^(?:[0-9]{4}-){3}[0-9]{3}[0-9X]$/).nullable(),
+  reward: orcidReward,
 })
 
 export function readOrcidAccount(subject: string, signal: AbortSignal, request: typeof fetch = fetch) {
@@ -114,12 +116,12 @@ function orcidNotice(marker: string | null) {
   }
 }
 
-export function orcidAccountView({ enabled, orcid }: z.infer<typeof orcidAccount>, locale: Locale, marker: string | null) {
+export function orcidAccountView({ enabled, orcid, reward }: z.infer<typeof orcidAccount>, locale: Locale, marker: string | null) {
   // Only the account read confirms the one-time credit. The callback is a hint.
-  if (orcid) return { kind: 'linked', orcid, href: 'https://orcid.org/' + orcid } as const
+  if (orcid) return { kind: 'linked', orcid, href: 'https://orcid.org/' + orcid, reward } as const
   if (!enabled) return { kind: 'disabled' } as const
   return {
-    kind: 'unlinked', action: '/api/auth/orcid/start?' + new URLSearchParams({ locale }), notice: orcidNotice(marker),
+    kind: 'unlinked', action: '/api/auth/orcid/start?' + new URLSearchParams({ locale }), notice: orcidNotice(marker), reward,
   } as const
 }
 

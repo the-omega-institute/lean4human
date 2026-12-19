@@ -3810,18 +3810,20 @@ async fn personal_balance(app: &App, who: &str) -> (i64, i64) {
 fn orcid_credit_obeys_balance_bounds_and_standing() {
     use crate::publication_policy::assignment::{balance, submission_limit, Standing};
 
-    assert_eq!(balance(0, 0, false), Some(0));
-    assert_eq!(balance(0, 0, true), Some(1));
-    assert_eq!(balance(0, 2, true), Some(-1));
-    assert_eq!(balance(0, i64::MAX, true), Some(1 - i64::MAX));
-    assert_eq!(balance(i64::MAX, 0, false), Some(i64::MAX));
-    assert_eq!(balance(i64::MAX, 0, true), None);
-    assert_eq!(balance(i64::MAX, 1, true), Some(i64::MAX));
-    assert_eq!(balance(-1, 0, true), None);
-    assert_eq!(balance(0, -1, true), None);
+    let max_reward = i64::from(i32::MAX);
+    assert_eq!(balance(0, 0, 0), Some(0));
+    assert_eq!(balance(0, 0, 100), Some(100));
+    assert_eq!(balance(0, 101, 100), Some(-1));
+    assert_eq!(balance(0, i64::MAX, 100), Some(100 - i64::MAX));
+    assert_eq!(balance(i64::MAX, 0, 0), Some(i64::MAX));
+    assert_eq!(balance(i64::MAX, max_reward - 1, i32::MAX), None);
+    assert_eq!(balance(i64::MAX, max_reward, i32::MAX), Some(i64::MAX));
+    assert_eq!(balance(-1, 0, 100), None);
+    assert_eq!(balance(0, -1, 100), None);
+    assert_eq!(balance(0, 0, -1), None);
 
-    let before = balance(4, 2, false).unwrap();
-    let after = balance(4, 2, true).unwrap();
+    let before = balance(4, 2, 0).unwrap();
+    let after = balance(4, 2, 1).unwrap();
     assert_eq!((before, after), (2, 3));
     assert_eq!(submission_limit(Standing::Normal, before), 1);
     assert_eq!(submission_limit(Standing::Normal, after), 2);
@@ -3844,15 +3846,66 @@ async fn orcid_credit_without_rounds_is_private_and_creates_no_honors() {
     assert!(crate::orcid_store::bind(&app, &key, "0000-0002-1825-0097")
         .await
         .unwrap());
-    expected["papers"]["credits"] = json!(1);
+    expected["papers"]["credits"] = json!(100);
+    expected["papers"]["pendingLimit"] = json!(2);
     let (mine, again, honors) = tokio::join!(
         personal_balance(&app, who),
         personal_balance(&app, who),
         expect(&app, M::GET, path, &user, Value::Null, 200)
     );
-    assert_eq!((mine, again), ((1, 1), (1, 1)));
+    assert_eq!((mine, again), ((100, 2), (100, 2)));
     assert_eq!(honors, expected);
     assert_eq!(personal_balance(&app, "other-reader").await, (0, 1));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn orcid_credit_keeps_legacy_and_zero_rewards_after_settings_change() {
+    let (app, _server) = fixture().await;
+    let legacy = auth::account_key("https://issuer.test", "legacy");
+    let zero = auth::account_key("https://issuer.test", "zero");
+    app.store
+        .durable_collection("orcidBindings")
+        .insert_one(doc! {"_id":legacy,"orcid":"0000-0002-1825-0097","linkedAt":DateTime::now()})
+        .await
+        .unwrap();
+    let settings = app.store.durable_collection("settings");
+    settings
+        .insert_one(doc! {"_id":"paper-review","approvalThreshold":3,"orcidReward":0})
+        .await
+        .unwrap();
+    let id = "0000-0001-5109-3700";
+    assert!(crate::orcid_store::bind(&app, &zero, id).await.unwrap());
+    assert_eq!(personal_balance(&app, "legacy").await, (100, 2));
+    assert_eq!(personal_balance(&app, "zero").await, (0, 1));
+
+    settings
+        .update_one(
+            doc! {"_id":"paper-review"},
+            doc! {"$set":{"orcidReward":77}},
+        )
+        .await
+        .unwrap();
+    assert!(crate::orcid_store::bind(&app, &zero, id).await.unwrap());
+    let new = auth::account_key("https://issuer.test", "new");
+    assert!(crate::orcid_store::bind(&app, &new, "0000-0002-1694-233X")
+        .await
+        .unwrap());
+    for (who, credits, limit) in [("legacy", 100, 2), ("zero", 0, 1), ("new", 77, 2)] {
+        assert_eq!(personal_balance(&app, who).await, (credits, limit));
+        let honors = expect(
+            &app,
+            M::GET,
+            "/api/v1/account/honors",
+            &browser(&app, who, None),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(honors["papers"]["credits"], credits);
+        assert_eq!(honors["papers"]["pendingLimit"], limit);
+    }
     app.store.db.drop().await.unwrap();
 }
 
@@ -3882,6 +3935,11 @@ async fn orcid_credit_opens_the_second_slot_for_both_submission_modes() {
     assert_eq!(personal_balance(&app, who).await, (2, 1));
     expect(&app, M::POST, &path, &user, node.clone(), 429).await;
     expect(&app, M::POST, PAPERS, &user, inventory('b'), 429).await;
+    app.store
+        .durable_collection("settings")
+        .insert_one(doc! {"_id":"paper-review","approvalThreshold":3,"orcidReward":1})
+        .await
+        .unwrap();
     assert!(crate::orcid_store::bind(&app, &key, "0000-0002-1825-0097")
         .await
         .unwrap());

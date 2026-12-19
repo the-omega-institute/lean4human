@@ -87,7 +87,7 @@ NyxID 换发时不返回新 ID 令牌。API 将 [UserInfo](https://github.com/Ch
 
 ## 绑定 ORCID
 
-登录后在账号页选择绑定 ORCID。本站只请求 `/authenticate`，按 [ORCID 授权码流程](https://info.orcid.org/documentation/integration-guide/getting-started-with-your-orcid-integration/)确认 iD。每个账号与 iD 只能绑定一次，成功后获得 1 分 Paper 积分。当前不提供换绑。署名与此绑定互相独立。
+登录后在账号页选择绑定 ORCID。本站只请求 `/authenticate`，按 [ORCID 授权码流程](https://info.orcid.org/documentation/integration-guide/getting-started-with-your-orcid-integration/)确认 iD。每个账号与 iD 只能绑定一次，奖励默认 100 分 Paper 积分。管理员可在管理页的 Paper 设置中保存非负整数。0 表示可以绑定但不赠分。当前不提供换绑。署名与此绑定互相独立。
 
 在 API 服务的密钥存储中配置 `ORCID_CLIENT_ID` 与 `ORCID_CLIENT_SECRET`。同一个客户端需登记两个精确的回调地址。
 
@@ -96,7 +96,7 @@ NyxID 换发时不返回新 ID 令牌。API 将 [UserInfo](https://github.com/Ch
 
 同源表单向 `POST /api/auth/orcid/start?locale=zh` 提交当前 subject。服务器用 PUBLIC_BASE_URL 生成回调。MongoDB 的 orcidOAuthStates 存储一次性状态摘要，限发起登录会话在 10 分钟内使用。仅服务端换码，收到的令牌不会保存。账号页根据本人 `GET /api/v1/account/orcid` 的 orcid 和 enabled 显示绑定和授权可用性。
 
-orcidBindings 按 Paper 账号键和规范 iD 分别保证唯一。该记录同时是奖励凭据。回调中断后先刷新账号页，尚未绑定再重新授权。停用客户端可暂停新绑定，保留原记录与积分。恢复数据时一并恢复该集合，不要重发积分。
+orcidBindings 按 Paper 账号键和规范 iD 分别保证唯一。该记录同时是奖励凭据。首次绑定时保存当次读取的奖励，之后改配置不会改变已发奖励。早期没有 reward 字段的记录按 100 分计一次。回调中断后先刷新账号页，尚未绑定再重新授权。停用客户端可暂停新绑定，保留原记录与积分。恢复数据时一并恢复该集合，不要重发积分。
 
 ## 绑定 GitHub 账户
 
