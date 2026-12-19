@@ -302,8 +302,8 @@ pub(crate) async fn receipt(
     response(&row)
 }
 
-// verus-boundary 53aefd4ddc8a5db7fb6b67b467654233ab7c2fcdcd7514fa7fc14676b4e31612 Checks the provided SHA-256 with ring and reads the page tree and encryption metadata through lopdf.
-fn inspect(bytes: &[u8], size: i64, sha: &str) -> Result<i64> {
+// verus-boundary 977a480d285795708f141fac13b47af9f2bf1667ae61f64be698a7326cf16b2b Checks the provided SHA-256 with ring and reads the page tree and encryption metadata through lopdf.
+pub(super) fn inspect(bytes: &[u8], size: i64, sha: &str) -> Result<i64> {
     if size != bytes.len() as i64 || !bytes.starts_with(b"%PDF-") {
         return Err(INVALID);
     }

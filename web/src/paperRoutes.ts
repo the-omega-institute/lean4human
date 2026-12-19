@@ -29,6 +29,7 @@ export type PaperTreeRoute = {
 }
 
 export type PaperRoute = {
+  nominations?: 'open' | 'mine' | 'claimed'
   tree?: PaperTreeRoute
   draft?: { treeId?: string; revision?: number }
   directory?: PaperDirectoryRoute
@@ -68,7 +69,8 @@ export function treePath(tree: PaperTreeRoute, api = false): string {
   return path + (params.size ? '?' + params : '')
 }
 
-export function paperPath({ directory, mine, id, commentId, disposition, from, draft, tree }: PaperRoute): string {
+export function paperPath({ directory, mine, id, commentId, disposition, from, draft, tree, nominations }: PaperRoute): string {
+  if (nominations) return '/papers/nominations' + (nominations === 'open' ? '' : '?view=' + nominations)
   if (tree) return treePath(tree)
   if (draft) return '/papers/mine/drafts' + (draft.treeId ? '/' + draft.treeId : '') + (draft.revision ? '/' + draft.revision : '')
   if (directory) return directoryPath(directory)
@@ -137,6 +139,10 @@ export function parsePaperRoute(path: string, search: string): PaperRoute | null
     return { mine: true, draft: { treeId: draft[1], revision: draft[2] ? Number(draft[2]) : undefined } }
   }
   const params = new URLSearchParams(search)
+  if (path === 'papers/nominations') {
+    const view = params.get('view') ?? 'open'
+    return view === 'open' || view === 'mine' || view === 'claimed' ? { nominations: view } : null
+  }
   const tree = /^papers\/works\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\/trees\/([0-9a-f]{24})\/([1-9]\d*)$/.exec(path)
   if (tree) {
     const [, workId, treeId, version] = tree

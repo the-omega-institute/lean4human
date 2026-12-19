@@ -4,7 +4,128 @@ import { paperHref, paperReturnHref, paperRoundHref, parsePaperRoute, treePath, 
 import { languageLocation } from './locale.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
 import { archiveReading, catalogUrl } from './paperLocations.ts'
+import {
+  prepareNomination, sendNomination, findNomination, nominationPage, canNominate,
+  readPending, rememberPending, nominationError, listNominations,
+} from './paperNominations.ts'
 import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute, discoveryError, submissionCount, submissionPage } from './paperDiscoveryModel.ts'
+
+const nominations = '/api/v1/account/paper-nominations'
+const nominated = { id: 'n1', status: 'nominated', createdAt: 1800000000, expiresAt: 1800604800,
+  doi: '10.1234/alpha', size: null, claimId: null, sha256: null, requestId: null }
+const directoryPage = { available: 1, active: 2, items: [nominated], nextCursor: null }
+
+test('nominations keep the selected list across locales and leave round and draft routes intact', () => {
+  for (const view of ['open', 'mine', 'claimed'] as const) {
+    const path = '/papers/nominations' + (view === 'open' ? '' : '?view=' + view)
+    assert.equal(paperHref('zh', { nominations: view }), '/zh' + path)
+    assert.equal(languageLocation(new URL('https://example.org/zh' + path), 'en'), '/en' + path)
+    assert.deepEqual(parsePaperRoute('papers/nominations', '?view=' + view), { nominations: view })
+  }
+  assert.equal(parsePaperRoute('papers/nominations', '?view=other'), null)
+  assert.equal(paperHref('en', { draft: {} }), '/en/papers/mine/drafts')
+})
+
+test('quota comes from the server and no nomination can inject arguments into a skill', () => {
+  assert.equal(canNominate(undefined), false)
+  assert.equal(canNominate(directoryPage), true)
+  assert.equal(canNominate({ available: 10, active: 3 }), false)
+  assert.equal(canNominate({ available: 0, active: 0 }), false)
+  assert.equal(nominationPage.safeParse(directoryPage).success, true)
+  assert.equal(nominationPage.safeParse({ ...directoryPage, items: [{ ...nominated, id: 'n1\n/goal other' }] }).success, false)
+  assert.equal(nominationPage.safeParse({ ...directoryPage, active: null }).success, false)
+})
+
+test('a lost DOI response is recovered by request ID, even beyond the first page, without a second write', async t => {
+  const pending = await prepareNomination({ doi: ' 10.1234/alpha ' })
+  assert.match(pending.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  const store = new Map<string, string>()
+  const storage = { getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, value) },
+    removeItem: (key: string) => { store.delete(key) } }
+  rememberPending('me/a', pending, storage)
+  assert.equal(readPending('me/b', storage), undefined)
+  const restored = readPending('me/a', storage)!
+  assert.deepEqual(restored, pending)
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (path: string, options: RequestInit) => {
+    assert.equal(options.credentials, 'same-origin')
+    assert.equal(new Headers(options.headers).get('X-Chrono-Expected-Subject'), 'me%2Fa')
+    calls.push((options.method ?? 'GET') + ' ' + path)
+    if (options.method === 'POST') {
+      assert.deepEqual(JSON.parse(String(options.body)), { requestId: pending.requestId, doi: nominated.doi })
+      throw new TypeError('connection lost')
+    }
+    return Response.json(calls.length === 2 ? { ...directoryPage, nextCursor: 'n 2' }
+      : { ...directoryPage, items: [{ ...nominated, requestId: pending.requestId }] })
+  })
+  await assert.rejects(sendNomination('me/a', restored), /connection lost/)
+  const receipt = await findNomination('me/a', restored)
+  assert.equal(receipt?.id, 'n1')
+  assert.deepEqual(calls, ['POST ' + nominations, 'GET ' + nominations + '?view=mine', 'GET ' + nominations + '?view=mine&before=n+2'])
+  rememberPending('me/a', undefined, storage)
+  assert.equal(readPending('me/a', storage), undefined)
+})
+
+test('DOI links keep the original identifier across retries and conflicting receipts never confirm a write', async t => {
+  const original = await prepareNomination({ doi: 'https://dx.doi.org/10.1234/Mixed.Case#section' })
+  assert.ok('doi' in original)
+  assert.equal(original.doi, '10.1234/Mixed.Case')
+  await assert.rejects(prepareNomination({ doi: 'https://notdoi.org/10.1234/Mixed.Case' }), /nominationDoi/)
+  const writes: string[] = []
+  const receipt = { ...nominated, requestId: original.requestId }
+  t.mock.method(globalThis, 'fetch', async (path: string, options: RequestInit) => {
+    if (path === nominations + '?view=mine') return Response.json({ ...directoryPage, items: [] })
+    assert.equal(path, nominations)
+    writes.push(String(options.body))
+    if (writes.length === 1) throw new TypeError('offline')
+    return Response.json({ ...receipt, doi: original.doi.toLowerCase() })
+  })
+  await assert.rejects(sendNomination('owner', original), /offline/)
+  assert.equal(await findNomination('owner', original), undefined)
+  assert.equal((await sendNomination('owner', original)).requestId, original.requestId)
+  assert.deepEqual(writes, [JSON.stringify(original), JSON.stringify(original)])
+  await assert.rejects(sendNomination('owner', { ...original, doi: nominated.doi }), /nominationMismatch/)
+})
+
+test('PDF nomination requires explicit consent and the same bytes on replay, with no request on validation errors', async t => {
+  const file = new File(['%PDF-1.7\nfirst'], 'source.pdf')
+  const other = new File(['%PDF-1.7\nother'], 'source.pdf')
+  const upload = t.mock.method(globalThis, 'fetch', async (path: string, options: RequestInit) => {
+    assert.equal(path, nominations + '/pdf/' + pending.requestId + '?authorized=true')
+    assert.equal(options.method, 'PUT')
+    assert.equal(options.body, file)
+    assert.equal(new Headers(options.headers).get('Content-Type'), 'application/pdf')
+    return Response.json({ ...nominated, doi: null, ...pending })
+  })
+  await assert.rejects(prepareNomination({ file, authorized: false }), /nominationConsent/)
+  await assert.rejects(prepareNomination({ file: new File(['other'], 'bad.pdf'), authorized: true }), /pdfError/)
+  const large = new File(['%PDF-', new Uint8Array(12 * 1024 * 1024)], 'large.pdf')
+  await assert.rejects(prepareNomination({ file: large, authorized: true }), /nominationSize/)
+  const maximum = new File([large.slice(0, 12 * 1024 * 1024)], 'maximum.pdf')
+  assert.ok('sha256' in await prepareNomination({ file: maximum, authorized: true }))
+  const pending = await prepareNomination({ file, authorized: true })
+  assert.ok('sha256' in pending)
+  assert.match(pending.sha256, /^[a-f0-9]{64}$/)
+  await assert.rejects(sendNomination('me', pending, { file: other, authorized: true }), /pdfMismatch/)
+  await assert.rejects(sendNomination('me', pending, { file, authorized: false }), /nominationConsent/)
+  assert.equal(upload.mock.callCount(), 0)
+  assert.equal((await sendNomination('me', pending, { file, authorized: true })).id, 'n1')
+  assert.equal(upload.mock.callCount(), 1)
+})
+
+test('the nomination list does not treat access loss, conflict or throttling as empty results', async t => {
+  for (const [status, error, key] of [[401, 'unauthorized', 'nominationAccess'], [403, 'paper_participation_restricted', 'paper_participation_restricted'],
+    [409, 'account_changed', 'nominationAccess'], [409, 'nomination_conflict', 'nomination_conflict'],
+    [429, 'nomination_limit', 'nomination_limit']] as const) {
+    const request = t.mock.method(globalThis, 'fetch', async (path: string) => {
+      assert.equal(path, nominations + '?view=claimed')
+      return Response.json({ error }, { status })
+    })
+    await assert.rejects(listNominations('owner', 'claimed'), err => nominationError(err) === key)
+    request.mock.restore()
+  }
+})
 
 test('an unavailable text index is distinct from an invalid query or an empty page', () => {
   const copy = {discoverIndexUnavailable:'index', discoverInvalid:'invalid', unavailable:'retry'}

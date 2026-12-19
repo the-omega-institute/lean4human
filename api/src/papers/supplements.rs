@@ -334,8 +334,8 @@ struct Record {
     receipt: SupplementReceipt,
 }
 
-// verus-boundary e661bdc9a7db364aabd8c06ff1f989fa89bbd1057a06137cb6fa5f8cd894f821 Parses DOI spellings and passes the resolver URL to work_sources::identity and verified doi_identifier.
-fn doi(raw: &str) -> Option<String> {
+// verus-boundary 36105fb2e85cb955d16a1a3493626cc104282a8081ea7642a2cfa062f7ed6c6b Parses DOI spellings and passes the resolver URL to work_sources::identity and verified doi_identifier.
+pub(super) fn doi(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if !checked_text(raw, 2048) || raw.contains(char::is_control) {
         return None;

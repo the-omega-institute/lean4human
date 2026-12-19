@@ -227,6 +227,9 @@
   .paper-directory-nav a { gap: .25rem; }
 }
 .paper-directory-nav a[aria-current=page] { color: var(--text-accent); border-bottom: 2px solid currentColor; font-weight: 650; }
+@media (max-width: 32rem) {
+  .paper-directory-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 .5rem; }
+}
 .work-search label { display: block; margin-block-end: .4rem; font-weight: 600; }
 .work-search-field {
   display: flex; align-items: center; gap: .75rem; padding: .3rem .3rem .3rem .9rem;
