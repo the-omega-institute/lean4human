@@ -330,7 +330,18 @@
   .work-file-links:has(select) { width: 100%; }
   .work-file select { flex: 1; max-width: none; }
 }
-#work-problems, #work-rounds { scroll-margin-block-start: 6rem; }
+#work-problems, #work-rounds, #work-entries { scroll-margin-block-start: 6rem; }
+.work-editions { border-block-start: 1px solid var(--line); }
+.work-editions a {
+  display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: baseline;
+  padding: .75rem; border-block-end: 1px solid var(--line);
+}
+.work-editions a > span:first-child { flex: 1 1 20rem; }
+.work-editions a[aria-current] { box-shadow: inset 3px 0 var(--text-accent); background: var(--panel); }
+.work-editions a:hover > span:first-child { text-decoration: underline; }
+.papers-page details.work-preview { margin-block: .5rem; }
+.work-preview > summary { width: fit-content; padding-block: .45rem; color: var(--text-accent); }
+.work-preview > summary:hover { text-decoration: underline; }
 @media (max-width: 36rem) {
   .paper-observation { margin-inline-start: 0; }
   .paper-progress-strip a { min-height: 2rem; }

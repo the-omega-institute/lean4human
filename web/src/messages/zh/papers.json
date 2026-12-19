@@ -317,6 +317,8 @@
   "allRounds": "全部轮次",
   "noRounds": "当前筛选下没有公开轮次。",
   "publicRounds": "公开投稿轮次",
+  "workInventory": "论文清单",
+  "inventoryUnavailable": "当前页没有找到所选的公开稿件。",
   "reviewActivity": "全站核验 Agent",
   "reviewUnique": "按账号去重",
   "reviewRecent": "近 {seconds} 秒活跃",

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, paperRoundHref, parsePaperRoute, treePath, workStatusHref, type PaperDirectoryRoute } from './paperRoutes.ts'
+import { readingFragment, readingTarget } from './paperLocations.ts'
 import { languageLocation } from './locale.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
 import { archiveReading, catalogUrl } from './paperLocations.ts'
@@ -304,6 +305,41 @@ test('tree reading preserves version, filters and catalog origin while requestin
 const fixedRoot = { id: '6b255177c8f55fc100df2112', workId: 'arxiv.1', treeId: '6b254e86469d6f21fd1aab6c',
   revision: 12, title: 'Article', status: 'pending' }
 const wholeRound = { id: '6b255177c8f55fc100df2111', title: 'Article', status: 'pending', pointCount: 3 }
+
+test('work reading keeps the edition, chapter, filters and both cursors on the work URL', () => {
+  const path = 'papers/works/' + fixedRoot.workId
+  const query = '?q=Lie&status=proved&problemCursor=p&treeCursor=t&roundCursor=t&submission=' + fixedRoot.id
+    + '&node=intro&after=20&pending=false&disposition=create'
+  const page = parsePaperRoute(path, query)!
+  assert.equal(paperHref('en', page).split('?')[0], '/en/' + path)
+  assert.deepEqual(new URLSearchParams(paperHref('en', page).split('?')[1]).toString().split('&').sort(),
+    query.slice(1).split('&').sort())
+  const point = parsePaperRoute(path, '?submission=' + fixedRoot.id + '&point=p03')!
+  assert.equal(paperHref('zh', point), '/zh/' + path + '?submission=' + fixedRoot.id + '&point=p03')
+  for (const bad of ['?submission=bad', '?submission=' + fixedRoot.id + '&node=../', query + 'x']) {
+    assert.equal(parsePaperRoute(path, bad), null)
+  }
+})
+
+test('work PDF and pinned chapter only resolve their own annotation even with identical IDs', () => {
+  for (const chapter of [false, true]) {
+    const hash = readingFragment(chapter) + 'p1'
+    assert.equal(readingTarget(hash, chapter), 'p1')
+    assert.equal(readingTarget(hash, !chapter), '')
+    assert.equal(readingTarget('#work-entries', chapter), '')
+  }
+})
+
+test('only a visible submission on this work page can supply its inline reader', () => {
+  const work = { id: fixedRoot.workId, title: 'Article', sourceUrl: null, identityConfirmed: true, roundCount: 1, treeCount: 1,
+    problemCounts: { unproved: 3, proved: 1, disproved: 1, unknown: 0 } }
+  const data = paperWorkDetail.parse({ work, trees: [fixedRoot], rounds: [wholeRound], problems: [],
+    nextProblemCursor: null, nextRoundCursor: null })
+  assert.equal(submissionPage(data).selected?.id, fixedRoot.id)
+  assert.equal(submissionPage(data, wholeRound.id).selected?.id, wholeRound.id)
+  assert.equal(submissionPage(data, 'f'.repeat(24)).selected, undefined)
+  assert.equal(submissionPage({ ...data, trees: [], rounds: [] }).selected, undefined)
+})
 
 test('story and leaderboard links open the pinned version or the original whole round', () => {
   const [root, whole] = paperList.parse({ papers: [fixedRoot, wholeRound], nextCursor: null }).papers

@@ -257,6 +257,14 @@ function CatalogRow({ problem, locale, filters }: {
   </li>
 }
 
+export function WorkProblem({ locale, id, title }: { locale: Locale; id: string; title: string }) {
+  const [opened, setOpened] = useState(false)
+  return <details className="work-preview" onToggle={event => { if (event.currentTarget.open) setOpened(true) }}>
+    <summary>{title}</summary>
+    {opened && <ProblemPreview locale={locale} identifier={id} />}
+  </details>
+}
+
 function ProblemPreview({ locale, identifier }: { locale: Locale; identifier: string }) {
   const t = messages(locale, 'problems')
   const [load] = useState(() => (signal: AbortSignal) => readProblem(locale, identifier, signal))

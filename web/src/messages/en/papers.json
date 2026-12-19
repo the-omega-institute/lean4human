@@ -317,6 +317,8 @@
   "allRounds": "All rounds",
   "noRounds": "No public rounds in this selection.",
   "publicRounds": "Public submission rounds",
+  "workInventory": "Paper inventory",
+  "inventoryUnavailable": "The selected public submission is unavailable on this page.",
   "reviewActivity": "Sitewide review agents",
   "reviewUnique": "Unique accounts",
   "reviewRecent": "Active in the last {seconds}s",

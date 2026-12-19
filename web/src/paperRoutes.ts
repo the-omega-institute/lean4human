@@ -17,14 +17,19 @@ function discoverySelection(params: URLSearchParams) {
   return { discovery: fields.toString() }
 }
 
+type ReadingPosition = {
+  node?: string; point?: string; after?: number
+  disposition?: DispositionKind; pending?: 'true' | 'false'
+}
+
 export type PaperDirectoryRoute =
   | { view: 'works'; q?: string; cursor?: string; discovery?: string }
   | { view: 'rounds'; status?: typeof roundStatuses[number]; before?: string }
-  | { view: 'work'; workId: string; status?: typeof workProblemStatuses[number]; problemCursor?: string; roundCursor?: string; treeCursor?: string; q?: string; cursor?: string; discovery?: string }
+  | { view: 'work'; workId: string; status?: typeof workProblemStatuses[number]; problemCursor?: string; roundCursor?: string; treeCursor?: string; q?: string; cursor?: string; discovery?: string
+      reading?: ReadingPosition & { submission: string } }
 
-export type PaperTreeRoute = {
-  workId: string; treeId: string; revision: number; node?: string; point?: string; after?: number
-  disposition?: DispositionKind; pending?: 'true' | 'false'
+export type PaperTreeRoute = ReadingPosition & {
+  workId: string; treeId: string; revision: number
   from?: Extract<PaperDirectoryRoute, { view: 'work' | 'rounds' }>
 }
 
@@ -45,7 +50,10 @@ function directoryPath(route: PaperDirectoryRoute): string {
   const path = route.view === 'rounds' ? '/papers/rounds'
     : route.view === 'work' ? '/papers/works/' + encodeURIComponent(route.workId) : '/papers'
   for (const [key, value] of Object.entries(route)) {
-    if (key === 'discovery' && value !== undefined) {
+    if (typeof value === 'object') {
+      params.set('submission', value.submission)
+      writePosition(params, value)
+    } else if (key === 'discovery' && value !== undefined) {
       params.set('discover','1')
       for (const [field, entry] of new URLSearchParams(value)) if (discoveryFields.has(field)) params.append(field, entry)
     } else if (value && key !== 'view' && key !== 'workId') params.set(key, value)
@@ -54,10 +62,7 @@ function directoryPath(route: PaperDirectoryRoute): string {
   return path + (query ? '?' + query : '')
 }
 
-export function treePath(tree: PaperTreeRoute, api = false): string {
-  const prefix = api ? '/api/v1/paper-works/' : '/papers/works/'
-  const path = prefix + encodeURIComponent(tree.workId) + '/trees/' + tree.treeId + '/' + tree.revision
-  const params = new URLSearchParams()
+function writePosition(params: URLSearchParams, tree: ReadingPosition) {
   if (tree.point) params.set('point', tree.point)
   else {
     if (tree.node) params.set('node', tree.node)
@@ -65,6 +70,13 @@ export function treePath(tree: PaperTreeRoute, api = false): string {
   }
   if (tree.disposition) params.set('disposition', tree.disposition)
   if (tree.pending) params.set('pending', tree.pending)
+}
+
+export function treePath(tree: PaperTreeRoute, api = false): string {
+  const prefix = api ? '/api/v1/paper-works/' : '/papers/works/'
+  const path = prefix + encodeURIComponent(tree.workId) + '/trees/' + tree.treeId + '/' + tree.revision
+  const params = new URLSearchParams()
+  writePosition(params, tree)
   if (!api && tree.from) params.set('from', directoryPath(tree.from))
   return path + (params.size ? '?' + params : '')
 }
@@ -114,6 +126,19 @@ export function paperReturnHref(locale: Locale, route: PaperRoute) {
   return paperHref(locale, { mine: route.mine })
 }
 
+function readPosition(params: URLSearchParams): ReadingPosition | null {
+  const node = params.get('node') ?? undefined
+  const point = params.get('point') ?? undefined
+  const after = Number(params.get('after') ?? 0)
+  const pending = params.get('pending') ?? undefined
+  const disposition = dispositions.find(kind => kind === params.get('disposition'))
+  if (!Number.isSafeInteger(after) || after < 0
+    || [node, point].some(v => v !== undefined && !/^[A-Za-z0-9_-]{1,96}$/.test(v))
+    || (pending !== undefined && pending !== 'true' && pending !== 'false')
+    || (params.has('disposition') && !disposition)) return null
+  return { node, point, after: after || undefined, disposition, pending }
+}
+
 function parseDirectory(path: string, params: URLSearchParams): PaperRoute | null {
   if (path === 'papers/rounds') {
     const status = roundStatuses.find(value => value === params.get('status'))
@@ -124,7 +149,11 @@ function parseDirectory(path: string, params: URLSearchParams): PaperRoute | nul
   if (work) {
     const status = workProblemStatuses.find(value => value === params.get('status'))
     if (params.has('status') && !status) return null
+    const submission = params.get('submission')
+    const position = submission && readPosition(params)
+    if (submission !== null && (!/^[a-f\d]{24}$/.test(submission) || !position)) return null
     return { directory: { view: 'work', workId: work[1], status, ...discoverySelection(params),
+      ...(submission && position && { reading: { submission, ...position } }),
       treeCursor: params.get('treeCursor') || undefined,
       problemCursor: params.get('problemCursor') || undefined, roundCursor: params.get('roundCursor') || undefined,
       q: params.get('q')?.trim() || undefined, cursor: params.get('cursor') || undefined } }
@@ -147,19 +176,12 @@ export function parsePaperRoute(path: string, search: string): PaperRoute | null
   if (tree) {
     const [, workId, treeId, version] = tree
     const revision = Number(version)
-    const node = params.get('node') ?? undefined
-    const point = params.get('point') ?? undefined
-    const after = Number(params.get('after') ?? 0)
-    const pending = params.get('pending') ?? undefined
-    const disposition = dispositions.find(kind => kind === params.get('disposition'))
-    if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(after) || after < 0
-      || [node, point].some(v => v !== undefined && !/^[A-Za-z0-9_-]{1,96}$/.test(v))
-      || (pending !== undefined && pending !== 'true' && pending !== 'false')
-      || (params.has('disposition') && !disposition)) return null
+    const position = readPosition(params)
+    if (!Number.isSafeInteger(revision) || !position) return null
     const [source, filters] = params.get('from')?.split('?', 2) ?? []
     const directory = source?.startsWith('/') ? parseDirectory(source.slice(1), new URLSearchParams(filters))?.directory : undefined
     const from = directory?.view === 'rounds' || (directory?.view === 'work' && directory.workId === workId) ? directory : undefined
-    return { tree: { workId, treeId, revision, node, point, after: after || undefined, disposition, pending, from } }
+    return { tree: { workId, treeId, revision, ...position, from } }
   }
   if (path === 'papers/rounds' || path.startsWith('papers/works/')) return parseDirectory(path, params)
   if (path === 'papers' && !params.has('id') && !params.has('view') && (params.has('q') || params.has('cursor') || params.get('discover') === '1')) {
