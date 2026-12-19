@@ -137,3 +137,16 @@ pub(crate) fn orcid_step(state: u8, digit: u8) -> Option<u8> {
 pub(crate) fn orcid_check(state: u8, check: u8) -> bool {
     state < 11 && check <= 10 && check == (12 - state) % 11
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == match stored {
+        Some(value) => value@ == requested@,
+        None => false,
+    },
+))]
+pub(crate) fn orcid_pair(stored: Option<&String>, requested: &String) -> bool {
+    match stored {
+        Some(value) => String::eq(value, requested),
+        None => false,
+    }
+}

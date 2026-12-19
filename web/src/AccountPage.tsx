@@ -4,6 +4,7 @@ import { authNotice, cliServicePrompt, githubNotice, signInHref, type GitHubAcco
 import { SkillInvocation } from './SkillInvocation'
 import { AccountHonors } from './AccountHonors'
 import { GitHubAccount } from './GitHubAccount'
+import { OrcidAccount } from './OrcidAccount'
 import { AccountOrganization } from './ResearchOrganizationPages'
 import type { AppConfig } from './config'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -51,12 +52,15 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
 
   useEffect(() => {
     const url = new URL(location.href)
-    if (url.searchParams.has('auth') || url.searchParams.has('github')) {
+    // The ORCID section captures the marker when the session first resolves.
+    const clearOrcid = (session || error) && url.searchParams.has('orcid')
+    if (url.searchParams.has('auth') || url.searchParams.has('github') || clearOrcid) {
       url.searchParams.delete('auth')
       url.searchParams.delete('github')
+      if (clearOrcid) url.searchParams.delete('orcid')
       history.replaceState(history.state, '', url)
     }
-  }, [])
+  }, [session, error])
 
   async function logout() {
     if (!session?.user) return
@@ -102,6 +106,8 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
         {identityDescription}
       </div>
       {sessionAction}
+      {account.confirmedSubject && <OrcidAccount key={account.confirmedSubject} locale={locale}
+        subject={account.confirmedSubject} refreshSession={account.refresh} />}
     </section>
     {/* Like the GitHub card, private honors stay hidden while the session is rechecked. */}
     {session?.user && !error && !account.checkingSession && !leaving && <AccountHonors key={session.user.subject} locale={locale}

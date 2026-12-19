@@ -85,6 +85,19 @@ NyxID 换发时不返回新 ID 令牌。API 将 [UserInfo](https://github.com/Ch
 
 你在账户页点击「添加到我的 NyxID」时，API 也使用这份授权核对个人连接，并按需申请托管确认链接。[服务目录登记](README.zh.md#为个人用户开放添加入口)
 
+## 绑定 ORCID
+
+登录后在账号页选择绑定 ORCID。本站只请求 `/authenticate`，按 [ORCID 授权码流程](https://info.orcid.org/documentation/integration-guide/getting-started-with-your-orcid-integration/)确认 iD。每个账号与 iD 只能绑定一次，成功后获得 1 分 Paper 积分。当前不提供换绑。署名与此绑定互相独立。
+
+在 API 服务的密钥存储中配置 `ORCID_CLIENT_ID` 与 `ORCID_CLIENT_SECRET`。同一个客户端需登记两个精确的回调地址。
+
+- 主站使用 `https://lean4human.org/api/auth/orcid/callback`
+- 预发布使用 `https://just-for-staging.lean4human.org/api/auth/orcid/callback`
+
+同源表单向 `POST /api/auth/orcid/start?locale=zh` 提交当前 subject。服务器用 PUBLIC_BASE_URL 生成回调。MongoDB 的 orcidOAuthStates 存储一次性状态摘要，限发起登录会话在 10 分钟内使用。仅服务端换码，收到的令牌不会保存。账号页根据本人 `GET /api/v1/account/orcid` 的 orcid 和 enabled 显示绑定和授权可用性。
+
+orcidBindings 按 Paper 账号键和规范 iD 分别保证唯一。该记录同时是奖励凭据。回调中断后先刷新账号页，尚未绑定再重新授权。停用客户端可暂停新绑定，保留原记录与积分。恢复数据时一并恢复该集合，不要重发积分。
+
 ## 绑定 GitHub 账户
 
 将 GitHub App 的回调配置为 `PUBLIC_BASE_URL/api/auth/github/callback`，与 NyxID 登录使用相同来源。在 API 服务上设置 `GITHUB_APP_CLIENT_ID`，从部署密钥存储注入 `GITHUB_APP_CLIENT_SECRET`。API 通过 [GitHub App 用户授权](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) 取得令牌，并用 `GET /user` 核对账户。

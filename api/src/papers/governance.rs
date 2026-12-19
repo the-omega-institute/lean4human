@@ -119,26 +119,36 @@ pub(in crate::papers) fn round_credits(key: &str, now: DateTime) -> RoundCredits
 }
 
 /// Moving an expired ticket into its per-account count is atomic on the round.
-// verus-boundary c97d01b65859cd203c1cba9d1c7295c25685cc106bdd8984564ab2bf6be873ab Aggregates earned and missed receipts from MongoDB and applies the verified balance calculation.
-pub(in crate::papers) async fn credits(rounds: &Collection<Document>, key: &str) -> Result<i64> {
+// verus-boundary 6c6a811f7d94881682b5ddaea81067f765a878be9d94308cc422f7af3505fae8 Aggregates earned and missed receipts from MongoDB and applies the verified balance calculation.
+pub(in crate::papers) async fn credits(a: &App, key: &str) -> Result<i64> {
     let facts = round_credits(key, DateTime::now());
     let earned = doc! {"$cond":[facts.earned,1_i64,0_i64]};
-    let mut totals = rounds
+    let mut totals = collection(a)
+        .await?
         .aggregate([
             doc! {"$match":{"$or":facts.matches}},
             doc! {"$group":{"_id":null,"earned":{"$sum":earned},"missed":{"$sum":facts.missed}}},
         ])
         .await?;
-    totals
-        .try_next()
-        .await?
-        .map(|row| {
-            let earned = row.get_i64("earned").map_err(|_| DATA)?;
-            let missed = row.get_i64("missed").map_err(|_| DATA)?;
-            policy::balance(earned, missed).ok_or(DATA)
-        })
-        .transpose()
-        .map(|balance| balance.unwrap_or(0))
+    let (earned, missed) = match totals.try_next().await? {
+        Some(row) => (
+            row.get_i64("earned").map_err(|_| DATA)?,
+            row.get_i64("missed").map_err(|_| DATA)?,
+        ),
+        None => (0, 0),
+    };
+    account_balance(a, key, earned, missed).await
+}
+
+// verus-boundary 6d65bcd9f03c0d9d9aa248b4c0db230770711a154b41b7b066bc50456115be5f Reads the durable ORCID credit receipt and passes its presence with round totals to assignment::balance.
+pub(in crate::papers) async fn account_balance(
+    a: &App,
+    key: &str,
+    earned: i64,
+    missed: i64,
+) -> Result<i64> {
+    let linked = crate::orcid_store::read(a, key).await?.is_some();
+    policy::balance(earned, missed, linked).ok_or(DATA)
 }
 
 // verus-boundary 8409952dd52ed1e5e6cd622ac3fa78fe4d6cf77a4b41960d2d15865b7390c1ba Reads current governance standing and forwards it with the account's credits to limit_for.

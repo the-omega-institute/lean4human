@@ -20,6 +20,8 @@ mod ingress;
 mod leaderboard;
 mod live;
 mod logging;
+mod orcid;
+mod orcid_store;
 mod pagination;
 mod paper_dispatch;
 mod papers;
@@ -175,6 +177,7 @@ pub struct Application {
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
     github: github::GitHub,
+    orcid: orcid::Orcid,
     org_base: url::Url,
     organization_id: Option<String>,
     actions: &'static [&'static permissions::Action],
@@ -193,7 +196,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 1ccd3e34487a26b7a555722f518175d91b73efaaf04d2df001fe2c62f22a024a Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
+    // verus-boundary 31014f2c6b14028143b9004eeb8ef39824fa8be36e9741c22ad047bd3834f8cd Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -238,6 +241,7 @@ impl Application {
         );
         let github =
             github::GitHub::new(env, browser.as_ref(), &store.db).map_err(|_| "github_config")?;
+        let orcid = orcid::Orcid::new(env, browser.as_ref()).map_err(|_| "orcid_config")?;
         match organization_config {
             OrganizationConfig::ScopeMismatch => return Err("organization_scope_mismatch"),
             OrganizationConfig::InvalidOrganization => return Err("organization_id"),
@@ -299,6 +303,7 @@ impl Application {
             actor_network,
             browser,
             github,
+            orcid,
             org_base,
             organization_id,
             actions: permissions::ACTIONS,
@@ -346,12 +351,13 @@ impl Application {
         Ok(app)
     }
 }
-// verus-boundary df2612755fe927565d28d260312013ca0502fe0296bb3639c89f68e61f2b74c5 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 50623b8721f05297d4c91d09a636d16245b3898a14f1d9ac9622bac142bb6a08 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = Router::new()
         .route("/api/auth/nyxid/session", get(auth::session))
         .route("/api/auth/nyxid/service", post(auth::service_setup::start))
         .merge(github::routes())
+        .merge(orcid::routes())
         .merge(research_org::routes())
         .merge(discussions::routes())
         .merge(agent_disclosures::routes())

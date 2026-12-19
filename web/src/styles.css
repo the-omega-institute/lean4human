@@ -200,6 +200,7 @@ button, a { touch-action: manipulation; }
 .identity-summary h2 { font-size: var(--section-title); font-weight: 600; letter-spacing: -.035em; line-height: 1.2; }
 .identity-summary p { color: var(--muted); margin-top: 4px; max-width: 58ch; }
 .account-identity > :is(a, button) { justify-self: start; }
+.account-identity > .account-card { grid-column: 1 / -1; border-top: 1px solid var(--line); padding: 14px 0 0; }
 .identity-summary .account-details { display: flex; flex-wrap: wrap; width: auto; gap: 2px 10px; padding: 0; margin-top: 6px; border: 0; background: transparent; font-size: .8125rem; }
 .account-organization { display: flex; align-items: center; gap: 12px; padding: clamp(14px, 1.5vw, 20px); }
 .account-organization:hover { background: var(--panel-raised); }
