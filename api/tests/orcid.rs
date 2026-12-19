@@ -214,10 +214,10 @@ async fn one_exchange_across_replicas_and_recoverable_status() {
     let (status, headers, data) = call(&b, Method::GET, STATUS, ada.clone(), Value::Null).await;
     assert_eq!(status, 200);
     assert_eq!(headers["cache-control"], "no-store");
-    assert_eq!(data, json!({"enabled":true,"orcid":ID}));
+    assert_eq!(data, json!({"enabled":true,"orcid":ID,"reward":100}));
     assert_eq!(
         expect(&a, Method::GET, STATUS, &other, Value::Null, 200).await,
-        json!({"enabled":true,"orcid":null})
+        json!({"enabled":true,"orcid":null,"reward":100})
     );
     let response = submit(&a, &other, "subject=other").await;
     let url = Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
@@ -230,7 +230,7 @@ async fn one_exchange_across_replicas_and_recoverable_status() {
     let disabled = Application::new(defaults(), &env).await.unwrap();
     assert_eq!(
         expect(&disabled, Method::GET, STATUS, &relogin, Value::Null, 200).await,
-        json!({"enabled":false,"orcid":ID})
+        json!({"enabled":false,"orcid":ID,"reward":100})
     );
 }
 
@@ -305,6 +305,6 @@ async fn invalid_callbacks_do_not_bind_or_replay() {
     assert_eq!(calls.load(Ordering::SeqCst), 10);
     assert_eq!(
         expect(&a, Method::GET, STATUS, &ada, Value::Null, 200).await,
-        json!({"enabled":true,"orcid":null})
+        json!({"enabled":true,"orcid":null,"reward":100})
     );
 }

@@ -6251,7 +6251,26 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     );
     let paper_settings = "/api/v1/admin/papers/settings";
     let initial = expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await;
-    assert_eq!(initial, json!({"approvalThreshold":3}));
+    assert_eq!(initial, json!({"approvalThreshold":3,"orcidReward":100}));
+    let gift = json!({"orcidReward":0});
+    expect(&app, M::PUT, paper_settings, &bob, gift.clone(), 403).await;
+    expect(
+        &app,
+        M::PUT,
+        paper_settings,
+        &alice,
+        json!({"orcidReward":-1}),
+        400,
+    )
+    .await;
+    assert_eq!(
+        expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await,
+        initial
+    );
+    assert_eq!(
+        expect(&app, M::PUT, paper_settings, &alice, gift, 200).await,
+        json!({"approvalThreshold":3,"orcidReward":0})
+    );
     let threshold = json!({"approvalThreshold":4});
     expect(&app, M::PUT, paper_settings, &bob, threshold.clone(), 403).await;
     let mut switched = alice.clone();
@@ -6276,11 +6295,24 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     .await;
     assert_eq!(
         expect(&app, M::PUT, paper_settings, &alice, threshold.clone(), 200).await,
-        threshold
+        json!({"approvalThreshold":4,"orcidReward":0})
+    );
+    let updated = json!({"approvalThreshold":4,"orcidReward":75});
+    assert_eq!(
+        expect(
+            &app,
+            M::PUT,
+            paper_settings,
+            &alice,
+            json!({"orcidReward":75}),
+            200
+        )
+        .await,
+        updated
     );
     assert_eq!(
         expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await,
-        threshold
+        updated
     );
     check_admin_paper_overview(&app, &alice, &bob, &switched).await;
     check_admin_dispatch(&app, &alice, &bob, &switched).await;

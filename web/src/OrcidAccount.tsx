@@ -56,11 +56,11 @@ export function OrcidAccount({ locale, subject, refreshSession }: {
         <a className="secondary-button" href={view.href} target="_blank" rel="noreferrer">
           <BadgeCheck size={16} aria-hidden="true" /><bdi translate="no">{view.orcid}</bdi><ArrowUpRight size={14} aria-hidden="true" />
         </a>
-        <p role="status">{copy.orcidCredited}</p>
+        <p role="status">{copy.orcidCredited.replace('{count}', view.reward.toLocaleString(locale))}</p>
       </>}
       {view?.kind === 'unlinked' && <>
         {view.notice && <p role="status">{copy[view.notice]}</p>}
-        <p id="orcid-terms">{copy.orcidTerms}</p>
+        <p id="orcid-terms">{copy.orcidTerms.replace('{count}', view.reward.toLocaleString(locale))}</p>
         <form className="account-links" method="post" action={view.action}>
           <input type="hidden" name="subject" value={subject} />
           <button className="primary-button" type="submit" aria-describedby="orcid-terms">

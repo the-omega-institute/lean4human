@@ -87,12 +87,19 @@
   "action.problem.publish": "发布或恢复题目",
   "action.problem.review": "审核已固定的题目命题",
   "action.proof.review": "复核并合入已验证的证明",
-  "paperReview": "论文核验设置",
+  "paperSettings": "论文设置",
+  "paperSettingCurrent": "当前已保存的值为 {count}。",
   "thresholdLabel": "新版本所需的独立支持票数",
   "thresholdSave": "保存票数",
   "thresholdSaved": "已保存。之后创建的版本需要 {count} 份独立支持。",
-  "thresholdUnavailable": "无法确认本站当前的默认票数。",
-  "thresholdReload": "重新读取核验规则",
+  "thresholdInvalid": "请输入 1 到 2147483647 之间的整数。",
   "thresholdScope": "每个版本在创建时锁定所需票数。这项设置适用于之后创建的版本。",
-  "loadingThreshold": "正在读取默认票数…"
+  "orcidRewardLabel": "首次绑定 ORCID 的奖励（论文积分）",
+  "orcidRewardScope": "默认 100 分。调整只对之后的首次绑定生效，已发积分不变。设为 0 仍可绑定。",
+  "orcidRewardSave": "保存奖励",
+  "orcidRewardSaved": "已保存。之后首次绑定 ORCID 的奖励为 {count} 分。",
+  "orcidRewardInvalid": "请输入 0 到 2147483647 之间的整数。",
+  "paperSettingsUnavailable": "无法确认当前论文设置，请重新读取后核对。",
+  "paperSettingsReload": "重新读取论文设置",
+  "loadingPaperSettings": "正在读取论文设置…"
 }

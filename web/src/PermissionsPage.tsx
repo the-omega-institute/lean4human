@@ -1,11 +1,11 @@
 import { permissionView, savePermission } from './browserPolicy.ts'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, BookOpen, RefreshCw } from 'lucide-react'
+import { ArrowLeft, BookOpen, RefreshCw, Save } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { accountRuleLists, claimFields, conditionBranches, paperReviewThreshold, requestClaimOptions, requestPermissions, sameMembers, siteClaimValues, validClaimValue, validServiceAccountSubject } from './permissions'
-import type { AccountRuleList, ClaimField, ClaimOptions, FieldConditions, PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
+import { accountRuleLists, claimFields, conditionBranches, parsePaperSetting, requestClaimOptions, requestPaperSettings, requestPermissions, sameMembers, siteClaimValues, validClaimValue, validServiceAccountSubject } from './permissions'
+import type { AccountRuleList, ClaimField, ClaimOptions, FieldConditions, PaperSettingChange, PaperSettings, PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
 import type { BrowserAccount } from './useBrowserAccount'
 import './permissions.css'
 
@@ -334,22 +334,23 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
   </form>
 }
 
-function PaperThresholdEditor({ subject, copy }: { subject: string; copy: Copy }) {
-  const [stored, setStored] = useState<number | null>(null)
-  const [draft, setDraft] = useState('')
-  const [feedback, setFeedback] = useState<'busy' | 'saved' | 'error' | ''>('')
+function PaperSettingsEditor({ subject, copy }: { subject: string; copy: Copy }) {
+  const [stored, setStored] = useState<PaperSettings | null>(null)
+  const [drafts, setDrafts] = useState<Partial<Record<keyof PaperSettings, string>>>({})
+  const [feedback, setFeedback] = useState<'busy' | keyof PaperSettings | 'error' | ''>('')
   const current = useRef<AbortController | null>(null)
-  const synchronize = useCallback(async (value?: number) => {
+  const synchronize = useCallback(async (change?: PaperSettingChange) => {
     current.current?.abort()
     const request = new AbortController()
     current.current = request
     setFeedback('busy')
     try {
-      const confirmed = await paperReviewThreshold(subject, request.signal, value)
+      const confirmed = await requestPaperSettings(subject, request.signal, change)
       if (request.signal.aborted) return
       setStored(confirmed)
-      setDraft(String(confirmed))
-      setFeedback(value === undefined ? '' : 'saved')
+      // Keep unsaved edits to the other field when the server returns both.
+      if (change) setDrafts(previous => ({ ...previous, [change.field]: undefined }))
+      setFeedback(change?.field ?? '')
     } catch {
       if (!request.signal.aborted) { setStored(null); setFeedback('error') }
     }
@@ -358,16 +359,43 @@ function PaperThresholdEditor({ subject, copy }: { subject: string; copy: Copy }
     void synchronize()
     return () => current.current?.abort()
   }, [synchronize])
-  return <section className="permission-panel review-settings" aria-labelledby="paper-setting"><h2 id="paper-setting">{copy.paperReview}</h2>
-    <p>{copy.thresholdScope}</p>
-    {feedback === 'error' ? <><p role="alert">{copy.thresholdUnavailable}</p>
-      <button className="secondary-button" type="button" onClick={() => void synchronize()}>{copy.thresholdReload}</button></> : stored === null ? <p role="status">{copy.loadingThreshold}</p> :
-      <form onSubmit={e => { e.preventDefault(); void synchronize(Number(draft)) }}>
-        <label>{copy.thresholdLabel} <input type="number" required min={1} step={1} value={draft}
-          disabled={feedback === 'busy'} onChange={e => { setDraft(e.target.value); setFeedback('') }} /></label>{' '}
-        <button className="secondary-button" type="submit" disabled={feedback === 'busy' || !Number.isSafeInteger(Number(draft)) || Number(draft) < 1 || Number(draft) === stored}>{copy.thresholdSave}</button>
-        {feedback === 'saved' && <p role="status">{copy.thresholdSaved.replace('{count}', String(stored))}</p>}
-      </form>}
+  return <section className="permission-panel review-settings" aria-labelledby="paper-setting">
+    <h2 id="paper-setting">{copy.paperSettings}</h2>
+    {feedback === 'error' ? <>
+      <p role="alert">{copy.paperSettingsUnavailable}</p>
+      <button className="secondary-button" type="button" onClick={() => void synchronize()}>
+        <RefreshCw size={15} aria-hidden="true" />{copy.paperSettingsReload}
+      </button>
+    </> : !stored ? <p role="status">{copy.loadingPaperSettings}</p> :
+      (['approvalThreshold', 'orcidReward'] as const).map(field => {
+        const prefix = field === 'approvalThreshold' ? 'threshold' : 'orcidReward'
+        const draft = drafts[field] ?? String(stored[field])
+        const value = parsePaperSetting(field, draft)
+        const disabled = feedback === 'busy' || value === null || value === stored[field]
+        return <form key={field} onSubmit={e => {
+          e.preventDefault()
+          if (!disabled) void synchronize({ field, value })
+        }}>
+          <div>
+            <label htmlFor={field}>{copy[prefix + 'Label']}</label>
+            <p id={field + '-scope'}>{copy[prefix + 'Scope']}
+              {value !== stored[field] && <> {copy.paperSettingCurrent.replace('{count}', String(stored[field]))}</>}
+            </p>
+          </div>
+          <input id={field} type="number" inputMode="numeric" required min={field === 'approvalThreshold' ? 1 : 0}
+            step={1} max={2147483647} value={draft} aria-invalid={value === null}
+            aria-describedby={field + '-scope'} disabled={feedback === 'busy'} onChange={e => {
+              const next = e.target.value
+              setDrafts(previous => ({ ...previous, [field]: next === String(stored[field]) ? undefined : next }))
+              setFeedback('')
+            }} />
+          <button className="secondary-button" type="submit" disabled={disabled}>
+            <Save size={15} aria-hidden="true" />{copy[prefix + 'Save']}
+          </button>
+          {value === null && <p role="alert">{copy[prefix + 'Invalid']}</p>}
+          {feedback === field && <p role="status">{copy[prefix + 'Saved'].replace('{count}', String(stored[field]))}</p>}
+        </form>
+      })}
   </section>
 }
 
@@ -421,7 +449,7 @@ function PolicyEditor({ subject, locale, refreshAccount }: { subject: string; lo
       <div><dt>{copy.currentRole}</dt><dd>{label(copy, 'role', policy.currentRole)}</dd></div>
     </dl>
     {policy.currentRole === 'admin' && <a className="secondary-button" href="/api/v1/admin/backups/catalog" download>{copy.downloadCatalog}</a>}
-    {policy.currentRole === 'admin' && <PaperThresholdEditor key={subject} subject={subject} copy={copy} />}
+    {policy.currentRole === 'admin' && <PaperSettingsEditor key={subject} subject={subject} copy={copy} />}
     <section aria-labelledby="action-heading" className="permission-panel">
       <header><h2 id="action-heading">{copy.actions}</h2>
         <button type="button" className="secondary-button" disabled={saving} onClick={() => void synchronize()}>

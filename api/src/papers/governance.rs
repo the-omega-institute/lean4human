@@ -140,15 +140,17 @@ pub(in crate::papers) async fn credits(a: &App, key: &str) -> Result<i64> {
     account_balance(a, key, earned, missed).await
 }
 
-// verus-boundary 6d65bcd9f03c0d9d9aa248b4c0db230770711a154b41b7b066bc50456115be5f Reads the durable ORCID credit receipt and passes its presence with round totals to assignment::balance.
+// verus-boundary b42d0b4fb30c2353feeef0758d67b3c168b711c659b50bacfee2eb7e94cb71cd Reads the durable ORCID credit receipt and passes its awarded amount with round totals to assignment::balance.
 pub(in crate::papers) async fn account_balance(
     a: &App,
     key: &str,
     earned: i64,
     missed: i64,
 ) -> Result<i64> {
-    let linked = crate::orcid_store::read(a, key).await?.is_some();
-    policy::balance(earned, missed, linked).ok_or(DATA)
+    let reward = crate::orcid_store::read(a, key)
+        .await?
+        .map_or(0, |receipt| receipt.reward);
+    policy::balance(earned, missed, reward).ok_or(DATA)
 }
 
 // verus-boundary 8409952dd52ed1e5e6cd622ac3fa78fe4d6cf77a4b41960d2d15865b7390c1ba Reads current governance standing and forwards it with the account's credits to limit_for.

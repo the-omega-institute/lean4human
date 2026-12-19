@@ -7,7 +7,7 @@ import {
 import { readAccountSample } from './account.ts'
 import { taskCountdown } from './paperAssignmentModel.ts'
 import { expectedSubjectHeader } from './account.ts'
-import { conditionBranches, checkManagementAccess, paperReviewThreshold, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions.ts'
+import { conditionBranches, checkManagementAccess, parsePaperSetting, requestPaperSettings, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions.ts'
 
 const subject = 'user:管理'
 const signal = new AbortController().signal
@@ -256,18 +256,48 @@ test('an administrator can use an exact identifier outside the available and sav
   assert.deepEqual(siteClaimValues(updated.actions, 'roles', []), [])
 })
 
-test('paper settings read the default and confirm changes from the site', async () => {
-  assert.equal(await paperReviewThreshold(subject, signal, undefined, async () => Response.json({ approvalThreshold: 3 })), 3)
-  await assert.rejects(paperReviewThreshold(subject, signal, undefined, async () => Response.json({ approvalThreshold: null })), /thresholdUnavailable/)
-  assert.equal(await paperReviewThreshold(subject, signal, 3, async (url, init) => {
+test('paper settings accept whole i32 values and allow zero only for an ORCID reward', () => {
+  assert.equal(parsePaperSetting('orcidReward', '0'), 0)
+  assert.equal(parsePaperSetting('approvalThreshold', '0'), null)
+  for (const field of ['approvalThreshold', 'orcidReward'] as const) {
+    for (const raw of ['', ' ', '-1', '1.5', '1e2', '0x10', '2147483648']) assert.equal(parsePaperSetting(field, raw), null)
+    for (const raw of ['1', '100', '2147483647']) assert.equal(parsePaperSetting(field, raw), Number(raw))
+  }
+})
+
+test('paper settings read both values together and PUT only the selected field', async () => {
+  const initial = { approvalThreshold: 3, orcidReward: 100 }
+  assert.deepEqual(await requestPaperSettings(subject, signal, undefined, async (url, init) => {
     assert.equal(url, '/api/v1/admin/papers/settings')
-    assert.equal(init?.method, 'PUT')
+    assert.equal(init?.method, 'GET')
+    assert.equal(init?.body, undefined)
+    assert.equal(init?.cache, 'no-store')
     assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
-    assert.deepEqual(JSON.parse(String(init?.body)), { approvalThreshold: 3 })
-    return Response.json({ approvalThreshold: 3 })
-  }), 3)
-  for (const reply of [Response.json({ approvalThreshold: 2 }), Response.json({ approvalThreshold: null }), new Response(null, { status: 503 })]) {
-    await assert.rejects(paperReviewThreshold(subject, signal, 3, async () => reply), /thresholdUnavailable/)
+    return Response.json(initial)
+  }), initial)
+  for (const change of [{ field: 'approvalThreshold', value: 4 }, { field: 'orcidReward', value: 0 }] as const) {
+    const confirmed = { approvalThreshold: 4, orcidReward: 0 }
+    assert.deepEqual(await requestPaperSettings(subject, signal, change, async (url, init) => {
+      assert.equal(url, '/api/v1/admin/papers/settings')
+      assert.equal(init?.method, 'PUT')
+      assert.equal(init?.credentials, 'same-origin')
+      assert.equal(init?.signal, signal)
+      assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+      assert.deepEqual(JSON.parse(String(init?.body)), { [change.field]: change.value })
+      return Response.json(confirmed)
+    }), confirmed)
+    await assert.rejects(requestPaperSettings(subject, signal, change, async () => Response.json(initial)))
+  }
+})
+
+test('missing, invalid or unconfirmed settings are never reported as saved', async () => {
+  for (const data of [{ approvalThreshold: 3 }, { approvalThreshold: null, orcidReward: 100 },
+    { approvalThreshold: 0, orcidReward: 100 }, { approvalThreshold: 1, orcidReward: -1 },
+    { approvalThreshold: 1, orcidReward: 2147483648 }]) {
+    await assert.rejects(requestPaperSettings(subject, signal, undefined, async () => Response.json(data)))
+  }
+  for (const status of [403, 409, 503]) {
+    await assert.rejects(requestPaperSettings(subject, signal, { field: 'orcidReward', value: 0 }, async () => new Response(null, { status })))
   }
 })
 

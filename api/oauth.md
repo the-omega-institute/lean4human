@@ -87,7 +87,7 @@ Account also uses this grant when you click **Add to my NyxID**. The API reads y
 
 ## Link an ORCID iD
 
-Sign in and select ORCID on the account page. The [ORCID authorization code flow](https://info.orcid.org/documentation/integration-guide/getting-started-with-your-orcid-integration/) requests only `/authenticate`. Each account and iD can be linked once. A successful link grants one Paper credit. Links cannot be reassigned and have no effect on author metadata.
+Sign in and select ORCID on the account page. The [ORCID authorization code flow](https://info.orcid.org/documentation/integration-guide/getting-started-with-your-orcid-integration/) requests only `/authenticate`. Each account and iD can be linked once. The default reward is 100 Paper credits. Administrators can set a nonnegative integer in Paper settings. Zero allows linking with no bonus. Links cannot be reassigned and have no effect on author metadata.
 
 Set `ORCID_CLIENT_ID` and `ORCID_CLIENT_SECRET` in the API service secret store. Register both exact callback URLs on the shared client.
 
@@ -96,7 +96,7 @@ Set `ORCID_CLIENT_ID` and `ORCID_CLIENT_SECRET` in the API service secret store.
 
 The same-origin form sends the current subject to `POST /api/auth/orcid/start?locale=en`. The API derives the callback from PUBLIC_BASE_URL. MongoDB stores a single-use state digest in orcidOAuthStates for the initiating session, valid for ten minutes. The server exchanges the code and discards the token. The account page reads orcid and enabled from the private `GET /api/v1/account/orcid` response.
 
-The orcidBindings document is the credit receipt. Both the Paper account key and canonical iD are unique. After an interruption, refresh the account page and authorize again only if the link is missing. Disabling the client preserves existing credits. Restore this collection with the account data without issuing additional credits.
+The orcidBindings document is the credit receipt. Both the Paper account key and canonical iD are unique. A new receipt stores the grant amount at binding. Later changes affect new bindings only. Receipts without a reward field count as 100 credits once. After an interruption, refresh the account page and authorize again only if the link is missing. Disabling the client preserves existing credits. Restore this collection with the account data without issuing additional credits.
 
 ## Link a GitHub account
 

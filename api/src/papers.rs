@@ -20,6 +20,7 @@ mod tree;
 pub(crate) mod work_sources;
 mod works;
 pub(crate) use community::{threshold as review_threshold, HonorRestriction};
+pub(crate) use settings::orcid_reward;
 pub(crate) use supplements::orcid;
 pub(crate) use works::{discovery, FirstPages};
 pub(crate) mod execution;
@@ -1685,6 +1686,7 @@ async fn withdraw(
         FindingVerdict,
         FindingResponse,
         settings::ReviewSettings,
+        settings::ReviewSettingsEdit,
         tree::review::Submission,
         governance_policy::PolicyVersion,
         governance_policy::PolicyEdit,

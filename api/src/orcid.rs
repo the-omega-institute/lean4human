@@ -119,6 +119,8 @@ pub(crate) struct OrcidStatus {
     enabled: bool,
     #[schema(required = true)]
     orcid: Option<String>,
+    /// Credits already granted, or the current offer if this account is unlinked.
+    reward: i32,
 }
 
 /// Read the signed-in account's binding even when new authorizations are disabled.
@@ -126,16 +128,21 @@ pub(crate) struct OrcidStatus {
     params(("X-Chrono-Expected-Subject" = Option<String>, Header, description = "Percent-encoded account subject")),
     responses((status = 200, description = "Current account's ORCID iD and authorization availability", body = OrcidStatus), (status = 401, description = "Browser sign-in required"),
         (status = 409, description = "Account changed"), (status = 503, description = "Storage unavailable")))]
-// verus-boundary 52b2d4ce8164354536bb0519ddfddd4b7450418f18dde17d834d604364cc64c6 Reads the current binding by the same issuer and subject key as Paper and serializes only the iD and configuration flag.
+// verus-boundary aac90c02725a3629b7136a51a7a7f91fdc9aaacf1fb8c5957be60832a3d5ba73 Reads the current binding by the same issuer and subject key as Paper and serializes only the iD and configuration flag.
 pub(crate) async fn status(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> Result<Json<OrcidStatus>> {
     let (_, session) = browser_session(&app, &headers)?;
     let key = account_key(&session.issuer, &session.subject);
+    let (orcid, reward) = match orcid_store::read(&app, &key).await? {
+        Some(receipt) => (Some(receipt.orcid), receipt.reward),
+        None => (None, papers::orcid_reward(&app).await?),
+    };
     Ok(Json(OrcidStatus {
         enabled: app.orcid.oauth.is_some(),
-        orcid: orcid_store::read(&app, &key).await?,
+        orcid,
+        reward,
     }))
 }
 
