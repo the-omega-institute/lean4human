@@ -2,7 +2,7 @@
 use super::*;
 use crate::publication_policy::paper_supplements::orcid_pair;
 use mongodb::{
-    bson::{doc, DateTime, Document},
+    bson::{doc, DateTime},
     options::IndexOptions,
     IndexModel,
 };

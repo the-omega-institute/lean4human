@@ -374,11 +374,7 @@ pub fn login_reply<T>(error: Option<bool>, code: Option<T>) -> LoginReply<T> {
     r matches LoginReply::Exchange(sent) ==> code == Some(sent),
     (r is Cancelled) == (claimed && denial == Some(true) && code.is_none()),
 ))]
-pub fn orcid_reply<'a>(
-    claimed: bool,
-    denial: Option<bool>,
-    code: Option<&'a str>,
-) -> LoginReply<&'a str> {
+pub fn orcid_reply(claimed: bool, denial: Option<bool>, code: Option<&str>) -> LoginReply<&str> {
     match (claimed, denial, code) {
         (true, None, Some(c)) if matches!(c.len(), 1..=2048) => LoginReply::Exchange(c),
         (true, Some(true), None) => LoginReply::Cancelled,

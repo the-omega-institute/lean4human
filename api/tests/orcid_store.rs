@@ -1,5 +1,6 @@
 use super::*;
 use crate::auth::tests::{defaults, mongo_fixture};
+use mongodb::bson::Document;
 
 const FIRST: &str = "0000-0002-1825-0097";
 const SECOND: &str = "0000-0001-5109-3700";
