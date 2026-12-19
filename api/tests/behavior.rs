@@ -3206,6 +3206,51 @@ mod oidc_renewal {
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
+    async fn resumed_browser_authenticates_before_inline_disclosure() {
+        let login = Login::new(Reply::Rotate).await;
+        let body = json!({
+            "ownerType":"personal","visibility":"private","title":"Review","body":"Check the first lemma.",
+            "agentDisclosure":{"agents":[{"tool":"fixture","model":"fixture-v1","role":"review"}]}
+        });
+        let path = "/api/v1/threads";
+        let (status, headers, result) = call(
+            &login.app,
+            M::POST,
+            path,
+            login.headers.clone(),
+            body.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{result}");
+        let id = headers["x-agent-disclosure-id"].to_str().unwrap();
+        let receipt = format!("/api/v1/account/agent-disclosures/{id}");
+        expect(
+            &login.app,
+            M::GET,
+            &receipt,
+            &login.headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        let mut foreign = login.headers.clone();
+        foreign.insert("origin", "https://foreign.test".parse().unwrap());
+        expect(&login.app, M::POST, path, &foreign, body.clone(), 403).await;
+        login
+            .app
+            .store
+            .grants()
+            .await
+            .unwrap()
+            .delete_one(doc! {"subject":"alice"})
+            .await
+            .unwrap();
+        expect(&login.app, M::POST, path, &login.headers, body, 401).await;
+        login.app.store.db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
     async fn rotation_preserves_github_flow_and_updates_organization_grant() {
         let login = Login::new(Reply::Rotate).await;
         let start = expect(

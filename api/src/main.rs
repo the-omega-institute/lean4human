@@ -351,7 +351,7 @@ impl Application {
         Ok(app)
     }
 }
-// verus-boundary 50623b8721f05297d4c91d09a636d16245b3898a14f1d9ac9622bac142bb6a08 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 5f83f008794d2609d78b2cb9741773f0a0678016fc7eec92b3516cff61177012 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = Router::new()
         .route("/api/auth/nyxid/session", get(auth::session))
@@ -374,6 +374,12 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route("/api/v1/account/contributions", get(contributions::list))
         .route("/api/v1/account/honors", get(honors::read))
         .merge(proofs::routes())
+        // Axum runs the last layer first. Browser disclosures need the
+        // request-local session restored from the long-lived login cookie.
+        .route_layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            agent_disclosures::submission,
+        ))
         .route_layer(axum::middleware::from_fn_with_state(
             app.clone(),
             auth::resume,
@@ -396,10 +402,6 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route("/api/auth/nyxid/logout", post(auth::logout))
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
-        .layer(axum::middleware::from_fn_with_state(
-            app.clone(),
-            agent_disclosures::submission,
-        ))
         .layer(axum::middleware::from_fn_with_state(
             Arc::new(ingress::Limits::new(app.public_problems.clone())),
             ingress::admit,
