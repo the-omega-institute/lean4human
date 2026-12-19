@@ -283,10 +283,10 @@ pub(crate) mod assignment;
 pub(crate) mod discovery;
 #[path = "papers/execution_policy.rs"]
 pub(crate) mod paper_execution;
-#[path = "publication_policy/paper_relations.rs"]
-pub(crate) mod paper_relations;
 #[path = "publication_policy/paper_nominations.rs"]
 pub(crate) mod paper_nominations;
+#[path = "publication_policy/paper_relations.rs"]
+pub(crate) mod paper_relations;
 #[path = "publication_policy/paper_supplements.rs"]
 pub(crate) mod paper_supplements;
 #[path = "publication_policy/paper_tree.rs"]
