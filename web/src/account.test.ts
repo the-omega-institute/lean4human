@@ -2,7 +2,11 @@ import { startBrowserPresence } from './browserPresence.ts'
 import { assignmentOutcome, readAssignments, type Assignment } from './paperAssignmentModel.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, honorEvidenceHref, paperEvidenceHref, readAccountHonors, readContributions, requestGitHubAccount, readDisclosure, requestSession, signInHref, updateBrowserAccount, type AccountHonors } from './account.ts'
+import {
+  ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, honorEvidenceHref, orcidAccountView,
+  paperEvidenceHref, readAccountHonors, readContributions, readDisclosure, readOrcidAccount, requestGitHubAccount,
+  requestSession, signInHref, updateBrowserAccount, type AccountHonors,
+} from './account.ts'
 import { pageHref } from './locale.ts'
 import { paperHref } from './paperRoutes.ts'
 import { problemHref } from './problems.ts'
@@ -138,6 +142,60 @@ test('assistant account calls bind the request to the verified subject', async (
       assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), 'Ada%2F%E7%94%B2')
       return Response.json(signedOut)
     }, 'Ada/甲')
+  }
+})
+
+test('ORCID status uses the current browser account and rejects missing or malformed binding data', async () => {
+  const signal = new AbortController().signal
+  for (const orcid of [null, '0000-0002-1825-0097', '0000-0002-1694-233X']) {
+    const status = await readOrcidAccount('Ada/甲', signal, async (url, init) => {
+      assert.equal(url, '/api/v1/account/orcid')
+      assert.equal(init?.method ?? 'GET', 'GET')
+      assert.equal(init?.credentials, 'same-origin')
+      assert.equal(init?.cache, 'no-store')
+      assert.equal(init?.signal, signal)
+      assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), 'Ada%2F%E7%94%B2')
+      return Response.json({ enabled: false, orcid })
+    })
+    assert.deepEqual(status, { enabled: false, orcid })
+  }
+  for (const data of [{ enabled: true }, { enabled: 1, orcid: null }, { enabled: true, orcid: '' },
+    { enabled: true, orcid: 'https://example.test' }, { enabled: true, orcid: '000X-0002-1825-0097' }]) {
+    await assert.rejects(readOrcidAccount('Ada', signal, async () => Response.json(data)))
+  }
+})
+
+test('ORCID errors and account changes never become an offer to link or a reward', async () => {
+  const signal = new AbortController().signal
+  for (const [status, message] of [[401, 'signedOut'], [409, 'accountChanged'], [503, 'unavailable']] as const) {
+    await assert.rejects(readOrcidAccount('Ada', signal, async () => new Response(null, { status })), { message })
+  }
+  await assert.rejects(readOrcidAccount('Ada', signal, async () => { throw new TypeError('offline') }), /offline/)
+})
+
+test('only a confirmed ORCID iD shows a receipt, even when new links are disabled', () => {
+  const orcid = '0000-0002-1825-0097'
+  for (const enabled of [true, false]) {
+    for (const marker of [null, 'linked', 'failed']) {
+      assert.deepEqual(orcidAccountView({ enabled, orcid }, 'zh', marker), {
+        kind: 'linked', orcid, href: 'https://orcid.org/' + orcid,
+      })
+    }
+  }
+  assert.deepEqual(orcidAccountView({ enabled: false, orcid: null }, 'en', 'linked'), { kind: 'disabled' })
+})
+
+test('ORCID callback markers only select fixed notices for an unlinked account', () => {
+  const status = { enabled: true, orcid: null }
+  for (const locale of ['en', 'zh'] as const) {
+    for (const [marker, notice] of [
+      ['linked', 'orcidUnconfirmed'], ['cancelled', 'orcidCancelled'], ['conflict', 'orcidConflict'],
+      ['failed', 'orcidFailed'], ['unavailable', 'orcidUnavailable'], ['constructor', ''], [null, ''],
+    ] as const) {
+      assert.deepEqual(orcidAccountView(status, locale, marker), {
+        kind: 'unlinked', action: '/api/auth/orcid/start?locale=' + locale, notice,
+      })
+    }
   }
 })
 

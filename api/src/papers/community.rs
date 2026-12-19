@@ -7,8 +7,8 @@ mod governance;
 #[path = "scientific_signals.rs"]
 mod scientific_signals;
 pub(super) use governance::{
-    account_status, can_report_concern, credits, honor_standing, limit_for, round_credits,
-    submission_limit,
+    account_balance, account_status, can_report_concern, credits, honor_standing, limit_for,
+    round_credits, submission_limit,
 };
 
 pub(crate) use governance::HonorRestriction;

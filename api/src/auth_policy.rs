@@ -368,6 +368,60 @@ pub fn login_reply<T>(error: Option<bool>, code: Option<T>) -> LoginReply<T> {
     }
 }
 
+/// Only a successful atomic claim for this account and login can permit an exchange.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is Exchange) == (claimed && denial.is_none() && (code matches Some(c) && 0 < c.len() <= 2048)),
+    r matches LoginReply::Exchange(sent) ==> code == Some(sent),
+    (r is Cancelled) == (claimed && denial == Some(true) && code.is_none()),
+))]
+pub fn orcid_reply<'a>(
+    claimed: bool,
+    denial: Option<bool>,
+    code: Option<&'a str>,
+) -> LoginReply<&'a str> {
+    match (claimed, denial, code) {
+        (true, None, Some(c)) if matches!(c.len(), 1..=2048) => LoginReply::Exchange(c),
+        (true, Some(true), None) => LoginReply::Cancelled,
+        _ => LoginReply::Failed,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!error && bearer && access && lifetime > 0 && authenticate && canonical_id),
+))]
+pub fn orcid_token(
+    error: bool,
+    bearer: bool,
+    access: bool,
+    lifetime: u64,
+    authenticate: bool,
+    canonical_id: bool,
+) -> bool {
+    !error && bearer && access && lifetime > 0 && authenticate && canonical_id
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(status => ensures
+    (status@ == "linked"@) == (bound == Some(true)),
+    (status@ == "conflict"@) == (bound == Some(false)),
+    (status@ == "unavailable"@) == bound.is_none(),
+))]
+pub fn orcid_result(bound: Option<bool>) -> &'static str {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        reveal_strlit("linked");
+        reveal_strlit("conflict");
+        reveal_strlit("unavailable");
+        assert("linked"@.len() == 6);
+        assert("conflict"@.len() == 8);
+        assert("unavailable"@.len() == 11);
+    }
+    match bound {
+        Some(true) => "linked",
+        Some(false) => "conflict",
+        None => "unavailable",
+    }
+}
+
 pub enum Principal {
     Organization,
     Agent,

@@ -348,7 +348,7 @@ fn first_transition(row: &Document, states: &[&str]) -> Option<DateTime> {
         .min()
 }
 
-// verus-boundary 2af8598a7f907e47a955fd25a09240f15a682bd76c0b086888bfb3208c877557 Reads account-scoped MongoDB projections, applies activity_context, ticket_terms, review_honors and earliest_receipt, then encodes the honors and governance response.
+// verus-boundary cdcf0deae15505d71e1ffdbd9bc426fb6f625e834440b208e078f85899245c38 Reads account-scoped MongoDB projections, applies activity_context, ticket_terms, review_honors and earliest_receipt, then encodes the honors and governance response.
 pub(crate) async fn honors(
     a: &App,
     issuer: &str,
@@ -497,7 +497,7 @@ pub(crate) async fn honors(
             next_expires = Some(next_expires.map_or(expires, |old| old.min(expires)));
         }
     }
-    let credits = publication_policy::assignment::balance(earned, missed).ok_or(DATA)?;
+    let credits = community::account_balance(a, &key, earned, missed).await?;
     let standing = community::honor_standing(a, &key).await?;
     let pending_limit = community::limit_for(&standing.restriction.status, credits)?;
     let mut milestones = Vec::new();

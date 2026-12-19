@@ -140,16 +140,20 @@ pub(crate) fn ticket_state(
     }
 }
 
+/// The account's unique ORCID binding contributes once, independent of round count.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    r is Some <==> earned >= 0 && missed >= 0,
-    r matches Some(balance) ==> balance == earned as int - missed as int,
-    earned >= 0 && missed > earned ==> (r matches Some(balance) && balance < 0),
+    r is Some <==> earned >= 0 && missed >= 0 &&
+        (!orcid_linked || (earned as int - missed as int) < i64::MAX),
+    r matches Some(balance) ==> balance == earned as int - missed as int
+        + (if orcid_linked { 1int } else { 0int }),
+    earned >= 0 && missed > earned as int + (if orcid_linked { 1int } else { 0int })
+        ==> (r matches Some(balance) && balance < 0),
 ))]
-pub(crate) fn balance(earned: i64, missed: i64) -> Option<i64> {
+pub(crate) fn balance(earned: i64, missed: i64, orcid_linked: bool) -> Option<i64> {
     if earned < 0 || missed < 0 {
         return None;
     }
-    Some(earned - missed)
+    (earned - missed).checked_add(if orcid_linked { 1 } else { 0 })
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -172,11 +176,25 @@ pub(crate) fn submission_limit(standing: Standing, credits: i64) -> i32 {
     }
 }
 
-// The storage adapter applies Some(delta) by matching this ticket's exact id,
-// atomically removing it and incrementing its owner's counter. Its next snapshot
-// therefore contains None for that id. Check composition at arbitrary timestamps.
 #[cfg(verus_keep_ghost)]
 verus! {
+    fn orcid_slot_threshold(earned: i64, missed: i64)
+        requires earned >= 0, missed >= 0, earned as int - missed as int == 2,
+    {
+        let before = balance(earned, missed, false);
+        let after = balance(earned, missed, true);
+        assert(before == Some(2i64));
+        assert(after == Some(3i64));
+        let old_limit = submission_limit(Standing::Normal, before.unwrap());
+        let normal = submission_limit(Standing::Normal, after.unwrap());
+        let downgraded = submission_limit(Standing::Downgraded, after.unwrap());
+        let banned = submission_limit(Standing::Banned, after.unwrap());
+        assert(old_limit == 1 && normal == 2 && downgraded == 1 && banned == 0);
+    }
+
+    // The storage adapter applies Some(delta) by matching this ticket's exact id,
+    // atomically removing it and incrementing its owner's counter. Its next snapshot
+    // therefore contains None for that id. Check composition at arbitrary timestamps.
     fn atomic_timeout_and_replay(deadline: i64, first: i64, retry: i64, marked: bool) -> (result: (Option<i64>, Option<i64>))
         requires deadline <= first,
         ensures result.0 == Some(if marked { 1i64 } else { 0i64 }), result.1.is_none(),
