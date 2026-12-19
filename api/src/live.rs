@@ -470,11 +470,10 @@ impl Observer {
 }
 
 /// Keep the restart signal visible to upgrades racing HTTP shutdown.
-// verus-boundary 46a97a6d71f6969443485173a8c92a022cfc8a897bea7a89bc340c24c6b6e55e Notify upgraded Axum handlers and bound the wait for their Tokio watch receivers to drop.
-pub(super) async fn drain_public_streams(shutdown: &watch::Sender<bool>) {
-    shutdown.send_replace(true);
-    if time::timeout(
-        RESTART_HANDSHAKE + Duration::from_secs(1),
+// verus-boundary fe11ef4a411e4d2e1f91eec48f677a4cc5d29705c838232edb898b1f26001ca6 Notify upgraded Axum handlers and bound the wait for their Tokio watch receivers to drop.
+pub(super) async fn drain_public_streams(shutdown: &watch::Sender<bool>, started: time::Instant) {
+    if time::timeout_at(
+        started + RESTART_HANDSHAKE + Duration::from_secs(1),
         shutdown.closed(),
     )
     .await
@@ -690,7 +689,8 @@ pub(crate) mod tests {
                 let response = feed.upgrade(ws, &permits, &signal, Duration::ZERO);
                 // Hold the first HTTP response so on_upgrade cannot run during drain.
                 if !*signal.borrow() {
-                    drain_public_streams(&signal).await;
+                    signal.send_replace(true);
+                    drain_public_streams(&signal, time::Instant::now()).await;
                 }
                 response
             }),
@@ -827,7 +827,8 @@ pub(crate) mod tests {
                 .with_graceful_shutdown(async { stopped.await.unwrap() })
                 .await
                 .unwrap();
-            drain_public_streams(&shutdown).await;
+            shutdown.send_replace(true);
+            drain_public_streams(&shutdown, time::Instant::now()).await;
         });
         let subscribe = || async {
             let (mut client, response) = connect_async(&url).await.unwrap();

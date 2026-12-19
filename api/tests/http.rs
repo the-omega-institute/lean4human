@@ -7,6 +7,67 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn restart_waits_for_an_upgrade_registered_during_http_shutdown() {
+    use axum::{extract::ws::WebSocketUpgrade, routing::get, Router};
+    use futures_util::{SinkExt, StreamExt};
+    use std::{sync::Arc, time::Duration};
+    use tokio::sync::{watch, Notify, Semaphore};
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{protocol::frame::coding::CloseCode, Message},
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(Notify::new());
+    let stopping = stop.clone();
+    let resume = Arc::new(Notify::new());
+    let ready = resume.clone();
+    let streams = watch::Sender::new(false);
+    let signal = streams.clone();
+    let routes = Router::new().route(
+        "/live",
+        get(move |ws: WebSocketUpgrade| async move {
+            stop.notify_one();
+            // Hold the HTTP upgrade until shutdown has started, without registering a receiver.
+            resume.notified().await;
+            assert!(*signal.borrow());
+            crate::live::Feed::default().upgrade(
+                ws,
+                &Arc::new(Semaphore::new(1)),
+                &signal,
+                Duration::ZERO,
+            )
+        }),
+    );
+    let mut server = tokio::spawn(async move {
+        crate::serve_http(listener, routes, &streams, async move {
+            stopping.notified().await;
+            ready.notify_one();
+        })
+        .await
+        .unwrap();
+    });
+    let (mut socket, _) = connect_async(format!("ws://{address}/live")).await.unwrap();
+    let frame = tokio::time::timeout(Duration::from_secs(1), socket.next())
+        .await
+        .unwrap();
+    assert!(
+        matches!(frame, Some(Ok(Message::Close(Some(close)))) if close.code == CloseCode::Restart)
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut server)
+            .await
+            .is_err()
+    );
+    socket.flush().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn restart_reaches_subscribers_before_pending_http_completes() {
     use axum::{extract::ws::WebSocketUpgrade, routing::get, Router};
     use futures_util::{SinkExt, StreamExt};

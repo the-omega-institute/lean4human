@@ -46,7 +46,7 @@ pub fn ident(s: &str) -> bool {
         s.chars().any(|c| c.is_control() || c.is_whitespace()),
     )
 }
-// verus-boundary cbdd917e6763a90fbe6a499078a54cb117e4174bb5a59ede223f7c20033dabd8 Issues only NyxID GETs, applying retry_identity_get before repeating a timed-out header wait and preserving the original body deadline.
+// verus-boundary bb907b19b0774dcc8ac633b68bdfe4e51685216bbafea864bb030df8d57b10ec Issues only NyxID GETs, applying retry_identity_get before repeating a timed-out header wait and preserving the original body deadline.
 pub(super) async fn read_headers<T: serde::de::DeserializeOwned>(
     http: &reqwest::Client,
     url: &Url,
@@ -117,20 +117,20 @@ pub(super) async fn read_headers<T: serde::de::DeserializeOwned>(
         // Callers decide whether to read the body. It cannot restart the clock or trigger a retry.
         return Ok((status, async move {
             let response = response.error_for_status().map_err(|_| unavailable)?;
-            let outcome = match timeout_at(deadline, response.json()).await {
-                Ok(Ok(value)) => {
-                    if attempt > 1 && status.is_success() {
-                        record("response", Some(status.as_u16()));
-                    }
-                    return Ok(value);
-                }
-                Err(_) => "body_timeout",
-                Ok(Err(e)) if e.is_timeout() => "body_timeout",
-                Ok(Err(e)) if e.is_decode() => "body_decode",
-                Ok(Err(_)) => "body_transport",
-            };
-            record(outcome, Some(status.as_u16()));
-            Err(unavailable)
+            let value = match timeout_at(deadline, response.bytes()).await {
+                Ok(Ok(bytes)) => serde_json::from_slice(&bytes).map_err(|_| "body_decode"),
+                Err(_) => Err("body_timeout"),
+                Ok(Err(e)) if e.is_timeout() => Err("body_timeout"),
+                Ok(Err(_)) => Err("body_transport"),
+            }
+            .map_err(|outcome| {
+                record(outcome, Some(status.as_u16()));
+                unavailable
+            })?;
+            if attempt > 1 && status.is_success() {
+                record("response", Some(status.as_u16()));
+            }
+            Ok(value)
         }));
     }
 }
@@ -428,18 +428,41 @@ impl Verifier {
 mod key_tests {
     use super::*;
     use crate::auth::tests::{jwks, signed_with_kid, MockServer};
+    use axum::body::Body;
     use futures_util::future::join_all;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
     async fn malformed_jwks_body_is_logged_once_without_retry() {
+        check_jwks_body_failure(|| Body::from("private-body"), "body_decode").await;
+    }
+
+    #[tokio::test]
+    async fn interrupted_jwks_body_is_logged_once_without_retry() {
+        use futures_util::{stream, StreamExt};
+        check_jwks_body_failure(
+            || {
+                let partial = stream::iter([Ok(r#"{"keys":["private-body"#)]);
+                let reset = stream::once(async {
+                    // Let Hyper flush the 200 and first chunk before breaking the stream.
+                    tokio::task::yield_now().await;
+                    Err(std::io::Error::other("private-reset"))
+                });
+                Body::from_stream(partial.chain(reset))
+            },
+            "body_transport",
+        )
+        .await;
+    }
+
+    async fn check_jwks_body_failure(body: fn() -> Body, outcome: &str) {
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
         let server = MockServer::start(Router::new().route(
             "/private-keys",
             get(move || {
                 count.fetch_add(1, Ordering::SeqCst);
-                async { "private-body" }
+                async move { body() }
             }),
         ))
         .await;
@@ -471,7 +494,7 @@ mod key_tests {
         assert_eq!(fields["request_id"], id.to_string());
         assert_eq!(fields["operation"], "jwks");
         assert_eq!(fields["http_status"], 200);
-        assert_eq!(fields["outcome"], "body_decode");
+        assert_eq!(fields["outcome"], outcome);
         assert_eq!(fields["retry"], false);
         assert!(!fields.to_string().contains("private-"));
     }

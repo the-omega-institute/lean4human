@@ -710,7 +710,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
     Ok(())
 }
 
-// verus-boundary 8d863c723048b4d4f28fe42017a46d6310ad34d3eb935138ed794483eb041d98 Forwards the shutdown signal to Axum and waits for both HTTP and the public WebSocket drain.
+// verus-boundary 45da04f8b877672781d81b6d44b12e2cbf3bd4e896a307f29ea5be699faba6db Forwards the shutdown signal to Axum and waits for both HTTP and the public WebSocket drain.
 async fn serve_http(
     listener: tokio::net::TcpListener,
     routes: Router,
@@ -719,13 +719,17 @@ async fn serve_http(
 ) -> std::io::Result<()> {
     // Notify upgraded sockets as soon as shutdown starts, even with HTTP requests in flight.
     let (stop, stopping) = tokio::sync::oneshot::channel();
+    let signal = streams.clone();
     let server = axum::serve(listener, routes).with_graceful_shutdown(async move {
         shutdown.await;
-        let _ = stop.send(());
+        let started = tokio::time::Instant::now();
+        signal.send_replace(true);
+        let _ = stop.send(started);
     });
-    let (result, ()) = tokio::join!(async { server.await }, async {
-        let _ = stopping.await;
-        live::drain_public_streams(streams).await;
-    });
+    let result = server.await;
+    // Only now can no further HTTP handler register a WebSocket upgrade.
+    if let Ok(started) = stopping.await {
+        live::drain_public_streams(streams, started).await;
+    }
     result
 }
