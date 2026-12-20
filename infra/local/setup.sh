@@ -6,7 +6,8 @@ umask 077
 nyx=http://localhost:13921
 site=http://localhost:5173
 transfer() { curl -q --noproxy '*' "$@"; }
-case ${1:-compose} in
+mode=${1:-compose}
+case $mode in
     compose) ;;
     lab)
         . infra/local/lab/identity/https.sh
@@ -26,6 +27,15 @@ post() {
     transfer -fsS --max-time 15 -H 'Content-Type: application/json' "$@" "$base/$path"
 }
 
+setup_admin() {
+    if [ "$mode" = compose ]; then
+        sed -n 's/^NYXID_ADMIN_SETUP_SECRET=/Authorization: Bearer /p' nyxid.env >"$work/setup-header"
+        [ -s "$work/setup-header" ] || exit 1
+        set -- -H "@$work/setup-header"
+    fi
+    post auth/setup "$@" --data-binary @keys/account.json -o /dev/null
+}
+
 account() {
     if [ -s "keys/$1.json" ]; then
         status=$(transfer -sS --max-time 15 -H 'Content-Type: application/json' \
@@ -40,7 +50,7 @@ account() {
         jq -Rn --arg email "$1@example.test" '{email:$email,password:input}' <"$work/password" >"keys/$1.json"
     fi
     if [ "$1" = account ]; then
-        post auth/setup --data-binary @keys/account.json -o /dev/null
+        setup_admin
     else
         post admin/invite-codes -H "@$work/header" --data '{"max_uses":1}' -o "$work/invite"
         jq --slurpfile invite "$work/invite" '.invite_code = $invite[0].code' keys/second.json >"$work/register"

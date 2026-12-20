@@ -513,9 +513,12 @@ pub async fn callback(
     cookie(&mut r, b.cookie(&purpose, "", 0));
     r
 }
-// verus-boundary b4d50e63d953a19fcefc321116f727632eac30e6865264523ddcca0b87226469 Resolves whether the configured browser is hosted and forwards the request to expected_subject.
+// verus-boundary e466147d45de4ceeaaae0a2f3e4bc229c1bef46f1d4930fe8c21192e2d052638 Pass hosted or debug loopback discovery and the authenticated subject to expected_subject.
 fn expected(a: &App, h: &HeaderMap, subject: Option<&str>, proxy: bool) -> Result<()> {
-    let browser = a.browser.as_ref().is_some_and(Browser::hosted);
+    let browser = a
+        .browser
+        .as_ref()
+        .is_some_and(|b| b.hosted() || (identity::LOCAL_CLUSTER && b.discovery.scheme() == "http"));
     expected_subject(h, subject, proxy, browser)
 }
 // verus-boundary 2022a077c42c7abd6e65aa3b3eae3bac7fbbc6638f151956468625b30b55d5b6 Decodes the singleton subject header and supplies the signed-in subject and channel observations to expected_account.

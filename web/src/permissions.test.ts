@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { dirname } from 'node:path'
 import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import {
   claimReplyRows, dispatchSchema, latestDelivery, overviewQuery, overviewSchema, presenceSchema, researchPath,
   researchAccountLabel, researchPresencePath, researchPresenceSchema, researchPresenceView, researchSchema, researchTasks,
@@ -382,6 +386,57 @@ test('online research names keep repeated sessions of one account together and f
   await assert.rejects(read([{ ...onlineSession, displayName: { name: 'not a name' } }]))
   await assert.rejects(readAccountSample(researchPresencePath(1), researchPresenceSchema, 'other', signal,
     async () => Response.json(data)), /accountChanged/)
+})
+
+test('online research roster renders missing names, distinct aliases and a single sharing hint per page', async t => {
+  const vite = await createServer({
+    root: dirname(import.meta.dirname), configFile: false, envDir: false,
+    server: { middlewareMode: true, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => vite.close())
+  const { OnlineAgentsPanel } = await vite.ssrLoadModule('/src/AdminPapersPage.tsx')
+  const render = (locale: string, data?: unknown, loading = false) => renderToStaticMarkup(createElement(OnlineAgentsPanel, {
+    locale, page: 2, onPage: () => {}, sample: { data, loading, retry: () => {} },
+  }))
+  const rows = [
+    { ...onlineSession, displayName: null },
+    { ...onlineSession, accountRef: '0123456789abcdef', displayName: '\u200b' },
+    { ...onlineSession, accountRef: 'fedcba9876543210', displayName: '  René 李  ' },
+  ]
+  const data = researchPresenceSchema.parse({ ...onlinePage, online: 23, rows })
+  for (const [locale, missing, hint, page] of [
+    ['zh', '暂无可显示名称', /共享姓名[^<]*NyxID[^<]*重新连接/g, '第 2 页'],
+    ['en', 'No name to display', /share their name[^<]*NyxID[^<]*reconnect/g, 'Page 2'],
+  ] as const) {
+    const html = render(locale, data)
+    assert.equal(html.split(missing).length - 1, 2)
+    assert.equal(html.match(hint)?.length, 1)
+    assert.match(html, /<p id="online-agents-name-hint"/)
+    assert.match(html, /<ol [^>]*aria-describedby="online-agents-name-hint"/)
+    assert.ok(html.includes(page))
+    const items = html.split('<li>').slice(1)
+    assert.equal(items.length, 3)
+    rows.forEach((row, index) => {
+      assert.ok(items[index].includes(row.accountRef))
+      assert.ok(items[index].includes(row.session))
+      assert.equal(items[index].includes(missing), index < 2)
+    })
+    assert.match(items[2], /<details><summary>.*René 李/)
+  }
+
+  const named = rows.slice(1).map(row => ({ ...row, displayName: '同名' }))
+  const shared = render('zh', researchPresenceSchema.parse({ ...onlinePage, online: 22, rows: named }))
+  assert.equal(shared.match(/<details open=""/g)?.length, 2)
+  for (const row of named) assert.ok(shared.includes(row.accountRef))
+  assert.doesNotMatch(shared, /暂无可显示名称|共享姓名|aria-describedby/)
+  const failed = render('zh')
+  assert.match(failed, /暂时无法读取在线科研 Agent 明细/)
+  const empty = render('zh', researchPresenceSchema.parse({ ...onlinePage, online: 20, rows: [] }))
+  assert.match(empty, /本页已无在线会话/)
+  for (const html of [failed, empty, render('zh', data, true), render('zh', { ...data, page: 1 })]) {
+    assert.doesNotMatch(html, /暂无可显示名称|共享姓名|aria-describedby|<li>/)
+  }
 })
 
 test('online research sessions distinguish refresh, an empty page, confirmed zero and unreadable details', () => {

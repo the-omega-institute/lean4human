@@ -49,7 +49,7 @@ services:
       test: [CMD, redis-cli, ping]
       interval: 5s
   nyxid:
-    image: ghcr.io/chronoaiproject/nyxid/backend:0.78.0
+    image: ghcr.io/chronoaiproject/nyxid/backend:0.80.1
     env_file: ${L4H_STATE}/nyxid.env
     environment:
       ENVIRONMENT: development
@@ -76,7 +76,7 @@ services:
       - "127.0.0.1:3003:3003"
       - "127.0.0.1:5173:5173"
   nyxid-web:
-    image: ghcr.io/chronoaiproject/nyxid/frontend:0.78.0
+    image: ghcr.io/chronoaiproject/nyxid/frontend:0.80.1
     environment:
       BACKEND_URL: http://nyxid:13921
       NYXID_PUBLIC_ORIGIN: http://localhost:3000
