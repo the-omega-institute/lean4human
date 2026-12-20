@@ -386,6 +386,33 @@ pub fn overview_totals_consistent(total: u64, unproved: u64, proved: u64, dispro
     total as u128 == unproved as u128 + proved as u128 + disproved as u128
 }
 
+/// Earlier events contribute to opening stock but never to the first day's activity.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Some <==> 0 <= start <= cutoff && at <= cutoff
+        && (published <= at || (0 <= at && published / 1000 == at / 1000)),
+    r matches Some((index, daily)) ==> daily == (at >= start)
+        && index == (if at < start { 0int } else { (at - start) / 86_400_000 }),
+))]
+pub fn growth_bucket(start: i64, cutoff: i64, at: i64, published: i64) -> Option<(i64, bool)> {
+    // Receipt ObjectIds only record whole seconds.
+    let before_publication = at < published && (at < 0 || at / 1000 != published / 1000);
+    if start < 0 || cutoff < start || at > cutoff || before_publication {
+        None
+    } else if at < start {
+        Some((0, false))
+    } else {
+        Some(((at - start) / 86_400_000, true))
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Some <==> proved + disproved <= total,
+    r matches Some(open) ==> open + proved + disproved == total,
+))]
+pub fn growth_unproved(total: u64, proved: u64, disproved: u64) -> Option<u64> {
+    total.checked_sub(proved)?.checked_sub(disproved)
+}
+
 #[derive(Clone, Copy)]
 #[cfg_attr(
     not(verus_keep_ghost),

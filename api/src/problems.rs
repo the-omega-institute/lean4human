@@ -1000,6 +1000,78 @@ pub(super) struct CatalogOverview {
     proved_problems: u64,
     disproved_problems: u64,
     inscribed_discoverers: u64,
+    /// Daily UTC reconstruction for the current public catalog, when dated evidence is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    growth: Option<Vec<CatalogGrowthDay>>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct CatalogGrowthDay {
+    #[schema(format = Date)]
+    date: String,
+    total_problems: u64,
+    unproved_problems: u64,
+    proved_problems: u64,
+    disproved_problems: u64,
+    published_problems: u64,
+    first_solutions: u64,
+}
+
+// verus-boundary cd3597d9c01cac3247b3edc8f96a95366cf09c58444160e8d079216447616cd2 Decode BSON publication and receipt times into growth_bucket indices and emit dated counts with growth_unproved.
+fn catalog_growth(
+    rows: &[crate::proofs::CatalogRow],
+    updated_at: &str,
+) -> Option<Vec<CatalogGrowthDay>> {
+    let first = time::Date::from_calendar_date(2026, time::Month::December, 12).ok()?;
+    let start = first.midnight().assume_utc().unix_timestamp() * 1000;
+    let cutoff = DateTime::parse_rfc3339_str(updated_at)
+        .ok()?
+        .timestamp_millis();
+    let bucket = |at: &DateTime, published: &DateTime| {
+        let (index, daily) = policy::growth_bucket(
+            start,
+            cutoff,
+            at.timestamp_millis(),
+            published.timestamp_millis(),
+        )?;
+        Some((usize::try_from(index).ok()?, daily))
+    };
+    let (last, _) = policy::growth_bucket(start, cutoff, cutoff, start)?;
+    let mut days: Vec<_> = (0..=last)
+        .map(|index| CatalogGrowthDay {
+            date: (first + time::Duration::days(index)).to_string(),
+            ..Default::default()
+        })
+        .collect();
+    for row in rows {
+        let publication = row.problem.get_datetime("publishedAt").ok()?;
+        let (published, daily) = bucket(publication, publication)?;
+        days[published].total_problems += 1;
+        days[published].published_problems += u64::from(daily);
+        if let Some(verdict) = row.decision {
+            let (decided, _) = bucket(&row.decided_at?, publication)?;
+            match verdict {
+                ProofVerdict::Proved => days[decided].proved_problems += 1,
+                ProofVerdict::Disproved => days[decided].disproved_problems += 1,
+            }
+        }
+        if let Some(receipt) = &row.accepted {
+            let (accepted, daily) = bucket(&receipt.id.timestamp(), publication)?;
+            days[accepted].first_solutions += u64::from(daily);
+        }
+    }
+    let (mut total, mut proved, mut disproved) = (0, 0, 0);
+    for day in &mut days {
+        total += day.total_problems;
+        proved += day.proved_problems;
+        disproved += day.disproved_problems;
+        day.total_problems = total;
+        day.proved_problems = proved;
+        day.disproved_problems = disproved;
+        day.unproved_problems = policy::growth_unproved(total, proved, disproved)?;
+    }
+    Some(days)
 }
 
 // verus-boundary 8d49ab639f07f39399d21cfc599c7e1b5cc2f7248386320a144a9508d56f73b7 Read the durably published overview through the catalog ledger adapter.
@@ -1013,13 +1085,22 @@ async fn overview(
     app.catalog_overview.read().await.map(Json)
 }
 
-// verus-boundary 19762840419eec14945a1205e5850652c1f86d81f8e07d3fd582babf0dc57561 Aggregate the catalog in MongoDB and validate the response with overview_totals_consistent.
+// verus-boundary 42b5bf2595b1156301ca38868249aab9a26af31b76effb9124b50572893f4bc2 Read the complete MongoDB catalog and pass it to summarize_catalog.
 pub(super) async fn catalog_overview(
     store: &store::Store,
     updated_at: String,
 ) -> Result<CatalogOverview> {
     let rows = crate::proofs::project_catalog(store, false).await?;
+    summarize_catalog(rows, updated_at)
+}
+
+// verus-boundary 79fe03e2e67663c3dc6635cea00d932dcdcead594e2b880a380a98d6a0ab20f4 Encode aggregate receipt and author counts after overview_totals_consistent, retaining counts when the history is unavailable.
+fn summarize_catalog(
+    rows: Vec<crate::proofs::CatalogRow>,
+    updated_at: String,
+) -> Result<CatalogOverview> {
     let mut snapshot = CatalogOverview {
+        growth: catalog_growth(&rows, &updated_at),
         updated_at,
         total_problems: rows.len() as u64,
         unproved_problems: 0,
@@ -1052,6 +1133,116 @@ pub(super) async fn catalog_overview(
     }
     snapshot.inscribed_discoverers = discoverers.len() as u64;
     Ok(snapshot)
+}
+
+#[cfg(test)]
+mod growth_tests {
+    use super::*;
+    use crate::proofs::CatalogRow;
+
+    const END: &str = "2026-12-15T12:00:00Z";
+
+    fn at(raw: &str) -> DateTime {
+        DateTime::parse_rfc3339_str(raw).unwrap()
+    }
+
+    fn published(raw: &str) -> CatalogRow {
+        CatalogRow {
+            problem: doc! { "publishedAt": at(raw) },
+            decision: None,
+            decided_at: None,
+            accepted: None,
+        }
+    }
+
+    #[test]
+    fn opening_stock_midnight_decision_and_later_inscription() {
+        let rebuild = || {
+            let mut prior = published("2026-12-10T00:00:00Z");
+            prior.decision = Some(ProofVerdict::Disproved);
+            prior.decided_at = Some(at("2026-12-11T23:59:59Z"));
+            let mut solved = published("2026-12-12T23:59:59.999Z");
+            solved.decision = Some(ProofVerdict::Proved);
+            solved.decided_at = Some(at("2026-12-13T00:00:00Z"));
+            let seconds = at(END).timestamp_millis() / 1000;
+            solved.accepted = CatalogRow::read_materialized(doc! {
+                "_id": "p", "scoped": true, "receiptId": format!("{seconds:08x}0000000000000000"),
+                "repositoryId": "1", "installationId": "2", "repositoryUrl": "https://github.com/a/b",
+                "targetId": "p", "targetDigest": "a".repeat(64), "baselineSha": "b".repeat(40),
+                "proofSha": "c".repeat(40), "login": "solver", "githubId": "3",
+                "honorCategory": "formalization", "otherSourceForm": false,
+                "decision": "proved", "verdict": "proved",
+            })
+            .unwrap()
+            .accepted;
+            summarize_catalog(vec![prior, solved, published(END)], END.into()).unwrap()
+        };
+        let summary = rebuild();
+        let wire = serde_json::to_value(&summary).unwrap();
+        assert_eq!(wire, serde_json::to_value(rebuild()).unwrap());
+        assert_eq!(summary.inscribed_discoverers, 1);
+        let days = summary.growth.unwrap();
+        assert_eq!(days.len(), 4);
+        for (day, (date, total, open, proved, new, solved)) in days.iter().zip([
+            ("2026-12-12", 2, 1, 0, 1, 0),
+            ("2026-12-13", 2, 0, 1, 0, 0),
+            ("2026-12-14", 2, 0, 1, 0, 0),
+            ("2026-12-15", 3, 1, 1, 1, 1),
+        ]) {
+            assert_eq!(
+                serde_json::to_value(day).unwrap(),
+                serde_json::json!({
+                    "date": date, "totalProblems": total, "unprovedProblems": open,
+                    "provedProblems": proved, "disprovedProblems": 1,
+                    "publishedProblems": new, "firstSolutions": solved,
+                })
+            );
+        }
+        for key in [
+            "totalProblems",
+            "unprovedProblems",
+            "provedProblems",
+            "disprovedProblems",
+        ] {
+            assert_eq!(wire["growth"][3][key], wire[key]);
+        }
+    }
+
+    #[test]
+    fn object_id_can_only_date_a_verdict_to_the_second() {
+        let mut row = published("2026-12-12T00:00:00.999Z");
+        row.decision = Some(ProofVerdict::Proved);
+        row.decided_at = Some(at("2026-12-12T00:00:00Z"));
+        let days = catalog_growth(&[row], END).unwrap();
+        assert_eq!(days[0].proved_problems, 1);
+        assert_eq!(days[0].first_solutions, 0);
+    }
+
+    #[test]
+    fn unavailable_dates_preserve_counts_and_old_publications() {
+        let mut missing = published(END);
+        missing.problem.remove("publishedAt");
+        for (mut row, decision_time) in [
+            (missing, Some(at(END))),
+            (published("2026-12-15T12:00:00.001Z"), Some(at(END))),
+            (published(END), None),
+            (published(END), Some(at("2026-12-14T23:59:59Z"))),
+            (published(END), Some(at("2026-12-15T12:00:01Z"))),
+        ] {
+            row.decision = Some(ProofVerdict::Proved);
+            row.decided_at = decision_time;
+            let snapshot = summarize_catalog(vec![row], END.into()).unwrap();
+            let doc = mongodb::bson::serialize_to_document(&snapshot).unwrap();
+            assert!(!doc.contains_key("growth"));
+            let old: CatalogOverview = mongodb::bson::deserialize_from_document(doc).unwrap();
+            assert_eq!((old.total_problems, old.proved_problems), (1, 1));
+            assert!(serde_json::to_value(old).unwrap().get("growth").is_none());
+        }
+        assert!(catalog_growth(&[], "2026-12-11T23:59:59.999Z").is_none());
+        let empty = catalog_growth(&[], "2026-12-12T00:00:00Z").unwrap();
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].total_problems, 0);
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -2000,6 +2191,7 @@ async fn detail(
     paths(list, detail),
     components(schemas(
         CatalogOverview,
+        CatalogGrowthDay,
         ProofStatus,
         ProofVerdict,
         ProofInscription,

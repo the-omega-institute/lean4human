@@ -3,7 +3,7 @@
     "get": {
       "operationId": "getProofCatalogOverview",
       "summary": "Public catalog overview snapshot",
-      "description": "Read the latest published catalog overview. All API replicas read the same MongoDB document. Background refreshes run at startup and at UTC ten-minute boundaries. If a refresh fails, the previous publication remains available. The required updatedAt field is the RFC 3339 UTC start time of the successful source read. Discoverers are counted by distinct GitHub ID.",
+      "description": "Read the latest published catalog overview. All API replicas read the same MongoDB document. Background refreshes run at startup and at UTC ten-minute boundaries. If a refresh fails, the previous publication remains available. The required updatedAt field is the RFC 3339 UTC start time of the successful source read. Discoverers are counted by distinct GitHub ID. Optional growth reconstructs daily UTC counts for currently public problems from 2026-12-12 through updatedAt. Withdrawals and corrections can change earlier counts. The first day includes earlier problems. Each day's proved, disproved and unproved counts sum to its total. Only publishedProblems and firstSolutions are daily additions. A credited first solution can follow the decision. Older publications or missing dates may leave growth absent.",
       "responses": {
         "200": {
           "description": "Latest successful counts for the public proof catalog",

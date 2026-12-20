@@ -2778,6 +2778,7 @@ pub(crate) fn projected_category(row: &Document) -> HonorClassification {
 pub(crate) struct CatalogRow {
     pub(crate) problem: Document,
     pub(crate) decision: Option<ProofVerdict>,
+    pub(crate) decided_at: Option<DateTime>,
     pub(crate) accepted: Option<Arc<ProjectionReceipt>>,
 }
 
@@ -2841,7 +2842,7 @@ impl CatalogRow {
         Some(Value::Object(fields))
     }
 
-    // verus-boundary e6c7451a25bb4f1d42c1ad8a5727d97f847367e4d4abfbfe43555ec745a8ed13 Deserializes a materialized MongoDB honors row and reconstructs its problem and receipt bindings.
+    // verus-boundary 47a69a8163edd9ac2ec61562fe842efbfe6e88061c6bda6a9191280a8e6c1825 Deserializes a materialized MongoDB honors row without inferring the deciding time from its inscription.
     pub(crate) fn read_materialized(mut fields: Document) -> Option<Self> {
         let text = |key| fields.get_str(key).ok().map(str::to_owned);
         let problem_id = text("_id")?;
@@ -2884,6 +2885,8 @@ impl CatalogRow {
         Some(Self {
             problem,
             decision: Some(decision),
+            // Honors rows only retain the inscription receipt.
+            decided_at: None,
             accepted: Some(Arc::new(receipt)),
         })
     }
@@ -2933,21 +2936,24 @@ pub(crate) async fn project_catalog(
     resolve_catalog(store, problems, Vec::new()).await
 }
 
-// verus-boundary 1e304d465cdcb689d53fae523cde5573882c1c098c500f492626fbf7297de461 Configure the majority-read MongoDB scan with the requested projection and immutable _id index.
+// verus-boundary 260448b8cf07be12a1bd9a78ab2b7066289cc713a499185e9c4e1eae4e8e0d53 Project publication times on the complete MongoDB ledger scan using the immutable _id index.
 pub(crate) fn catalog_scan(
     collection: &Collection<Document>,
     accepted_only: bool,
 ) -> mongodb::action::Find<'_, Document> {
     let mut filter = problems::ready();
+    let mut projection = problem_projection(accepted_only);
     if accepted_only {
         filter.insert("acceptedSolution.proofId", doc! {"$type": "objectId"});
+    } else {
+        projection.insert("publishedAt", 1);
     }
     // A concurrent evidence backfill can move unread rows behind a yielding
     // cursor on resolvedAt or status. Walk the immutable key for a full scan.
     collection
         .find(filter)
         .hint(Hint::Keys(doc! {"_id": 1}))
-        .projection(problem_projection(accepted_only))
+        .projection(projection)
         .read_concern(mongodb::options::ReadConcern::majority())
         .max_time(problems::MAX_TIME)
 }
@@ -3013,7 +3019,7 @@ pub(crate) async fn author_catalog(
 
 /// Resolve the selected decision separately from the accepted solution. When
 /// a decision field is absent the oldest verified unscoped receipt wins.
-// verus-boundary ff8bfceed15d6ab0ae623a851c1793d5260bfb8e98cef5f179e47feb1f7563b9 Batch-loads missing receipts from MongoDB and assembles catalog rows using validated receipt identities.
+// verus-boundary 3c106336d8bf5fceca4f2cc2cad1e56c0af6ae30d2af183bbd50b89deca37db8 Batch-loads MongoDB receipts and reads the verdict and timestamp from the same validated decision.
 async fn resolve_catalog(
     store: &store::Store,
     problems: Vec<Document>,
@@ -3102,11 +3108,11 @@ async fn resolve_catalog(
                         });
                     legacy
                 }
-            }
-            .map(|receipt| receipt.record.verdict);
+            };
             let mut row = CatalogRow {
                 problem,
-                decision,
+                decision: decision.map(|receipt| receipt.record.verdict),
+                decided_at: decision.map(|receipt| receipt.id.timestamp()),
                 accepted: candidate.cloned(),
             };
             let valid = row.decision.is_some()

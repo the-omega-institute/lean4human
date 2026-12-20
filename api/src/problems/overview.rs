@@ -357,6 +357,7 @@ mod tests {
         );
 
         let mut counts = CatalogOverview {
+            growth: None,
             updated_at: at.try_to_rfc3339_string().unwrap(),
             total_problems: 0,
             unproved_problems: 0,

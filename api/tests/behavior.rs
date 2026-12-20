@@ -638,16 +638,21 @@ async fn public_catalog_inscription_and_overview_require_the_first_landed_receip
     let app = mongo_app().await;
     let headers = HeaderMap::new();
     let overview = "/api/v1/problems/overview";
-    let startup = DateTime::now();
+    let startup = DateTime::parse_rfc3339_str("2026-12-12T00:00:00Z").unwrap();
     app.catalog_overview.refresh(startup).await.unwrap();
     let empty = expect(&app, M::GET, overview, &headers, Value::Null, 200).await;
     let next_window = next_snapshot_window(startup);
     assert_eq!(
         empty,
         json!({
-            "updatedAt": empty["updatedAt"],
+            "updatedAt": startup.try_to_rfc3339_string().unwrap(),
             "totalProblems": 0, "unprovedProblems": 0, "provedProblems": 0,
-            "disprovedProblems": 0, "inscribedDiscoverers": 0
+            "disprovedProblems": 0, "inscribedDiscoverers": 0,
+            "growth": [{
+                "date": "2026-12-12", "totalProblems": 0, "unprovedProblems": 0,
+                "provedProblems": 0, "disprovedProblems": 0,
+                "publishedProblems": 0, "firstSolutions": 0
+            }]
         })
     );
 
@@ -3820,6 +3825,100 @@ async fn discussions_persist_and_guard_visibility_and_pagination() {
     expect(&a, M::DELETE, &path, &alice, Value::Null, 204).await;
     expect(&a, M::GET, &path, &guest, Value::Null, 404).await;
     a.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn ledger_growth_recovers_from_legacy_and_missing_dates_over_http_and_live() {
+    use crate::live::tests::frame;
+    use mongodb::bson::{doc, DateTime, Document};
+
+    let app = mongo_app().await;
+    let db = &app.store.db;
+    let start = DateTime::parse_rfc3339_str("2026-12-12T00:00:00Z").unwrap();
+    let path = "/api/v1/problems/overview";
+    let guest = HeaderMap::new();
+    let mut server = MockServer::start(router(app.clone()).await.unwrap()).await;
+    let mut live = server.live("/api/v1/problems/overview/live").await;
+    assert_eq!(frame(&mut live).await, json!({"type":"unavailable"}));
+    let catalog = db.collection::<Document>("proofProblems");
+    let first = "L4H-20261212-000000-ABCD-Arithmetic";
+    let second = "L4H-20261212-000000-ABCE-Geometry";
+    catalog
+        .insert_one(doc! {"problemId":first,"stage":"ready","publishedAt":start})
+        .await
+        .unwrap();
+
+    // The old writer had neither growth nor a publication sequence.
+    let legacy = doc! {
+        "updatedAt":start.try_to_rfc3339_string().unwrap(),
+        "totalProblems":1, "unprovedProblems":1, "provedProblems":0,
+        "disprovedProblems":0, "inscribedDiscoverers":0
+    };
+    db.collection::<Document>("catalogSnapshots")
+        .insert_one(doc! {
+            "_id":"overview", "publishedWindow":start.timestamp_millis() / snapshots::WINDOW_MS,
+            "published":legacy.clone()
+        })
+        .await
+        .unwrap();
+    let mut at = start;
+    for (step, count, has_history) in [
+        ("legacy", 1, false),
+        ("upgrade", 1, true),
+        ("missing", 2, false),
+        ("repair", 2, true),
+        ("rebuild", 2, true),
+        ("withdraw", 1, true),
+    ] {
+        match step {
+            "missing" => {
+                catalog
+                    .insert_one(doc! {"problemId":second,"stage":"ready"})
+                    .await
+                    .unwrap();
+            }
+            "repair" => {
+                catalog
+                    .update_one(
+                        doc! {"problemId":second},
+                        doc! {"$set":{"publishedAt":start}},
+                    )
+                    .await
+                    .unwrap();
+            }
+            "withdraw" => {
+                catalog
+                    .update_one(doc! {"problemId":first}, doc! {"$set":{"stage":"archived"}})
+                    .await
+                    .unwrap();
+            }
+            _ => {}
+        }
+        app.catalog_overview.refresh(at).await.unwrap();
+        let mut expected = serde_json::to_value(&legacy).unwrap();
+        expected["updatedAt"] = json!(at.try_to_rfc3339_string().unwrap());
+        expected["totalProblems"] = json!(count);
+        expected["unprovedProblems"] = json!(count);
+        if has_history {
+            expected["growth"] = json!([{
+                "date":"2026-12-12", "totalProblems":count, "unprovedProblems":count,
+                "provedProblems":0, "disprovedProblems":0, "publishedProblems":count,
+                "firstSolutions":0
+            }]);
+        }
+        assert_eq!(
+            expect(&app, M::GET, path, &guest, Value::Null, 200).await,
+            expected,
+            "HTTP {step}"
+        );
+        assert_eq!(frame(&mut live).await, expected, "live {step}");
+        at = next_snapshot_window(at);
+    }
+    live.close(None).await.unwrap();
+    server.task.abort();
+    assert!((&mut server.task).await.unwrap_err().is_cancelled());
+    db.drop().await.unwrap();
 }
 
 #[tokio::test]
