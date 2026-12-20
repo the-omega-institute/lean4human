@@ -1,6 +1,6 @@
 use super::*;
 
-// verus-boundary b854da713cac3ad62de1cf2e7572afa22e28399ab7d9d9319bef554c83571da1 Normalizes the NyxID key JSON and parsed endpoint origin into the eighteen facts consumed by personal_connection.
+// verus-boundary b71b2d6fcb0ada8572d202847c37c1eee7a6867eb57309c8d8ed1b141683daa7 Normalizes the NyxID key JSON and parsed endpoint origin into the eighteen facts consumed by personal_connection.
 fn personal_connection(row: &Value, id: &str, slug: &str, origin: &str) -> bool {
     policy::personal_connection(policy::PersonalConnection {
         identity: row["id"] == id,
@@ -14,7 +14,7 @@ fn personal_connection(row: &Value, id: &str, slug: &str, origin: &str) -> bool 
         node_binding: row["has_node_binding"] != false,
         endpoint: row["endpoint_url"]
             .as_str()
-            .and_then(|s| endpoint(s, false).ok())
+            .and_then(|s| endpoint(s, identity::LOCAL_CLUSTER).ok())
             .is_some_and(|u| u.path() == "/" && u.origin().ascii_serialization() == origin),
         jwt: matches!(
             row["identity_propagation_mode"].as_str(),

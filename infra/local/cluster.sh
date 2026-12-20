@@ -39,6 +39,10 @@ if [ ! -s "$L4H_STATE/nyxid.env" ]; then
     key=$(openssl rand -hex 32)
     printf 'ENCRYPTION_KEY=%s\n' "$key" >"$L4H_STATE/nyxid.env"
 fi
+if [ ! -s "$L4H_STATE/api.env" ] && ! grep -q '^NYXID_ADMIN_SETUP_SECRET=' "$L4H_STATE/nyxid.env"; then
+    bootstrap=$(openssl rand -hex 32)
+    printf 'NYXID_ADMIN_SETUP_SECRET=%s\n' "$bootstrap" >>"$L4H_STATE/nyxid.env"
+fi
 [ -f "$L4H_STATE/api.env" ] || touch "$L4H_STATE/api.env"
 if command -v docker-buildx >/dev/null 2>&1; then
     docker-buildx build --load -f infra/local/api.Dockerfile -t lean4human-local-api:dev .

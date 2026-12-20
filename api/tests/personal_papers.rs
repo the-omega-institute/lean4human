@@ -141,6 +141,22 @@ async fn research_identity_only_uses_the_verified_accounts_name() {
     use crate::auth::research_identity;
     let upstream = MockIdentity::new().await;
     let app = upstream.app().await;
+    upstream.profile.lock().unwrap()["display_name"] = json!("Private name");
+    for (name, expected) in [
+        (Value::Null, None),
+        (json!("  Signed Alice "), Some("Signed Alice")),
+    ] {
+        let (mut assertion, _) = proof(PERSON);
+        assertion["nyx_service_id"] = json!("registered");
+        assertion["aud"] = json!("registered-portal");
+        if !name.is_null() {
+            assertion["name"] = name;
+        }
+        let mut h = HeaderMap::new();
+        h.insert(IDENTITY_HEADER, signed(&assertion).parse().unwrap());
+        let (_, display) = research_identity(&app, &h).await.unwrap();
+        assert_eq!(display.as_deref(), expected);
+    }
     for (name, expected) in [
         (json!("  Profile: Alice  "), "Profile: Alice"),
         (json!("  "), "Signed Alice"),
@@ -169,6 +185,37 @@ async fn research_identity_only_uses_the_verified_accounts_name() {
     );
     upstream.profile.lock().unwrap()["id"] = json!(AUTHOR);
     assert!(research_identity(&app, &personal(PERSON)).await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn personal_connection_http_requires_local_cluster_and_exact_loopback_origin() {
+    const LOCAL: &str = "http://localhost:5173";
+    let mut upstream = MockIdentity::new().await;
+    upstream
+        .settings
+        .insert("PUBLIC_BASE_URL".into(), LOCAL.into());
+    let app = upstream.app().await;
+    for endpoint in [
+        LOCAL,
+        "http://localhost:5174",
+        "http://localhost:5173/other",
+        "http://example.test",
+    ] {
+        {
+            let mut key = upstream.key.lock().unwrap();
+            key["identity_jwt_audience"] = json!(LOCAL);
+            key["endpoint_url"] = json!(endpoint);
+        }
+        let (mut assertion, delegation) = proof(PERSON);
+        assertion["aud"] = json!(LOCAL);
+        let result = crate::auth::research_identity(&app, &headers(&assertion, &delegation)).await;
+        if endpoint == LOCAL && cfg!(all(feature = "local-cluster", debug_assertions)) {
+            assert_eq!(result.unwrap().1.as_deref(), Some(""));
+        } else {
+            assert_eq!(result.unwrap_err().0, StatusCode::FORBIDDEN);
+        }
+    }
 }
 
 #[tokio::test]

@@ -1141,6 +1141,37 @@ async fn alias_login_moves_to_the_callback_origin_before_setting_the_flow_cookie
 }
 
 #[tokio::test]
+async fn local_discovery_pins_only_the_current_browser_subject() {
+    let mut env = settings();
+    for url in [
+        "https://other.example/.well-known/openid-configuration",
+        "http://localhost:13921/.well-known/openid-configuration",
+    ] {
+        env.insert("NYXID_OAUTH_DISCOVERY_URL".into(), url.into());
+        let app = Application::new(defaults(), &env).await;
+        let local = url.starts_with("http:");
+        if local && !cfg!(all(feature = "local-cluster", debug_assertions)) {
+            assert!(app.is_err());
+            continue;
+        }
+        let app = app.unwrap();
+        let mut h = browser(&app, "owner", None);
+        h.insert("x-chrono-expected-subject", "owner".parse().unwrap());
+        let path = "/api/auth/nyxid/session";
+        let status = if local { 200 } else { 409 };
+        let body = expect(&app, M::GET, path, &h, Value::Null, status).await;
+        if local {
+            assert_eq!(body["hostedNyxID"], false);
+            assert_eq!(body["user"]["subject"], "owner");
+        }
+        let proxy_error = super::expected(&app, &h, Some("owner"), true).unwrap_err();
+        assert_eq!(proxy_error.0, StatusCode::CONFLICT);
+        h.insert("x-chrono-expected-subject", "other".parse().unwrap());
+        expect(&app, M::GET, path, &h, Value::Null, 409).await;
+    }
+}
+
+#[tokio::test]
 async fn session_purpose_authority_expiry_and_write_origin() {
     let a = Application::new(defaults(), &settings()).await.unwrap();
     let b = a.browser.as_ref().unwrap();

@@ -12,6 +12,16 @@ Sign in to the site, then choose **Account → Agent service access → Add to m
 
 After signing in to the site, select **Use services with Nyx Assistant** and review the permissions in NyxID. For a published catalog entry, the request includes this site, `llm-nyx` and `chrono-llm-public`. For a custom connection, select a personal key authorized for those three services. Service chat inherits the selected key's grants. Try “Create a private thread called Meeting notes on this site, then read its title back.” Text chat discovers and calls the site's operations through NyxID MCP with the same posting permissions as an external agent. Switch back to the page assistant to use voice and page tools.
 
+## Show a name for a research Agent
+
+An Agent can be online when paper administrators see an account alias and “No name to display”. A full account and a proxy-only personal Agent Key use the same name setting on a catalog connection.
+
+1. To share your name with the site, enter a display name in your NyxID profile.
+2. Sign in to NyxID with your own account and verify which personal catalog connection the Agent uses. If you can edit it, set `identity_include_name` to `true` with NyxID’s `PUT /api/v1/keys/{id}`. Use the personal connection ID for `id`. Keep the user ID, audience and permissions unchanged. You can keep using the same Agent Key.
+3. Have the Agent obtain a fresh ticket and reconnect. Administrators can check the name against the session ID in the online roster.
+
+Personal custom connections read the owner’s profile through verified delegation. Browser sign-in does not supply roster names. After you disable sharing on a catalog connection, new sessions can reuse a recent verified research name for the same account for up to 900 seconds after ticket redemption. Existing sessions can keep their name until they disconnect or expire.
+
 ## Sign in a browser user with OAuth
 
 1. Register a confidential OAuth client for this deployment. Use the exact callback `/api/auth/nyxid/callback` on your app’s origin and keep the client secret and cookie encryption key on the API. [Configure browser sign-in](../api/oauth.md)
