@@ -48,8 +48,9 @@ sign_in() {
     # Tokens and callback codes stay out of command arguments and logs.
     request -c "$work/$1.cookies" -o /dev/null -w '%{redirect_url}' \
         "$first/authorize" > "$work/redirect"
-    jq -Rser --arg prefix "$nyx/oauth/authorize?" \
-        'select(startswith($prefix)) | "url = " + @json' "$work/redirect" > "$work/url"
+    # The browser opens the consent UI. Submit its OAuth query to the local issuer.
+    jq -Rser --arg prefix "$consent_origin/oauth/authorize?" --arg backend "$nyx/oauth/authorize?" \
+        'select(startswith($prefix)) | "url = " + (($backend + ltrimstr($prefix)) | @json)' "$work/redirect" > "$work/url"
     request -H "@$work/header" -K "$work/url" -o "$work/body" \
         -w '%{redirect_url}' > "$work/consent"
     if jq -Rse --arg prefix "$site/api/auth/nyxid/callback?" 'startswith($prefix)' "$work/consent" >/dev/null; then

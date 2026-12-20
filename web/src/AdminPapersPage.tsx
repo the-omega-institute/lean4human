@@ -127,12 +127,15 @@ function TaskList({ data, receivedAt, locale, copy }: { data: DispatchData; rece
   </ol>
 }
 
-type OnlineRow = z.infer<typeof researchPresenceSchema>['rows'][number]
-
-function ResearchAccount({ row, rows, copy }: { row: OnlineRow; rows: OnlineRow[]; copy: Copy }) {
-  const { name, shared } = researchAccountLabel(row, rows)
-  const alias = <code translate="no">{row.accountRef}</code>
-  if (!name) return <div><dt>{copy.accountRef}</dt><dd>{alias}</dd></div>
+function ResearchAccount({ accountRef, label, copy }: {
+  accountRef: string; label: ReturnType<typeof researchAccountLabel>; copy: Copy
+}) {
+  const { name, shared } = label
+  const alias = <code translate="no">{accountRef}</code>
+  if (!name) return <div>
+    <dt>{copy.accountRef}</dt>
+    <dd>{alias}<br /><small>{copy.noDisplayName}</small></dd>
+  </div>
   return <div>
     <dt>{copy.nyxName}</dt>
     <dd><details open={shared}>
@@ -143,10 +146,19 @@ function ResearchAccount({ row, rows, copy }: { row: OnlineRow; rows: OnlineRow[
 }
 
 function OnlineAgents({ locale, subject, onAccessError }: { locale: Locale; subject: string; onAccessError: AccessError }) {
-  const copy = messages(locale, 'adminPapers')
   const [page, setPage] = useState(1)
   const sample = useAdminSample(researchPresencePath(page), researchPresenceSchema, subject, onAccessError)
+  return <OnlineAgentsPanel locale={locale} page={page} onPage={setPage} sample={sample} />
+}
+
+export function OnlineAgentsPanel({ locale, page, onPage, sample }: {
+  locale: Locale; page: number; onPage: (page: number) => void
+  sample: { data?: z.infer<typeof researchPresenceSchema>; loading: boolean; retry: () => void }
+}) {
+  const copy = messages(locale, 'adminPapers')
   const { data, message, hasNext } = researchPresenceView(page, sample)
+  const rows = data?.rows.map(row => ({ row, label: researchAccountLabel(row, data.rows) })) ?? []
+  const showNameHint = rows.some(({ label }) => !label.name)
   const number = (n: number) => n.toLocaleString(locale)
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium' })
   return <section className="admin-dispatch admin-research" aria-labelledby="online-agents-heading">
@@ -162,11 +174,12 @@ function OnlineAgents({ locale, subject, onAccessError }: { locale: Locale; subj
       {message && <p className="admin-sampled">{copy[message]}</p>}
     </div>
     <SessionPages label={copy.onlineAgentPages} page={page} hasNext={hasNext} loading={sample.loading}
-      onPage={setPage} copy={copy} number={number} />
-    {data && data.rows.length > 0 && <ol className="admin-round-list online-agents" role="list" tabIndex={0}
-      aria-label={copy.onlineAgents}>
-      {data.rows.map(row => <li key={researchSessionKey(row)}><dl>
-        <ResearchAccount row={row} rows={data.rows} copy={copy} />
+      onPage={onPage} copy={copy} number={number} />
+    {showNameHint && <p id="online-agents-name-hint" className="admin-sampled">{copy.shareNameHint}</p>}
+    {rows.length > 0 && <ol className="admin-round-list online-agents" role="list" tabIndex={0}
+      aria-label={copy.onlineAgents} aria-describedby={showNameHint ? 'online-agents-name-hint' : undefined}>
+      {rows.map(({ row, label }) => <li key={researchSessionKey(row)}><dl>
+        <ResearchAccount accountRef={row.accountRef} label={label} copy={copy} />
         <div><dt>{copy.agentSession}</dt><dd><code>{row.session}</code></dd></div>
         <div><dt>{copy.stateFilter}</dt>
           <dd className={row.state === 'working' ? 'research-accepted' : undefined}>{copy[row.state]}</dd></div>

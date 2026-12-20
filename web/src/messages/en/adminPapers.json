@@ -5,6 +5,8 @@
   "onlineAgentPages": "Online research Agent pages",
   "agentSession": "Session ID",
   "nyxName": "NyxID name",
+  "noDisplayName": "No name to display",
+  "shareNameHint": "To share their name, users can set a NyxID display name, enable name sharing on a Lean4Human catalog connection they can edit, then reconnect the Agent.",
   "accountRef": "Account alias",
   "renewedAt": "Last renewal",
   "noOnlineAgents": "No research Agents are online.",
