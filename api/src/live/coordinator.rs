@@ -441,11 +441,14 @@ mod tests {
     }
 
     fn proofs() -> Vec<Candidate> {
-        (0..100)
-            .map(|i| Candidate {
-                task: "proof".into(),
-                id: format!("p{i}"),
-                event_id: format!("proof:p{i}"),
+        (0..ledger::proof_limit())
+            .map(|i| {
+                let id = format!("L4H-20261207-120000-{i:04}-{}", "A".repeat(75));
+                Candidate {
+                    task: "proof".into(),
+                    event_id: format!("proof:{id}"),
+                    id,
+                }
             })
             .collect()
     }
@@ -509,7 +512,6 @@ mod tests {
                     }
                     "max" => {
                         let mut choices = proofs();
-                        choices.truncate(50);
                         for i in 0..4096 {
                             let id = format!("{i:024x}");
                             choices.push(Candidate {
