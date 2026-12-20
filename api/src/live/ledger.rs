@@ -18,6 +18,11 @@ const DATA: ApiError = ApiError(
 const HISTORY: i32 = 64;
 const RECEIPTS: i32 = HISTORY * 3;
 const MAX_ROUTES: i32 = 64;
+
+// verus-boundary 4c2a5c938508285787d36616ea19ab0f25ca1bd8b29b1dc347245058dca59958 Pass both account bounds to the verified research_proof_limit for the shared MongoDB query.
+pub(super) fn proof_limit() -> i64 {
+    runtime_policy::research_proof_limit(HISTORY, MAX_ROUTES)
+}
 const RETRIES: usize = 8;
 
 /// The session is the server's account-scoped digest. A replacement connection
@@ -520,6 +525,54 @@ mod tests {
         assert!(!allowed(false, false, false, false, true, true));
         assert!(allowed(false, false, true, false, false, true));
         assert!(allowed(false, false, false, true, true, false));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn last_free_route_can_still_receive_a_proof_after_full_history() {
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        let proofs: Vec<_> = (0..proof_limit())
+            .map(|i| item("proof", &i.to_string()))
+            .collect();
+        let route = test_route("full-history");
+        register(&app, &route, async || Ok(900_000)).await.unwrap();
+        let recent: Vec<_> = proofs
+            .iter()
+            .take(HISTORY as usize)
+            .map(|c| c.event_id.clone())
+            .collect();
+        app.store
+            .durable_collection(COLLECTION)
+            .update_one(doc! {"_id":&route.account}, doc! {"$set":{"recent":recent}})
+            .await
+            .unwrap();
+        for i in 1..MAX_ROUTES {
+            let sibling = Route {
+                session: i.to_string(),
+                ..route.clone()
+            };
+            register(&app, &sibling, async || Ok(900_000))
+                .await
+                .unwrap();
+            let work = fenced_offer(&app, &sibling, &proofs, DateTime::MAX)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(work.candidate, proofs[(HISTORY + i - 1) as usize]);
+        }
+        let last = fenced_offer(&app, &route, &proofs, DateTime::MAX)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&last.candidate, proofs.last().unwrap());
+        assert_eq!(
+            fenced_offer(&app, &route, &proofs, DateTime::MAX)
+                .await
+                .unwrap(),
+            Some(last)
+        );
+        db.drop().await.unwrap();
     }
 
     #[tokio::test]
