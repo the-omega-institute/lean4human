@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { dayPosition, growthPath, growthScale, trendChange } from './catalogGrowthModel.ts'
+import { dayPosition, growthAreaPath, growthPath, growthScale, overlapsEarlierTrend, trendChange } from './catalogGrowthModel.ts'
 import { mathRenderSource } from './mathSource.ts'
 import {
   attributionCorrectionHref, chartedWorkList, citedDeclarations, readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
@@ -110,6 +110,21 @@ test('day changes compare actual states and distinguish unknown opening deltas f
   assert.equal(dayPosition(0, 1), .5)
   assert.deepEqual(growthScale(0), { top: 1, ticks: [0, 1] })
   assert.equal(growthPath([0], 1), 'M500 240')
+})
+
+test('the glow follows the existing curve and closes at the baseline between the end samples', () => {
+  for (const values of [[0], [4, 4], [4, 7, 3, 0]]) {
+    const path = growthPath(values, 8)
+    assert.equal(growthAreaPath(path, values.length), path + ' V240 H' + 500 / values.length + 'Z')
+  }
+})
+
+test('only a persistently overlapping upper stroke exposes the color underneath', () => {
+  const end = { provedProblems: 553, unprovedProblems: 269, disprovedProblems: 267 }
+  const days = [{ ...end, unprovedProblems: 267 }, end]
+  assert.equal(overlapsEarlierTrend(days, 'unprovedProblems', 600), false)
+  assert.equal(overlapsEarlierTrend(days, 'disprovedProblems', 600), true)
+  assert.equal(overlapsEarlierTrend([...days, { ...end, disprovedProblems: 300 }], 'disprovedProblems', 600), false)
 })
 
 test('the same linear scale preserves independent heights and confines the curve to each day interval', () => {

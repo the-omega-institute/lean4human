@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Locale } from './locale'
 import { messages } from './messages'
 import type { CatalogGrowthPoint } from './problems'
-import { dailyKeys, dayPosition, growthAreaPath, growthPath, growthScale, trendChange, trendKeys } from './catalogGrowthModel'
+import { dailyKeys, dayPosition, growthAreaPath, growthPath, growthScale, overlapsEarlierTrend, trendChange, trendKeys } from './catalogGrowthModel'
 import './catalogGrowth.css'
 
 const modes = ['growthTrend', 'growthDaily', 'growthCurrent'] as const
@@ -15,10 +15,10 @@ function plotModel(days: CatalogGrowthPoint[], daily: boolean) {
     for (const key of keys) peak = Math.max(peak, day[key])
   }
   const { top, ticks } = growthScale(peak)
-  const lines = daily ? [] : trendKeys.map(key => ({
-    key, path: growthPath(days.map(day => day[key]), top),
-    areaPath: growthAreaPath(days.map(day => day[key]), top),
-  }))
+  const lines = daily ? [] : trendKeys.map(key => {
+    const path = growthPath(days.map(day => day[key]), top)
+    return { key, path, areaPath: growthAreaPath(path, days.length), overlap: overlapsEarlierTrend(days, key, top) }
+  })
   return { keys, top, ticks, lines }
 }
 
@@ -80,35 +80,36 @@ export function CatalogGrowth({ days, locale, children }: {
             </div>)}
           </div> : <svg viewBox="0 0 1000 240" preserveAspectRatio="none">
             <defs>
-              {lines.map(({ key, areaPath }) => <g key={key}>
-                <path id={id + key} d={growthPath(days.map(day => day[key]), top)} />
-                <clipPath id={id + key + 'Area'}>
-                  <path d={areaPath} />
-                </clipPath>
-                <filter id={id + key + 'Wash'} x="-10%" y="-50%" width="120%" height="200%">
-                  <feGaussianBlur stdDeviation="12" />
-                </filter>
-                <filter id={id + key + 'Light'} x="-10%" y="-50%" width="120%" height="200%">
-                  <feGaussianBlur stdDeviation="3.5" />
-                </filter>
-              </g>)}
+              {/* A horizontal path has no bounding-box height. Use plot units for the blur. */}
+              <filter id={id + 'Wash'} filterUnits="userSpaceOnUse" x="-50" y="-50" width="1100" height="340">
+                <feGaussianBlur stdDeviation="12" />
+              </filter>
+              <filter id={id + 'Light'} filterUnits="userSpaceOnUse" x="-20" y="-20" width="1040" height="280">
+                <feGaussianBlur stdDeviation="3" />
+              </filter>
+              {lines.map(({ key, path }) => <path key={key} id={id + key} d={path} />)}
+              {lines.map(({ key, areaPath }) => <clipPath key={key} id={id + key + 'Area'}>
+                <path d={areaPath} />
+              </clipPath>)}
             </defs>
-            {lines.map(({ key }) => <g key={key} data-series={key}>
-              <g clipPath={'url(#' + id + key + 'Area)'}>
-                <use href={'#' + id + key} className="growth-wash" filter={'url(#' + id + key + 'Wash)'} />
-                <use href={'#' + id + key} className="growth-light" filter={'url(#' + id + key + 'Light)'} />
-              </g>
-              <use href={'#' + id + key} className="growth-outline" />
-              <use href={'#' + id + key} className="growth-highlight" />
+            {lines.map(({ key }) => <g key={key} data-series={key} clipPath={'url(#' + id + key + 'Area)'}>
+              <use href={'#' + id + key} strokeWidth={34} opacity={.37} filter={'url(#' + id + 'Wash)'} />
+              <use href={'#' + id + key} strokeWidth={7} opacity={.42} filter={'url(#' + id + 'Light)'} />
             </g>)}
+            {lines.map(({ key }) => <use key={key} href={'#' + id + key} className="growth-outline" />)}
+            {lines.map(({ key, overlap }) => <use key={key} href={'#' + id + key} data-series={key}
+              className="growth-highlight" strokeDasharray={overlap ? '8 12' : undefined} />)}
           </svg>}
-          <div className="growth-cursor" style={{ left: x(index) }}>
-            {!daily && trendKeys.map((key, i) => {
-              const ties = trendKeys.slice(i + 1).filter(other => day[other] === day[key]).length
-              const size = 9 + 6 * ties
-              return <i key={key} data-series={key} style={{ bottom: y(day[key]), width: size, height: size }} />
-            })}
-          </div>
+          {!daily && (index === last ? [last] : [last, index]).map(position =>
+            <div key={position} className={position === last ? 'growth-tip' : 'growth-cursor'} style={{ left: x(position) }}>
+              {trendKeys.map((key, i) => {
+                const point = days[position]
+                const ties = trendKeys.slice(i + 1).filter(other => Math.abs(point[other] - point[key]) / top < .02).length
+                const size = (position === last ? 7 : 10) + 6 * ties
+                return <i key={key} data-series={key} style={{ bottom: y(point[key]), width: size, height: size }} />
+              })}
+            </div>)}
+          {daily && <div className="growth-cursor" style={{ left: x(index) }} />}
           {Array.from({ length: tickCount }, (_, i) => {
             const position = tickCount === 1 ? 0 : Math.round(i * last / (tickCount - 1))
             const narrow = i === 0 || i === tickCount - 1 || i === Math.floor(tickCount / 2)

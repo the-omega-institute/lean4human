@@ -32,17 +32,20 @@ export function growthPath(values: number[], top: number) {
   return path
 }
 
-export function growthAreaPath(values: number[], top: number) {
-  const path = growthPath(values, top)
-  const first = 1000 * dayPosition(0, values.length)
-  const last = 1000 * dayPosition(values.length - 1, values.length)
-  return path + ' L' + last + ' 240 L' + first + ' 240 Z'
+export function growthAreaPath(path: string, days: number) {
+  return path + ' V240 H' + 1000 * dayPosition(0, days) + 'Z'
 }
 
 export const trendKeys = ['provedProblems', 'unprovedProblems', 'disprovedProblems'] as const
 export const dailyKeys = ['publishedProblems', 'firstSolutions'] as const
 
 type TrendCounts = Record<typeof trendKeys[number], number>
+
+// At 210–300 px plot height, a gap this small fits under a two-pixel stroke.
+export function overlapsEarlierTrend(days: TrendCounts[], key: typeof trendKeys[number], top: number) {
+  return trendKeys.slice(0, trendKeys.indexOf(key)).some(other =>
+    days.every(day => Math.abs(day[other] - day[key]) <= top / 150))
+}
 
 export function trendChange(current: TrendCounts, previous?: TrendCounts) {
   if (!previous) return
