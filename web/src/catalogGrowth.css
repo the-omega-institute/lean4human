@@ -1,0 +1,116 @@
+.catalog-growth {
+  --growth-mint: #60efd0;
+  --growth-ice: #6abaff;
+  --growth-yellow: #ffe377;
+  border-block: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  padding: clamp(18px, 3vw, 30px) var(--ledger-pad, clamp(16px, 2vw, 24px));
+  background: #090c10;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.growth-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.growth-header h3 { margin: 0; color: var(--fg); font-size: 1.25rem; font-weight: 600; }
+.growth-modes {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg) 64%, transparent);
+}
+.growth-modes label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 31px;
+  padding: 0 12px;
+  border-radius: 4px;
+  color: #a0abba;
+  font-size: .8125rem;
+  cursor: pointer;
+}
+.growth-modes label:has(:checked) { color: var(--fg); background: var(--panel-raised); box-shadow: inset 0 1px #fff2; }
+.growth-modes label:has(:focus-visible) { outline: 2px solid var(--growth-ice); outline-offset: 2px; }
+.growth-modes input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.growth-history { margin-top: 20px; }
+.growth-values {
+  display: flex;
+  align-items: baseline;
+  gap: 8px 24px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: .8rem;
+}
+.growth-values span, .growth-facts > span:not(.growth-spoken) { display: inline-flex; align-items: center; gap: 7px; }
+.growth-values i {
+  width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 9px color-mix(in srgb, currentColor 42%, transparent);
+  content: '';
+}
+.catalog-growth [data-series='provedProblems'] { color: var(--growth-mint); }
+.catalog-growth :is([data-series='unprovedProblems'], [data-series='firstSolutions']) { color: var(--growth-yellow); }
+.catalog-growth :is([data-series='disprovedProblems'], [data-series='publishedProblems']) { color: var(--growth-ice); }
+.growth-values strong { color: var(--fg); font-size: 1.125rem; font-weight: 560; }
+.growth-values small { color: currentColor; font-size: .75rem; }
+.growth-plot { position: relative; margin: 24px 14px 38px 46px; height: clamp(210px, 29cqi, 300px); }
+.growth-drawing { position: absolute; inset: 0; }
+.growth-grid {
+  position: absolute;
+  inset-inline: 0;
+  height: 1px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--line) 80%, transparent), color-mix(in srgb, var(--line) 42%, transparent));
+  pointer-events: none;
+}
+.growth-grid span {
+  position: absolute;
+  right: calc(100% + 11px);
+  transform: translateY(-50%);
+  color: #94a1b3;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.growth-drawing svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.growth-drawing svg path { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.growth-drawing svg use { filter: blur(1px); }
+.growth-cursor { position: absolute; inset-block: 0; width: 1px; border-inline-start: 1px dashed color-mix(in srgb, var(--fg) 48%, transparent); transform: translateX(-50%); pointer-events: none; }
+.growth-cursor i { position: absolute; left: 50%; border: 2px solid var(--bg); border-radius: 50%; background: currentColor; transform: translate(-50%, 50%); box-shadow: 0 0 0 1px currentColor, 0 0 10px currentColor; }
+.growth-date { position: absolute; top: calc(100% + 9px); transform: translateX(-50%); color: #94a1b3; font-size: .75rem; white-space: nowrap; }
+.growth-slider { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; appearance: none; }
+.growth-slider::-webkit-slider-thumb { appearance: none; width: 1px; height: 1px; }
+.growth-slider::-moz-range-thumb { width: 1px; height: 1px; border: 0; }
+.growth-plot:has(:focus-visible) { outline: 2px solid var(--growth-ice); outline-offset: 6px; }
+.growth-columns { position: absolute; inset: 0; display: flex; }
+.growth-columns > div { display: flex; flex: 1; justify-content: center; gap: 6%; align-items: end; }
+.growth-columns i { width: min(20px, 34%); border-radius: 2px 2px 0 0; background: linear-gradient(currentColor, transparent 145%); }
+.growth-readout, .growth-step { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.growth-readout { border-top: 1px solid var(--line); padding-top: 10px; justify-content: space-between; }
+.growth-step { color: var(--fg); font-size: .875rem; }
+.growth-step button { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--muted); }
+.growth-step button:hover:not(:disabled) { color: var(--fg); border-color: var(--growth-ice); background: var(--panel-raised); }
+.growth-step button:focus-visible { outline: 2px solid var(--growth-ice); outline-offset: 3px; }
+.growth-step button:disabled { opacity: .35; cursor: default; }
+.growth-facts { display: flex; gap: 9px 18px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .8125rem; }
+.growth-facts b { color: var(--fg); font-size: .95rem; font-weight: 600; }
+.growth-spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.growth-source { margin-top: 18px; color: var(--subtle); font-size: .75rem; }
+.growth-source summary { width: fit-content; color: var(--muted); cursor: pointer; }
+.growth-source p { max-width: 70ch; margin: 8px 0 0; line-height: 1.6; }
+@container (max-width: 640px) {
+  .growth-header { align-items: flex-start; }
+  .growth-modes { width: 100%; }
+  .growth-modes label { flex: 1; justify-content: center; text-align: center; min-width: 0; min-height: 42px; padding-inline: 3px; }
+  .growth-plot { margin-inline: 39px 15px; }
+  .growth-grid span { right: calc(100% + 6px); }
+  .growth-date[data-wide] { display: none; }
+  .growth-values { gap: 8px 14px; }
+  .growth-values time { flex-basis: 100%; }
+  .growth-step { width: 100%; justify-content: space-between; }
+  .growth-step button { width: 44px; height: 44px; }
+}

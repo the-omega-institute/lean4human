@@ -17,6 +17,7 @@ import { InlineInscriptionBadge } from './DiscoveryInscription'
 import { AgentQuickstart } from './AgentQuickstart'
 import { FrontierMosaic, statusHref } from './FrontierMosaic'
 import { MathObservatory3D } from './MathObservatory3D'
+import { CatalogGrowth } from './CatalogGrowth'
 import type { BrowserAccount } from './useBrowserAccount'
 import './home.css'
 
@@ -128,7 +129,7 @@ export function LedgerTelemetry({ locale }: { locale: Locale }) {
   }, [])
 
   const number = new Intl.NumberFormat(locale)
-  const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+  const date = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', hourCycle: 'h23' })
   // An API that predates updatedAt still returns valid counts without a time.
   const updatedAt = snapshot?.updatedAt
   const total = snapshot ? (new Intl.PluralRules(locale).select(snapshot.totalProblems) === 'one' ? copy.ledgerTotalOne : copy.ledgerTotalOther)
@@ -150,13 +151,17 @@ export function LedgerTelemetry({ locale }: { locale: Locale }) {
         <a className="home-ledger-total" href={catalogHref(locale, allProblems)}>{total}<ArrowRight size={14} aria-hidden="true" /></a>
       </div>
       <p className="home-ledger-time">
-        <span>{copy.ledgerSchedule}</span>
-        {updatedAt && <span>{copy.ledgerUpdated} <time dateTime={updatedAt}>{date.format(new Date(updatedAt))}</time></span>}
+        {!snapshot?.growth && <span>{copy.ledgerSchedule}</span>}
+        {updatedAt && <span>{copy.ledgerUpdated} <time dateTime={updatedAt}>{date.format(new Date(updatedAt))} UTC</time></span>}
         {!snapshot && status === 'loading' && <span role="status">{copy.ledgerLoading}</span>}
       </p>
     </header>
     {/* Reuses this ledger's snapshot; an unavailable ledger shows its own notice instead. */}
-    {(snapshot || status !== 'error') && <FrontierMosaic locale={locale} overview={snapshot} variant="inline" />}
+    {(snapshot || status !== 'error') && (snapshot?.growth
+      ? <CatalogGrowth locale={locale} days={snapshot.growth}>
+        <FrontierMosaic locale={locale} overview={snapshot} variant="inline" />
+      </CatalogGrowth>
+      : <FrontierMosaic locale={locale} overview={snapshot} variant="inline" />)}
     {snapshot && status === 'delayed' && <p className="home-ledger-notice" role="status">{copy.ledgerDelayed}</p>}
     {snapshot && status === 'error' && <p className="home-ledger-notice"><span role="status">{copy.ledgerStale}</span> {retry}</p>}
     {!snapshot && status === 'error'

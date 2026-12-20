@@ -2112,6 +2112,121 @@ async fn honors_projection_rebuilds_updates_and_rejects_stale_revisions() {
 }
 
 #[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn ledger_growth_scale_1000_and_10000_with_four_concurrent_readers() {
+    use crate::live::tests::frame;
+    use futures_util::future::join_all;
+    use std::time::Instant;
+
+    let start = DateTime::parse_rfc3339_str("2026-12-12T00:00:00Z").unwrap();
+    let prior = DateTime::from_millis(start.timestamp_millis() - 1);
+    let cutoff = DateTime::parse_rfc3339_str("2026-12-14T12:00:00Z").unwrap();
+    for count in [1_000_u64, 10_000] {
+        let app = mongo_app().await;
+        let db = &app.store.db;
+        app.store.initialize_catalog_indexes().await.unwrap();
+        app.catalog_taxonomy.wait_for_startup().await;
+        app.hot_problems.wait_for_startup().await;
+        app.leaderboard.wait_for_startup().await;
+        let mut problems = Vec::new();
+        let mut proofs = Vec::new();
+        let quarter = count / 4;
+        for seq in 1..=count {
+            let id = format!("L4H-20261212-000000-{seq:04X}-Growth");
+            let (at, verdict) = if seq <= 2 * quarter {
+                (start, "proved")
+            } else {
+                (cutoff, "disproved")
+            };
+            let second = (at.timestamp_millis() / 1000) as u32;
+            let (mut problem, proof) = proof_pair(seq, second, &id, "42", &[], verdict);
+            problem.insert("publishedAt", if seq <= quarter { prior } else { start });
+            if seq <= 3 * quarter {
+                proofs.push(proof);
+            } else {
+                problem.remove("proofDecision");
+                problem.remove("acceptedSolution");
+            }
+            problems.push(problem);
+        }
+        db.collection::<Document>("proofProblems")
+            .insert_many(problems)
+            .await
+            .unwrap();
+        db.collection::<Document>("proofRecords")
+            .insert_many(proofs)
+            .await
+            .unwrap();
+
+        let started = Instant::now();
+        app.catalog_overview.refresh(cutoff).await.unwrap();
+        let build = started.elapsed();
+        let mut expected = json!({
+            "updatedAt": cutoff.try_to_rfc3339_string().unwrap(),
+            "totalProblems": count, "unprovedProblems": quarter, "provedProblems": 2 * quarter,
+            "disprovedProblems": quarter, "inscribedDiscoverers": 1,
+            "growth": [
+                {"date":"2026-12-12", "totalProblems":count, "unprovedProblems":2 * quarter,
+                 "provedProblems":2 * quarter, "disprovedProblems":0,
+                 "publishedProblems":3 * quarter, "firstSolutions":2 * quarter},
+                {"date":"2026-12-13", "totalProblems":count, "unprovedProblems":2 * quarter,
+                 "provedProblems":2 * quarter, "disprovedProblems":0,
+                 "publishedProblems":0, "firstSolutions":0},
+                {"date":"2026-12-14", "totalProblems":count, "unprovedProblems":quarter,
+                 "provedProblems":2 * quarter, "disprovedProblems":quarter,
+                 "publishedProblems":0, "firstSolutions":quarter}
+            ]
+        });
+        let mut server = MockServer::start(crate::router(app.clone()).await.unwrap()).await;
+        let mut live = server.live("/api/v1/problems/overview/live").await;
+        let initial = frame(&mut live).await;
+        assert_eq!(initial, expected);
+        let next = next_snapshot_window(cutoff);
+        let started = Instant::now();
+        app.catalog_overview.refresh(next).await.unwrap();
+        let update = started.elapsed();
+        expected["updatedAt"] = json!(next.try_to_rfc3339_string().unwrap());
+        assert_eq!(frame(&mut live).await, expected);
+        live.close(None).await.unwrap();
+
+        let url = server.url.join("/api/v1/problems/overview").unwrap();
+        let client = reqwest::Client::new();
+        let fetch = || async {
+            let started = Instant::now();
+            let response = client.get(url.clone()).send().await.unwrap();
+            let status = response.status();
+            let bytes = response.bytes().await.unwrap();
+            let elapsed = started.elapsed();
+            assert_eq!(status.as_u16(), 200, "{bytes:?}");
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+            (elapsed, bytes.len())
+        };
+        let mut samples = Vec::new();
+        for _ in 0..10 {
+            samples.extend(join_all((0..4).map(|_| fetch())).await);
+        }
+        samples.sort_unstable();
+        let bytes = samples[0].1;
+        assert!(samples.iter().all(|sample| sample.1 == bytes));
+        let p95 = samples[(samples.len() * 95).div_ceil(100) - 1].0;
+        println!(
+            "ledger_growth rows={count} build_ms={:.3} update_ms={:.3} days={} bytes={bytes} concurrency=4 n={} p95_ms={:.3}",
+            build.as_secs_f64() * 1000.0,
+            update.as_secs_f64() * 1000.0,
+            initial["growth"].as_array().unwrap().len(),
+            samples.len(),
+            p95.as_secs_f64() * 1000.0
+        );
+        server.task.abort();
+        assert!((&mut server.task).await.unwrap_err().is_cancelled());
+        db.drop().await.unwrap();
+        assert!(build < Duration::from_secs(30), "rows={count} {build:?}");
+        assert!(update < Duration::from_secs(30), "rows={count} {update:?}");
+        assert!(p95 < Duration::from_secs(1), "rows={count} {p95:?}");
+    }
+}
+
+#[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
 async fn shared_honors_and_ledger_growth_with_distinct_authors() {
     use crate::stats_redis::{Claim, FeedKind, SiteRedis};
