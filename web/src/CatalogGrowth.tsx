@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Locale } from './locale'
 import { messages } from './messages'
 import type { CatalogGrowthPoint } from './problems'
-import { dailyKeys, dayPosition, growthPath, growthScale, trendChange, trendKeys } from './catalogGrowthModel'
+import { dailyKeys, dayPosition, growthAreaPath, growthPath, growthScale, trendChange, trendKeys } from './catalogGrowthModel'
 import './catalogGrowth.css'
 
 const modes = ['growthTrend', 'growthDaily', 'growthCurrent'] as const
@@ -17,6 +17,7 @@ function plotModel(days: CatalogGrowthPoint[], daily: boolean) {
   const { top, ticks } = growthScale(peak)
   const lines = daily ? [] : trendKeys.map(key => ({
     key, path: growthPath(days.map(day => day[key]), top),
+    areaPath: growthAreaPath(days.map(day => day[key]), top),
   }))
   return { keys, top, ticks, lines }
 }
@@ -78,12 +79,27 @@ export function CatalogGrowth({ days, locale, children }: {
               {dailyKeys.map(key => <i key={key} data-series={key} style={{ height: y(point[key]) }} />)}
             </div>)}
           </div> : <svg viewBox="0 0 1000 240" preserveAspectRatio="none">
-            {lines.map(({ key, path }) => <g key={key} data-series={key}>
-              <path id={id + key} d={path} />
-              <use href={'#' + id + key} y={3} opacity=".23" />
-              <use href={'#' + id + key} y={5} opacity=".15" />
-              <use href={'#' + id + key} y={7} opacity=".09" />
-              <use href={'#' + id + key} y={9} opacity=".04" />
+            <defs>
+              {lines.map(({ key, areaPath }) => <g key={key}>
+                <path id={id + key} d={growthPath(days.map(day => day[key]), top)} />
+                <clipPath id={id + key + 'Area'}>
+                  <path d={areaPath} />
+                </clipPath>
+                <filter id={id + key + 'Wash'} x="-10%" y="-50%" width="120%" height="200%">
+                  <feGaussianBlur stdDeviation="12" />
+                </filter>
+                <filter id={id + key + 'Light'} x="-10%" y="-50%" width="120%" height="200%">
+                  <feGaussianBlur stdDeviation="3.5" />
+                </filter>
+              </g>)}
+            </defs>
+            {lines.map(({ key }) => <g key={key} data-series={key}>
+              <g clipPath={'url(#' + id + key + 'Area)'}>
+                <use href={'#' + id + key} className="growth-wash" filter={'url(#' + id + key + 'Wash)'} />
+                <use href={'#' + id + key} className="growth-light" filter={'url(#' + id + key + 'Light)'} />
+              </g>
+              <use href={'#' + id + key} className="growth-outline" />
+              <use href={'#' + id + key} className="growth-highlight" />
             </g>)}
           </svg>}
           <div className="growth-cursor" style={{ left: x(index) }}>

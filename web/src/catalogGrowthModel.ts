@@ -32,6 +32,13 @@ export function growthPath(values: number[], top: number) {
   return path
 }
 
+export function growthAreaPath(values: number[], top: number) {
+  const path = growthPath(values, top)
+  const first = 1000 * dayPosition(0, values.length)
+  const last = 1000 * dayPosition(values.length - 1, values.length)
+  return path + ' L' + last + ' 240 L' + first + ' 240 Z'
+}
+
 export const trendKeys = ['provedProblems', 'unprovedProblems', 'disprovedProblems'] as const
 export const dailyKeys = ['publishedProblems', 'firstSolutions'] as const
 
