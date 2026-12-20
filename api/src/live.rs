@@ -133,38 +133,58 @@ impl Feed {
         });
     }
 
-    // verus-boundary 6c3641a4b2ec0ab2f8b0d8bef6aaf6b914f13af2dba83cfb4f958d29e05259bb Subscribe to the latest watch frame and correlate the upgraded socket's termination with the HTTP request.
+    // verus-boundary e73b6d489a78f0b8f37195f21cd6134cf3e1f3d3912831182b892516b3b2fbac Subscribe to the latest watch frame for immediate delivery on upgrade.
     pub(crate) fn upgrade(
         &self,
         upgrade: WebSocketUpgrade,
         slots: &Arc<Semaphore>,
-        shutdown: &watch::Sender<()>,
+        shutdown: &watch::Sender<bool>,
         interval: Duration,
     ) -> super::Result<Response> {
-        let mut updates = self.0.subscribe();
-        updates.mark_changed();
-        // Axum runs the upgraded socket outside the HTTP task-local scope.
-        let request_id = crate::logging::http_request_id().try_get().ok();
-        // Register before the upgrade can escape the HTTP server's shutdown barrier.
-        let mut stopping = shutdown.subscribe();
-        connect(upgrade, slots, move |mut socket| async move {
-            let started = time::Instant::now();
-            let reason = tokio::select! {
-                biased;
-                _ = stopping.changed() => restart(&mut socket).await,
-                reason = stream(&mut socket, updates, interval) => reason,
-            };
-            if let Some(request_id) = request_id {
-                summer::tracing::info!(
-                    event = "public_stream_closed",
-                    %request_id,
-                    reason,
-                    duration_ms = started.elapsed().as_millis() as u64,
-                );
-            }
-            drop(stopping);
-        })
+        public_stream(
+            upgrade,
+            slots,
+            shutdown,
+            interval,
+            std::future::ready(Some(self.0.subscribe())),
+        )
     }
+}
+
+// verus-boundary a77d311714835d39c901417ce6006f83ce4e8432cfc3314322189298a5f1c5a9 Registers a Tokio watch subscriber before Axum upgrade and selects between public snapshot delivery and a bounded restart handshake.
+fn public_stream(
+    upgrade: WebSocketUpgrade,
+    slots: &Arc<Semaphore>,
+    shutdown: &watch::Sender<bool>,
+    interval: Duration,
+    subscribe: impl std::future::Future<Output = Option<watch::Receiver<Publication>>> + Send + 'static,
+) -> super::Result<Response> {
+    // Register and capture the request ID before Axum detaches the upgrade.
+    let request_id = crate::logging::http_request_id().try_get().ok();
+    let mut stopping = shutdown.subscribe();
+    connect(upgrade, slots, move |mut socket| async move {
+        let started = time::Instant::now();
+        let reason = tokio::select! {
+            biased;
+            _ = async { drop(stopping.wait_for(|&stop| stop).await) } => restart(&mut socket).await,
+            reason = async {
+                let Some(mut updates) = subscribe.await else {
+                    return "first_frame_timeout";
+                };
+                updates.mark_changed();
+                stream(&mut socket, updates, interval).await
+            } => reason,
+        };
+        if let Some(request_id) = request_id {
+            summer::tracing::info!(
+                event = "public_stream_closed",
+                %request_id,
+                reason,
+                duration_ms = started.elapsed().as_millis() as u64,
+            );
+        }
+        drop(stopping);
+    })
 }
 
 // verus-boundary 3f1233a6392a393143be9ae7b2e131acdc80d5445ec7d856f7623a36cecf7ac7 Hold the shared semaphore permit over the bounded Axum WebSocket upgrade and connection.
@@ -449,12 +469,11 @@ impl Observer {
     }
 }
 
-/// HTTP has stopped accepting upgrades. Wait for the detached handlers to log their outcomes.
-// verus-boundary cdfc8a5c98efb47deb5be659bbfa5fd68bbd9e25ededbb84c9a990aba202b95d Notify upgraded Axum handlers and bound the wait for their Tokio watch receivers to drop.
-pub(super) async fn drain_public_streams(shutdown: &watch::Sender<()>) {
-    shutdown.send_replace(());
-    if time::timeout(
-        RESTART_HANDSHAKE + Duration::from_secs(1),
+/// Keep the restart signal visible to upgrades racing HTTP shutdown.
+// verus-boundary fe11ef4a411e4d2e1f91eec48f677a4cc5d29705c838232edb898b1f26001ca6 Notify upgraded Axum handlers and bound the wait for their Tokio watch receivers to drop.
+pub(super) async fn drain_public_streams(shutdown: &watch::Sender<bool>, started: time::Instant) {
+    if time::timeout_at(
+        started + RESTART_HANDSHAKE + Duration::from_secs(1),
         shutdown.closed(),
     )
     .await
@@ -648,13 +667,73 @@ pub(crate) mod tests {
         serde_json::from_str(frame.to_text().unwrap()).unwrap()
     }
 
+    async fn expect_restart(client: &mut Client) {
+        use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
+        assert!(matches!(
+            client.next().await,
+            Some(Ok(Message::Close(Some(close)))) if close.code == CloseCode::Restart
+        ));
+    }
+
+    #[tokio::test]
+    async fn pending_and_late_upgrades_get_restart_before_the_cached_snapshot() {
+        let feed = Feed::default();
+        feed.publish_distinct(&json!({"total": 7}));
+        let slots = Arc::new(Semaphore::new(1));
+        let permits = slots.clone();
+        let shutdown = watch::Sender::new(false);
+        let signal = shutdown.clone();
+        let api = Router::new().route(
+            "/live",
+            get(move |ws: WebSocketUpgrade| async move {
+                let response = feed.upgrade(ws, &permits, &signal, Duration::ZERO);
+                // Hold the first HTTP response so on_upgrade cannot run during drain.
+                if !*signal.borrow() {
+                    signal.send_replace(true);
+                    drain_public_streams(&signal, time::Instant::now()).await;
+                }
+                response
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/live", listener.local_addr().unwrap());
+        let (stop, stopped) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, api)
+                .with_graceful_shutdown(async { stopped.await.unwrap() })
+                .await
+                .unwrap();
+        });
+        let started = time::Instant::now();
+        time::timeout(Duration::from_secs(4), async {
+            let (mut client, _) = connect_async(&url).await.unwrap();
+            assert!(started.elapsed() >= Duration::from_secs(3));
+            expect_restart(&mut client).await;
+            client.flush().await.unwrap();
+            shutdown.closed().await;
+        })
+        .await
+        .expect("pending upgrade blocked drain");
+        time::timeout(Duration::from_secs(1), async {
+            let (mut client, _) = connect_async(&url).await.unwrap();
+            expect_restart(&mut client).await;
+            client.flush().await.unwrap();
+            shutdown.closed().await;
+            assert_eq!(slots.available_permits(), 1);
+        })
+        .await
+        .expect("late upgrade missed shutdown");
+        stop.send(()).unwrap();
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn public_streams_share_capacity_and_send_only_the_latest_changed_rows() {
         let feed = Feed::default();
         let slots = Arc::new(Semaphore::new(1));
         let router_feed = feed.clone();
         let router_slots = slots.clone();
-        let shutdown = watch::Sender::new(());
+        let shutdown = watch::Sender::new(false);
         let endpoint = get(move |ws: WebSocketUpgrade| async move {
             router_feed.upgrade(ws, &router_slots, &shutdown, Duration::from_millis(200))
         });
@@ -720,11 +799,18 @@ pub(crate) mod tests {
         let feed = Feed::default();
         let snapshot = json!({"type":"research", "papers":[], "problems":[]});
         feed.publish_distinct(&snapshot);
+        let mut app =
+            crate::Application::new(crate::auth::tests::defaults(), &crate::Settings::new())
+                .await
+                .unwrap();
         let slots = Arc::new(Semaphore::new(4));
+        Arc::get_mut(&mut app).unwrap().live_slots = slots.clone();
         let permits = slots.clone();
-        let shutdown = watch::Sender::new(());
+        let shutdown = app.public_stream_shutdown.clone();
         let signal = shutdown.clone();
         let api = Router::new()
+            .route("/receipts", get(receipts::subscribe))
+            .with_state(app.clone())
             .route(
                 "/live",
                 get(move |ws: WebSocketUpgrade| async move {
@@ -733,14 +819,16 @@ pub(crate) mod tests {
             )
             .layer(axum::middleware::from_fn(crate::logging::request));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/live", listener.local_addr().unwrap());
+        let addr = listener.local_addr().unwrap();
+        let url = format!("ws://{addr}/live");
         let (stop, stopped) = oneshot::channel();
         let server = tokio::spawn(async move {
             axum::serve(listener, api)
                 .with_graceful_shutdown(async { stopped.await.unwrap() })
                 .await
                 .unwrap();
-            drain_public_streams(&shutdown).await;
+            shutdown.send_replace(true);
+            drain_public_streams(&shutdown, time::Instant::now()).await;
         });
         let subscribe = || async {
             let (mut client, response) = connect_async(&url).await.unwrap();
@@ -783,17 +871,30 @@ pub(crate) mod tests {
         .expect("close handshake or slot release timed out");
         let ((mut ack, e), (mut silent, f), (mut broken, g)) =
             tokio::join!(subscribe(), subscribe(), subscribe());
+        // No publisher is running. Shutdown must interrupt the first receipt read.
+        let (mut pending, response) = connect_async(format!("ws://{addr}/receipts"))
+            .await
+            .unwrap();
+        let receipt_id = response.headers()["x-request-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        time::timeout(
+            Duration::from_secs(1),
+            app.public_problems.receipts.wake.notified(),
+        )
+        .await
+        .expect("receipt socket did not request a fresh window");
+        assert_eq!(slots.available_permits(), 0);
         let started = time::Instant::now();
         stop.send(()).unwrap();
         time::timeout(Duration::from_secs(4), async {
+            time::timeout(Duration::from_secs(1), expect_restart(&mut pending))
+                .await
+                .expect("shutdown waited for the first receipt frame");
+            pending.flush().await.unwrap();
             for client in [&mut ack, &mut silent, &mut broken] {
-                assert!(matches!(
-                    client.next().await,
-                    Some(Ok(Message::Close(Some(CloseFrame {
-                        code: CloseCode::Restart,
-                        ..
-                    }))))
-                ));
+                expect_restart(client).await;
             }
             ack.flush().await.unwrap();
             drop(broken);
@@ -820,6 +921,7 @@ pub(crate) mod tests {
                 (e, "restart_ack"),
                 (f, "restart_timeout"),
                 (g, "restart_error"),
+                (receipt_id, "restart_ack"),
             ] {
                 let mut records = events
                     .iter()
@@ -838,7 +940,7 @@ pub(crate) mod tests {
         let feed = Feed::default();
         let endpoint = feed.clone();
         let slots = Arc::new(Semaphore::new(2));
-        let shutdown = watch::Sender::new(());
+        let shutdown = watch::Sender::new(false);
         let api = Router::new().route(
             "/live",
             get(move |ws: WebSocketUpgrade| async move {
