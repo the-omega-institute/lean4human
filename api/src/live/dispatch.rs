@@ -602,6 +602,73 @@ pub(super) async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn proof_dispatch_reaches_older_candidates_before_going_idle() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        use mongodb::bson::doc;
+
+        let (env, db) = mongo_fixture().await;
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let catalog = app
+            .public_problems
+            .evidence_collection(&app.store)
+            .await
+            .unwrap();
+        let problem = |i: usize| format!("L4H-20261207-120000-{i:04}-Arithmetic");
+        let row = |i, stage: &str, status: &str| {
+            doc! {
+                "problemId":problem(i), "stage":stage, "title":"Test", "tags":[],
+                "publicEvidence":{"version":1, "status":status}
+            }
+        };
+        catalog
+            .insert_many(
+                (1..=51)
+                    .map(|i| row(i, "ready", "unproved"))
+                    .chain([row(200, "ready", "proved"), row(201, "draft", "unproved")]),
+            )
+            .await
+            .unwrap();
+        let route = ledger::test_route("reader");
+        let tasks = ["proof".to_owned()];
+        let (frame, _) = crate::live::research_snapshot(&app).await.unwrap();
+        let pool = choices(&app, &route.account, &tasks, &frame).await.unwrap();
+        for i in (1..=51).rev() {
+            let work = ledger::offer(&app, &route.account, &pool)
+                .await
+                .unwrap()
+                .expect("an unvisited proof remains");
+            assert_eq!(work.candidate.id, problem(i));
+            for action in ["received", "skip"] {
+                ledger::apply(
+                    &app,
+                    &route,
+                    &format!("{action}-{i}"),
+                    &work.delivery_id,
+                    action,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            }
+        }
+        assert!(ledger::offer(&app, &route.account, &pool)
+            .await
+            .unwrap()
+            .is_none());
+        catalog
+            .insert_many((52..=129).map(|i| row(i, "ready", "unproved")))
+            .await
+            .unwrap();
+        let (frame, _) = crate::live::research_snapshot(&app).await.unwrap();
+        let pool = choices(&app, &route.account, &tasks, &frame).await.unwrap();
+        assert_eq!(pool.len(), 128);
+        assert_eq!(pool[127].id, problem(2));
+        db.drop().await.unwrap();
+    }
+
     #[test]
     fn waiting_reason_uses_the_actual_candidate_filter_result() {
         let review = vec!["review".to_owned()];

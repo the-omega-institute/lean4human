@@ -391,6 +391,16 @@ pub fn research_offer_action(
     }
 }
 
+/// With one free route, at most HISTORY + ROUTES - 1 distinct proofs are blocked.
+#[cfg_attr(verus_keep_ghost, verus_spec(limit => requires
+    history >= 0, routes > 0,
+    ensures limit == history as int + routes as int,
+        limit > history as int + (routes as int - 1), limit > 0,
+))]
+pub fn research_proof_limit(history: i32, routes: i32) -> i64 {
+    history as i64 + routes as i64
+}
+
 /// A session can work alongside other sessions, but the review slot and the
 /// daily discovery batch belong to the account.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures

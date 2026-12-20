@@ -307,7 +307,7 @@ impl Research {
     }
 }
 
-// verus-boundary 617f281b41027181690bca004bc954d6c9c4cf373fbd5bb1507aae60a8a9cfcb Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page.
+// verus-boundary c46c35a4ba3452c5c9cff4d34b6a323fbda3e11fc69f878dfeafc062959f1782 Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page and ledger::proof_limit.
 pub(crate) async fn research_snapshot(
     app: &App,
 ) -> super::Result<(serde_json::Value, Vec<(i64, i32)>)> {
@@ -385,7 +385,7 @@ pub(crate) async fn research_snapshot(
         .projection(doc! {"_id":0,"problemId":1})
         .sort(doc! {"problemId":-1})
         .collation(crate::problems::catalog_collation())
-        .limit(50)
+        .limit(ledger::proof_limit())
         .max_time(Duration::from_secs(3))
         .await?
         .map_ok(|row| json!({"problemId":row.id,"status":"unproved"}))
