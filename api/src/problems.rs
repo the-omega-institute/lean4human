@@ -1003,6 +1003,22 @@ pub(super) struct CatalogOverview {
     /// Daily UTC reconstruction for the current public catalog, when dated evidence is complete.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     growth: Option<Vec<CatalogGrowthDay>>,
+    #[serde(default, skip_serializing)]
+    #[schema(ignore)]
+    growth_basis: Option<String>,
+}
+
+impl CatalogOverview {
+    // Keep the basis inside the replaced MongoDB subdocument. An older writer
+    // replacing published will clear it, and neither public transport emits it.
+    // verus-boundary d26a14bbb3e89310ad0710babaa9e0233d7e874106ecb2ef86d5301f0843a51f Encode the private resume digest only in the MongoDB publication subdocument.
+    fn ledger_document(&self) -> Result<Document> {
+        let mut doc = mongodb::bson::serialize_to_document(self).map_err(|_| INVALID_RECORD)?;
+        if let Some(basis) = &self.growth_basis {
+            doc.insert("growthBasis", basis);
+        }
+        Ok(doc)
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, ToSchema)]
@@ -1018,11 +1034,110 @@ struct CatalogGrowthDay {
     first_solutions: u64,
 }
 
-// verus-boundary cd3597d9c01cac3247b3edc8f96a95366cf09c58444160e8d079216447616cd2 Decode BSON publication and receipt times into growth_bucket indices and emit dated counts with growth_unproved.
+// The scan walks the immutable _id index. Today's late arrivals are still
+// mutable, so only contributions strictly before UTC midnight are bound.
+// verus-boundary 3c82d07ddbfd264b24008800616d16979eb30cb1e6b7584b0c7b3293e5b19163 Stream dated BSON contributions and the last closed day through ring SHA-256.
+fn growth_basis(
+    rows: &[crate::proofs::CatalogRow],
+    midnight: i64,
+    closed: &[CatalogGrowthDay],
+) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use ring::digest::{Context, SHA256};
+    let mut hash = Context::new(&SHA256);
+    hash.update(&midnight.to_be_bytes());
+    hash.update(&(closed.len() as u64).to_be_bytes());
+    for row in rows {
+        let published = row
+            .problem
+            .get_datetime("publishedAt")
+            .ok()?
+            .timestamp_millis();
+        if published >= midnight {
+            continue;
+        }
+        let id = row.problem_id().as_bytes();
+        hash.update(&(id.len() as u64).to_be_bytes());
+        hash.update(id);
+        hash.update(&published.to_be_bytes());
+        match (row.decision, row.decided_at) {
+            (Some(verdict), Some(at)) if at.timestamp_millis() < midnight => {
+                hash.update(&[match verdict {
+                    ProofVerdict::Proved => 1,
+                    ProofVerdict::Disproved => 2,
+                }]);
+                hash.update(&at.timestamp_millis().to_be_bytes());
+            }
+            _ => hash.update(&[0]),
+        }
+        let accepted = row
+            .accepted
+            .as_ref()
+            .map(|r| r.id.timestamp().timestamp_millis());
+        hash.update(
+            &accepted
+                .filter(|at| *at < midnight)
+                .unwrap_or(-1)
+                .to_be_bytes(),
+        );
+    }
+    if let Some(day) = closed.last() {
+        hash.update(day.date.as_bytes());
+        for count in [
+            day.total_problems,
+            day.unproved_problems,
+            day.proved_problems,
+            day.disproved_problems,
+            day.published_problems,
+            day.first_solutions,
+        ] {
+            hash.update(&count.to_be_bytes());
+        }
+    }
+    Some(STANDARD.encode(hash.finish()))
+}
+
+// verus-boundary 1a2e37c3e2f4829278525259d9f463ad46e926733002da393959fc0bd817656c Read the published UTC cutoff and use growth_resume to select the verified prefix.
+fn closed_growth(
+    rows: &[crate::proofs::CatalogRow],
+    previous: CatalogOverview,
+    start: i64,
+    cutoff: i64,
+) -> Option<(Vec<CatalogGrowthDay>, Option<String>)> {
+    let at = DateTime::parse_rfc3339_str(previous.updated_at)
+        .ok()?
+        .timestamp_millis();
+    let (index, _) = policy::growth_bucket(start, cutoff, at, start)?;
+    let mut days = previous.growth?;
+    let basis = previous.growth_basis?;
+    // Even after midnight the previous last day was only sampled up to at.
+    days.pop()?;
+    let midnight = start + index * 86_400_000;
+    let (current, _) = policy::growth_bucket(start, cutoff, cutoff, start)?;
+    let conserved = days.last().is_none_or(|day| {
+        policy::overview_totals_consistent(
+            day.total_problems,
+            day.unproved_problems,
+            day.proved_problems,
+            day.disproved_problems,
+        )
+    });
+    let same_day = policy::growth_resume(
+        index,
+        current,
+        days.len(),
+        growth_basis(rows, midnight, &days)? == basis,
+        conserved,
+    )?;
+    Some((days, same_day.then_some(basis)))
+}
+
+// verus-boundary fbc95a6c70e74b2c7afaed5096e60df88f1222b6de096279f5c5912f7692a28c Decode BSON dates into growth_bucket and emit growth_unproved for the refreshed suffix.
 fn catalog_growth(
     rows: &[crate::proofs::CatalogRow],
     updated_at: &str,
-) -> Option<Vec<CatalogGrowthDay>> {
+    previous: Option<CatalogOverview>,
+) -> Option<(Vec<CatalogGrowthDay>, String, usize)> {
     let first = time::Date::from_calendar_date(2026, time::Month::December, 12).ok()?;
     let start = first.midnight().assume_utc().unix_timestamp() * 1000;
     let cutoff = DateTime::parse_rfc3339_str(updated_at)
@@ -1038,31 +1153,45 @@ fn catalog_growth(
         Some((usize::try_from(index).ok()?, daily))
     };
     let (last, _) = policy::growth_bucket(start, cutoff, cutoff, start)?;
-    let mut days: Vec<_> = (0..=last)
-        .map(|index| CatalogGrowthDay {
-            date: (first + time::Duration::days(index)).to_string(),
-            ..Default::default()
-        })
-        .collect();
+    let (mut days, reusable) = previous
+        .and_then(|view| closed_growth(rows, view, start, cutoff))
+        .unwrap_or_default();
+    let from = days.len();
+    let (mut total, mut proved, mut disproved) = days.last().map_or((0, 0, 0), |day| {
+        (
+            day.total_problems,
+            day.proved_problems,
+            day.disproved_problems,
+        )
+    });
+    days.extend((from as i64..=last).map(|index| CatalogGrowthDay {
+        date: (first + time::Duration::days(index)).to_string(),
+        ..Default::default()
+    }));
     for row in rows {
         let publication = row.problem.get_datetime("publishedAt").ok()?;
         let (published, daily) = bucket(publication, publication)?;
-        days[published].total_problems += 1;
-        days[published].published_problems += u64::from(daily);
+        if published >= from {
+            days[published].total_problems += 1;
+            days[published].published_problems += u64::from(daily);
+        }
         if let Some(verdict) = row.decision {
             let (decided, _) = bucket(&row.decided_at?, publication)?;
-            match verdict {
-                ProofVerdict::Proved => days[decided].proved_problems += 1,
-                ProofVerdict::Disproved => days[decided].disproved_problems += 1,
+            if decided >= from {
+                match verdict {
+                    ProofVerdict::Proved => days[decided].proved_problems += 1,
+                    ProofVerdict::Disproved => days[decided].disproved_problems += 1,
+                }
             }
         }
         if let Some(receipt) = &row.accepted {
             let (accepted, daily) = bucket(&receipt.id.timestamp(), publication)?;
-            days[accepted].first_solutions += u64::from(daily);
+            if accepted >= from {
+                days[accepted].first_solutions += u64::from(daily);
+            }
         }
     }
-    let (mut total, mut proved, mut disproved) = (0, 0, 0);
-    for day in &mut days {
+    for day in &mut days[from..] {
         total += day.total_problems;
         proved += day.proved_problems;
         disproved += day.disproved_problems;
@@ -1071,7 +1200,11 @@ fn catalog_growth(
         day.disproved_problems = disproved;
         day.unproved_problems = policy::growth_unproved(total, proved, disproved)?;
     }
-    Some(days)
+    let basis = match reusable {
+        Some(basis) => basis,
+        None => growth_basis(rows, start + last * 86_400_000, &days[..days.len() - 1])?,
+    };
+    Some((days, basis, from))
 }
 
 // verus-boundary 8d49ab639f07f39399d21cfc599c7e1b5cc2f7248386320a144a9508d56f73b7 Read the durably published overview through the catalog ledger adapter.
@@ -1085,22 +1218,25 @@ async fn overview(
     app.catalog_overview.read().await.map(Json)
 }
 
-// verus-boundary 42b5bf2595b1156301ca38868249aab9a26af31b76effb9124b50572893f4bc2 Read the complete MongoDB catalog and pass it to summarize_catalog.
+// verus-boundary 5c4bea6cc7f0ea3279cafcda45cc59034cb1138234209187921e0322a5d161f8 Read the complete MongoDB catalog and pass it to summarize_catalog.
 pub(super) async fn catalog_overview(
     store: &store::Store,
     updated_at: String,
+    previous: Option<CatalogOverview>,
 ) -> Result<CatalogOverview> {
     let rows = crate::proofs::project_catalog(store, false).await?;
-    summarize_catalog(rows, updated_at)
+    summarize_catalog(rows, updated_at, previous)
 }
 
-// verus-boundary 79fe03e2e67663c3dc6635cea00d932dcdcead594e2b880a380a98d6a0ab20f4 Encode aggregate receipt and author counts after overview_totals_consistent, retaining counts when the history is unavailable.
+// verus-boundary 1cdfa5db744cebb6865a03c52e8927b553029bdf7cc4eadc032f5d074747cd33 Encode aggregate receipt and author counts after overview_totals_consistent, retaining counts when the history is unavailable.
 fn summarize_catalog(
     rows: Vec<crate::proofs::CatalogRow>,
     updated_at: String,
+    previous: Option<CatalogOverview>,
 ) -> Result<CatalogOverview> {
     let mut snapshot = CatalogOverview {
-        growth: catalog_growth(&rows, &updated_at),
+        growth: None,
+        growth_basis: None,
         updated_at,
         total_problems: rows.len() as u64,
         unproved_problems: 0,
@@ -1109,7 +1245,7 @@ fn summarize_catalog(
         inscribed_discoverers: 0,
     };
     let mut discoverers = HashSet::new();
-    for row in rows {
+    for row in &rows {
         match row.decision {
             None => snapshot.unproved_problems += 1,
             Some(ProofVerdict::Proved) => snapshot.proved_problems += 1,
@@ -1132,6 +1268,25 @@ fn summarize_catalog(
         return Err(INVALID_RECORD);
     }
     snapshot.inscribed_discoverers = discoverers.len() as u64;
+    let matches_counts = |day: &CatalogGrowthDay| {
+        day.total_problems == snapshot.total_problems
+            && day.unproved_problems == snapshot.unproved_problems
+            && day.proved_problems == snapshot.proved_problems
+            && day.disproved_problems == snapshot.disproved_problems
+    };
+    let reuse = previous.is_some();
+    let mut growth = catalog_growth(&rows, &snapshot.updated_at, previous);
+    if reuse
+        && !growth
+            .as_ref()
+            .is_some_and(|(days, _, _)| days.last().is_some_and(matches_counts))
+    {
+        growth = catalog_growth(&rows, &snapshot.updated_at, None);
+    }
+    if let Some((days, basis, _)) = growth {
+        snapshot.growth = Some(days);
+        snapshot.growth_basis = Some(basis);
+    }
     Ok(snapshot)
 }
 
@@ -1155,27 +1310,32 @@ mod growth_tests {
         }
     }
 
+    fn inscribed(when: &str) -> CatalogRow {
+        let mut solved = published("2026-12-12T23:59:59.999Z");
+        solved.decision = Some(ProofVerdict::Proved);
+        solved.decided_at = Some(at("2026-12-13T00:00:00Z"));
+        let seconds = at(when).timestamp_millis() / 1000;
+        solved.accepted = CatalogRow::read_materialized(doc! {
+            "_id": "p", "scoped": true, "receiptId": format!("{seconds:08x}0000000000000000"),
+            "repositoryId": "1", "installationId": "2", "repositoryUrl": "https://github.com/a/b",
+            "targetId": "p", "targetDigest": "a".repeat(64), "baselineSha": "b".repeat(40),
+            "proofSha": "c".repeat(40), "login": "solver", "githubId": "3",
+            "honorCategory": "formalization", "otherSourceForm": false,
+            "decision": "proved", "verdict": "proved",
+        })
+        .unwrap()
+        .accepted;
+        solved
+    }
+
     #[test]
     fn opening_stock_midnight_decision_and_later_inscription() {
         let rebuild = || {
             let mut prior = published("2026-12-10T00:00:00Z");
             prior.decision = Some(ProofVerdict::Disproved);
             prior.decided_at = Some(at("2026-12-11T23:59:59Z"));
-            let mut solved = published("2026-12-12T23:59:59.999Z");
-            solved.decision = Some(ProofVerdict::Proved);
-            solved.decided_at = Some(at("2026-12-13T00:00:00Z"));
-            let seconds = at(END).timestamp_millis() / 1000;
-            solved.accepted = CatalogRow::read_materialized(doc! {
-                "_id": "p", "scoped": true, "receiptId": format!("{seconds:08x}0000000000000000"),
-                "repositoryId": "1", "installationId": "2", "repositoryUrl": "https://github.com/a/b",
-                "targetId": "p", "targetDigest": "a".repeat(64), "baselineSha": "b".repeat(40),
-                "proofSha": "c".repeat(40), "login": "solver", "githubId": "3",
-                "honorCategory": "formalization", "otherSourceForm": false,
-                "decision": "proved", "verdict": "proved",
-            })
-            .unwrap()
-            .accepted;
-            summarize_catalog(vec![prior, solved, published(END)], END.into()).unwrap()
+            let solved = inscribed(END);
+            summarize_catalog(vec![prior, solved, published(END)], END.into(), None).unwrap()
         };
         let summary = rebuild();
         let wire = serde_json::to_value(&summary).unwrap();
@@ -1209,11 +1369,127 @@ mod growth_tests {
     }
 
     #[test]
+    fn same_day_refresh_computes_one_day_independent_of_history_length() {
+        for (next, closed) in [
+            ("2026-12-12T12:00:00Z", 0),
+            ("2026-12-19T12:00:00Z", 7),
+            ("2027-12-12T12:00:00Z", 365),
+            ("2028-12-12T12:00:00Z", 731),
+        ] {
+            let previous = summarize_catalog(vec![], next.into(), None).unwrap();
+            let (days, _, from) = catalog_growth(&[], next, Some(previous)).unwrap();
+            assert_eq!(from..days.len(), closed..closed + 1);
+        }
+    }
+
+    #[test]
+    fn moving_closed_inscription_or_changing_verdict_rebuilds() {
+        let original = || inscribed("2026-12-13T12:00:00Z");
+        let previous = summarize_catalog(vec![original()], END.into(), None).unwrap();
+        let moved = inscribed("2026-12-14T12:00:00Z");
+        let (days, _, from) = catalog_growth(&[moved], END, Some(previous.clone())).unwrap();
+        assert_eq!(
+            (from, days[1].first_solutions, days[2].first_solutions),
+            (0, 0, 1)
+        );
+        let mut corrected = original();
+        corrected.decision = Some(ProofVerdict::Disproved);
+        let (days, _, from) = catalog_growth(&[corrected], END, Some(previous)).unwrap();
+        assert_eq!(
+            (from, days[1].proved_problems, days[1].disproved_problems),
+            (0, 0, 1)
+        );
+    }
+
+    #[test]
+    fn same_day_refresh_reuses_closed_history_from_mongo_only() {
+        let row = || published("2026-12-12T10:00:00Z");
+        let previous = summarize_catalog(vec![row()], END.into(), None).unwrap();
+        let stored = previous.ledger_document().unwrap();
+        assert!(stored.contains_key("growthBasis"));
+        let restored: CatalogOverview = mongodb::bson::deserialize_from_document(stored).unwrap();
+        let public = serde_json::to_value(&restored).unwrap();
+        assert!(public.get("growthBasis").is_none());
+        // A record arrives after the previous read with a time before that read.
+        let rows = [row(), published("2026-12-15T00:00:00Z")];
+        let next = "2026-12-15T13:01:00Z";
+        let (days, _, from) = catalog_growth(&rows, next, Some(restored)).unwrap();
+        assert_eq!(from..days.len(), 3..4);
+        assert_eq!(
+            serde_json::to_value(&days[..from]).unwrap(),
+            serde_json::Value::Array(public["growth"].as_array().unwrap()[..3].to_vec())
+        );
+        assert_eq!((days[3].total_problems, days[3].published_problems), (2, 1));
+        let older_writer = serde_json::from_value(public).unwrap();
+        assert_eq!(
+            catalog_growth(&rows, next, Some(older_writer)).unwrap().2,
+            0
+        );
+    }
+
+    #[test]
+    fn midnight_refresh_closes_last_sample_and_fills_missing_dates() {
+        let row = || published("2026-12-12T12:00:00Z");
+        let previous = summarize_catalog(vec![row()], "2026-12-13T23:50:00Z".into(), None).unwrap();
+        let mut solved = row();
+        solved.decision = Some(ProofVerdict::Proved);
+        solved.decided_at = Some(at("2026-12-13T23:59:59Z"));
+        let rows = [
+            solved,
+            published("2026-12-13T23:55:00Z"),
+            published("2026-12-16T00:00:00Z"),
+        ];
+        let now = "2026-12-16T00:01:00Z";
+        let (days, _, from) = catalog_growth(&rows, now, Some(previous)).unwrap();
+        assert_eq!(from..days.len(), 1..5);
+        assert_eq!(days[1].date, "2026-12-13");
+        assert_eq!(
+            (days[1].published_problems, days[1].proved_problems),
+            (1, 1)
+        );
+        for day in &days[2..4] {
+            assert_eq!(
+                (
+                    day.total_problems,
+                    day.published_problems,
+                    day.unproved_problems
+                ),
+                (2, 0, 1)
+            );
+        }
+        assert_eq!(days[4].total_problems, 3);
+        let (full, _, start) = catalog_growth(&rows, now, None).unwrap();
+        assert_eq!(start, 0);
+        assert_eq!(
+            serde_json::to_value(days).unwrap(),
+            serde_json::to_value(full).unwrap()
+        );
+    }
+
+    #[test]
+    fn changed_evidence_or_inconsistent_history_rebuilds_from_the_start() {
+        let row = || published("2026-12-12T12:00:00Z");
+        let previous = summarize_catalog(vec![row()], END.into(), None).unwrap();
+        let moved = [published("2026-12-13T00:00:00Z")];
+        let (days, _, from) = catalog_growth(&moved, END, Some(previous.clone())).unwrap();
+        assert_eq!(
+            (from, days[0].total_problems, days[1].total_problems),
+            (0, 0, 1)
+        );
+        let (days, _, from) = catalog_growth(&[], END, Some(previous.clone())).unwrap();
+        assert_eq!((from, days[0].total_problems), (0, 0));
+        let mut corrupt = previous;
+        corrupt.growth.as_mut().unwrap()[2].proved_problems = 1;
+        let (days, _, from) = catalog_growth(&[row()], END, Some(corrupt)).unwrap();
+        assert_eq!((from, days[2].proved_problems), (0, 0));
+    }
+
+    #[test]
     fn object_id_can_only_date_a_verdict_to_the_second() {
         let mut row = published("2026-12-12T00:00:00.999Z");
         row.decision = Some(ProofVerdict::Proved);
         row.decided_at = Some(at("2026-12-12T00:00:00Z"));
-        let days = catalog_growth(&[row], END).unwrap();
+        let (days, _, _) = catalog_growth(&[row], END, None).unwrap();
         assert_eq!(days[0].proved_problems, 1);
         assert_eq!(days[0].first_solutions, 0);
     }
@@ -1231,15 +1507,15 @@ mod growth_tests {
         ] {
             row.decision = Some(ProofVerdict::Proved);
             row.decided_at = decision_time;
-            let snapshot = summarize_catalog(vec![row], END.into()).unwrap();
+            let snapshot = summarize_catalog(vec![row], END.into(), None).unwrap();
             let doc = mongodb::bson::serialize_to_document(&snapshot).unwrap();
             assert!(!doc.contains_key("growth"));
             let old: CatalogOverview = mongodb::bson::deserialize_from_document(doc).unwrap();
             assert_eq!((old.total_problems, old.proved_problems), (1, 1));
             assert!(serde_json::to_value(old).unwrap().get("growth").is_none());
         }
-        assert!(catalog_growth(&[], "2026-12-11T23:59:59.999Z").is_none());
-        let empty = catalog_growth(&[], "2026-12-12T00:00:00Z").unwrap();
+        assert!(catalog_growth(&[], "2026-12-11T23:59:59.999Z", None).is_none());
+        let (empty, _, _) = catalog_growth(&[], "2026-12-12T00:00:00Z", None).unwrap();
         assert_eq!(empty.len(), 1);
         assert_eq!(empty[0].total_problems, 0);
     }

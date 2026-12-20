@@ -3923,6 +3923,92 @@ async fn ledger_growth_recovers_from_legacy_and_missing_dates_over_http_and_live
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn ledger_growth_resumes_across_midnight_and_repairs_equal_total_corrections() {
+    use mongodb::bson::{doc, DateTime, Document};
+
+    let at = |raw: &str| DateTime::parse_rfc3339_str(raw).unwrap();
+    let (env, db) = mongo_fixture().await;
+    let catalog = db.collection::<Document>("proofProblems");
+    let original = Application::new(defaults(), &env).await.unwrap();
+    let event = |id: &str, date: &str| {
+        doc! {"problemId":id, "stage":"ready", "publishedAt":at(date)}
+    };
+    let first = "L4H-20261212-000000-ABCD-Arithmetic";
+    catalog
+        .insert_one(event(first, "2026-12-12T00:00:00Z"))
+        .await
+        .unwrap();
+    original
+        .catalog_overview
+        .refresh(at("2026-12-13T23:50:00Z"))
+        .await
+        .unwrap();
+    catalog
+        .insert_many([
+            event(
+                "L4H-20261213-235959-ABCE-Geometry",
+                "2026-12-13T23:59:59.999Z",
+            ),
+            event("L4H-20261216-000000-ABCF-Algebra", "2026-12-16T00:00:00Z"),
+        ])
+        .await
+        .unwrap();
+    let successor = Application::new(defaults(), &env).await.unwrap();
+    let mut cutoff = at("2026-12-16T00:00:00Z");
+    for (action, published) in [
+        ("resume", [1, 1, 0, 0, 1]),
+        ("repeat", [1, 1, 0, 0, 1]),
+        ("correct", [0, 1, 1, 0, 1]),
+        ("withdraw", [0, 1, 0, 0, 1]),
+    ] {
+        let change = match action {
+            "correct" => Some(doc! {"publishedAt":at("2026-12-14T12:00:00Z")}),
+            "withdraw" => Some(doc! {"stage":"archived"}),
+            _ => None,
+        };
+        if let Some(fields) = change {
+            catalog
+                .update_one(doc! {"problemId":first}, doc! {"$set":fields})
+                .await
+                .unwrap();
+        }
+        successor.catalog_overview.refresh(cutoff).await.unwrap();
+        let snapshot = expect(
+            &successor,
+            M::GET,
+            "/api/v1/problems/overview",
+            &HeaderMap::new(),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(
+            snapshot["updatedAt"],
+            cutoff.try_to_rfc3339_string().unwrap()
+        );
+        let days = snapshot["growth"].as_array().unwrap();
+        assert_eq!(days.len(), published.len());
+        let mut total = 0;
+        for (i, new) in published.into_iter().enumerate() {
+            total += new;
+            assert_eq!(
+                days[i],
+                json!({
+                    "date":format!("2026-12-{}", 12 + i),
+                    "publishedProblems":new, "totalProblems":total, "unprovedProblems":total,
+                    "provedProblems":0, "disprovedProblems":0, "firstSolutions":0
+                }),
+                "{action} day {i}"
+            );
+        }
+        assert_eq!(snapshot["totalProblems"], total);
+        cutoff = next_snapshot_window(cutoff);
+    }
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn ledger_replicas_read_one_publication_and_do_not_aggregate_on_get() {
     use mongodb::bson::{doc, DateTime, Document};
 

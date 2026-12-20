@@ -413,6 +413,30 @@ pub fn growth_unproved(total: u64, proved: u64, disproved: u64) -> Option<u64> {
     total.checked_sub(proved)?.checked_sub(disproved)
 }
 
+/// Drop the last partial day. Only a matching closed prefix can seed the next refresh.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Some <==> previous >= 0 && previous <= current && closed == previous
+        && same_basis && conserved,
+    r matches Some(reuse_basis) ==> reuse_basis == (previous == current),
+))]
+pub fn growth_resume(
+    previous: i64,
+    current: i64,
+    closed: usize,
+    same_basis: bool,
+    conserved: bool,
+) -> Option<bool> {
+    if previous < 0
+        || previous > current
+        || closed as u64 != previous as u64
+        || !same_basis
+        || !conserved
+    {
+        return None;
+    }
+    Some(previous == current)
+}
+
 #[derive(Clone, Copy)]
 #[cfg_attr(
     not(verus_keep_ghost),

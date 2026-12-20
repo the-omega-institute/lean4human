@@ -2161,7 +2161,7 @@ async fn ledger_growth_scale_1000_and_10000_with_four_concurrent_readers() {
         let started = Instant::now();
         app.catalog_overview.refresh(cutoff).await.unwrap();
         let build = started.elapsed();
-        let expected = json!({
+        let mut expected = json!({
             "updatedAt": cutoff.try_to_rfc3339_string().unwrap(),
             "totalProblems": count, "unprovedProblems": quarter, "provedProblems": 2 * quarter,
             "disprovedProblems": quarter, "inscribedDiscoverers": 1,
@@ -2181,6 +2181,12 @@ async fn ledger_growth_scale_1000_and_10000_with_four_concurrent_readers() {
         let mut live = server.live("/api/v1/problems/overview/live").await;
         let initial = frame(&mut live).await;
         assert_eq!(initial, expected);
+        let next = next_snapshot_window(cutoff);
+        let started = Instant::now();
+        app.catalog_overview.refresh(next).await.unwrap();
+        let update = started.elapsed();
+        expected["updatedAt"] = json!(next.try_to_rfc3339_string().unwrap());
+        assert_eq!(frame(&mut live).await, expected);
         live.close(None).await.unwrap();
 
         let url = server.url.join("/api/v1/problems/overview").unwrap();
@@ -2204,8 +2210,9 @@ async fn ledger_growth_scale_1000_and_10000_with_four_concurrent_readers() {
         assert!(samples.iter().all(|sample| sample.1 == bytes));
         let p95 = samples[(samples.len() * 95).div_ceil(100) - 1].0;
         println!(
-            "ledger_growth rows={count} build_ms={:.3} days={} bytes={bytes} concurrency=4 n={} p95_ms={:.3}",
+            "ledger_growth rows={count} build_ms={:.3} update_ms={:.3} days={} bytes={bytes} concurrency=4 n={} p95_ms={:.3}",
             build.as_secs_f64() * 1000.0,
+            update.as_secs_f64() * 1000.0,
             initial["growth"].as_array().unwrap().len(),
             samples.len(),
             p95.as_secs_f64() * 1000.0
@@ -2214,6 +2221,7 @@ async fn ledger_growth_scale_1000_and_10000_with_four_concurrent_readers() {
         assert!((&mut server.task).await.unwrap_err().is_cancelled());
         db.drop().await.unwrap();
         assert!(build < Duration::from_secs(30), "rows={count} {build:?}");
+        assert!(update < Duration::from_secs(30), "rows={count} {update:?}");
         assert!(p95 < Duration::from_secs(1), "rows={count} {p95:?}");
     }
 }
