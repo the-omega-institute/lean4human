@@ -23,6 +23,10 @@
 
 ## 合并后自动部署
 
+每个环境的 API 服务可用 `L4H_GROWTH_START` 设置增长图的 UTC 首日，格式为 `YYYY-MM-DD`，最早为 1970-01-01。默认值为 2026-12-12。预发布环境设为 2026-12-02，覆盖首批公开题。格式错误会阻止服务启动。起点晚于快照日期时仅展示当前构成。
+
+修改后让所有 API 副本使用同一配置。下一次成功刷新时，起点改变会触发一次历史回填，此后的常规刷新继续复用已结算的日期。核对 `/api/v1/problems/overview` 返回的 `growth[0].date` 和末日总量。恢复默认时移除变量并按同样步骤核对。
+
 本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有独立的 MongoDB，首次创建时运行 2 个 Web 副本和 3 个 API 副本。预发布和生产启用 CPU 自动扩缩容时，Web 下限为 2，API 下限为 3，各服务的上限取平台授予该组织的副本上限。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
 ### NyxID 环境选择

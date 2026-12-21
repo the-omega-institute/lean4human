@@ -3,17 +3,23 @@ export function dayPosition(index: number, days: number) {
   return (index + .5) / days
 }
 
-export function growthScale(peak: number) {
-  const magnitude = 10 ** Math.floor(Math.log10(Math.max(peak / 4, 1)))
-  const step = Math.ceil(peak / 4 / magnitude) * magnitude || 1
-  const top = Math.max(1, Math.ceil(peak / step)) * step
-  return { top, ticks: Array.from({ length: top / step + 1 }, (_, i) => i * step) }
+export function growthScale(minimum: number, peak: number) {
+  // Aim for four intervals. Keep a small change in large counts in proportion.
+  const target = Math.max((peak - minimum) / 4, peak / 40, 1)
+  const unit = 10 ** Math.floor(Math.log10(target))
+  const step = [1, 2, 5, 10].map(n => n * unit).find(n => n >= target)!
+  // Leave room for the glow when the lowest positive count is exactly on a tick.
+  const bottom = Math.max(0, Math.floor((minimum - 1) / step) * step)
+  const top = Math.ceil((minimum === peak ? peak + 1 : peak) / step) * step
+  const span = top - bottom
+  const ticks = Array.from({ length: span / step + 1 }, (_, i) => bottom + i * step)
+  return { ticks, span, level: (value: number) => (value - bottom) / span }
 }
 
 // Monotone cubic Hermite interpolation. At a turning point the tangent is
 // horizontal. Else the harmonic mean keeps both controls inside the interval.
-export function growthPath(values: number[], top: number) {
-  const y = values.map(value => (1 - value / top) * 240)
+export function growthPath(values: number[], scale: ReturnType<typeof growthScale>) {
+  const y = values.map(value => (1 - scale.level(value)) * 240)
   const width = 1000 / values.length
   const slopes = y.map((v, i) => {
     const a = v - y[i - 1]
@@ -42,9 +48,9 @@ export const dailyKeys = ['publishedProblems', 'firstSolutions'] as const
 type TrendCounts = Record<typeof trendKeys[number], number>
 
 // At 210–300 px plot height, a gap this small fits under a two-pixel stroke.
-export function overlapsEarlierTrend(days: TrendCounts[], key: typeof trendKeys[number], top: number) {
+export function overlapsEarlierTrend(days: TrendCounts[], key: typeof trendKeys[number], span: number) {
   return trendKeys.slice(0, trendKeys.indexOf(key)).some(other =>
-    days.every(day => Math.abs(day[other] - day[key]) <= top / 150))
+    days.every(day => Math.abs(day[other] - day[key]) <= span / 150))
 }
 
 export function trendChange(current: TrendCounts, previous?: TrendCounts) {

@@ -1132,13 +1132,27 @@ fn closed_growth(
     Some((days, same_day.then_some(basis)))
 }
 
-// verus-boundary fbc95a6c70e74b2c7afaed5096e60df88f1222b6de096279f5c5912f7692a28c Decode BSON dates into growth_bucket and emit growth_unproved for the refreshed suffix.
+// verus-boundary 3b4e5676024b46c676c5b1685aa310a6230da6d932b10814bff04521cf61f821 Parse the configured UTC calendar day in the nonnegative timestamp domain of growth_bucket.
+fn growth_start(env: &crate::Settings) -> std::result::Result<time::Date, &'static str> {
+    let raw = env
+        .get("L4H_GROWTH_START")
+        .map(String::as_str)
+        .unwrap_or("2026-12-12");
+    let date = time::Date::parse(raw, &time::format_description::well_known::Iso8601::DEFAULT)
+        .map_err(|_| "invalid_growth_start")?;
+    if date.to_string() != raw || date.year() < 1970 {
+        return Err("invalid_growth_start");
+    }
+    Ok(date)
+}
+
+// verus-boundary 1fda27234432f12da0b85048244a515e8fd413d48386489d2d2c807d592ac10c Decode BSON dates into growth_bucket and emit growth_unproved for the refreshed suffix.
 fn catalog_growth(
+    first: time::Date,
     rows: &[crate::proofs::CatalogRow],
     updated_at: &str,
     previous: Option<CatalogOverview>,
 ) -> Option<(Vec<CatalogGrowthDay>, String, usize)> {
-    let first = time::Date::from_calendar_date(2026, time::Month::December, 12).ok()?;
     let start = first.midnight().assume_utc().unix_timestamp() * 1000;
     let cutoff = DateTime::parse_rfc3339_str(updated_at)
         .ok()?
@@ -1218,18 +1232,20 @@ async fn overview(
     app.catalog_overview.read().await.map(Json)
 }
 
-// verus-boundary 5c4bea6cc7f0ea3279cafcda45cc59034cb1138234209187921e0322a5d161f8 Read the complete MongoDB catalog and pass it to summarize_catalog.
+// verus-boundary 065bcbbece645e006039eb0bfd6c6a7c11492391fc92202f3e6d4d02b79274ca Read the complete MongoDB catalog and pass it to summarize_catalog.
 pub(super) async fn catalog_overview(
     store: &store::Store,
+    first: time::Date,
     updated_at: String,
     previous: Option<CatalogOverview>,
 ) -> Result<CatalogOverview> {
     let rows = crate::proofs::project_catalog(store, false).await?;
-    summarize_catalog(rows, updated_at, previous)
+    summarize_catalog(first, rows, updated_at, previous)
 }
 
-// verus-boundary 1cdfa5db744cebb6865a03c52e8927b553029bdf7cc4eadc032f5d074747cd33 Encode aggregate receipt and author counts after overview_totals_consistent, retaining counts when the history is unavailable.
+// verus-boundary 06837bebf518c97663cc57e57da2291a84189202ed01d3f70bcfa7f99c411561 Encode aggregate receipt and author counts after overview_totals_consistent, retaining counts when the history is unavailable.
 fn summarize_catalog(
+    first: time::Date,
     rows: Vec<crate::proofs::CatalogRow>,
     updated_at: String,
     previous: Option<CatalogOverview>,
@@ -1275,13 +1291,13 @@ fn summarize_catalog(
             && day.disproved_problems == snapshot.disproved_problems
     };
     let reuse = previous.is_some();
-    let mut growth = catalog_growth(&rows, &snapshot.updated_at, previous);
+    let mut growth = catalog_growth(first, &rows, &snapshot.updated_at, previous);
     if reuse
         && !growth
             .as_ref()
             .is_some_and(|(days, _, _)| days.last().is_some_and(matches_counts))
     {
-        growth = catalog_growth(&rows, &snapshot.updated_at, None);
+        growth = catalog_growth(first, &rows, &snapshot.updated_at, None);
     }
     if let Some((days, basis, _)) = growth {
         snapshot.growth = Some(days);
@@ -1296,6 +1312,45 @@ mod growth_tests {
     use crate::proofs::CatalogRow;
 
     const END: &str = "2026-12-15T12:00:00Z";
+
+    fn start() -> time::Date {
+        growth_start(&crate::Settings::new()).unwrap()
+    }
+
+    #[test]
+    fn changing_the_utc_start_rebuilds_once_then_reuses_closed_days() {
+        let configured = |s: &str| {
+            growth_start(&crate::Settings::from([(
+                "L4H_GROWTH_START".into(),
+                s.into(),
+            )]))
+        };
+        assert_eq!(start().to_string(), "2026-12-12");
+        for invalid in [
+            "",
+            "2026-02-29",
+            "20261202",
+            "1969-12-31",
+            "2026-12-02T00:00:00Z",
+        ] {
+            assert_eq!(configured(invalid), Err("invalid_growth_start"));
+        }
+        let earlier = configured("2026-12-02").unwrap();
+        let row = || published("2026-12-08T09:00:00Z");
+        let old = summarize_catalog(start(), vec![row()], END.into(), None).unwrap();
+        let (days, _, from) = catalog_growth(earlier, &[row()], END, Some(old.clone())).unwrap();
+        assert_eq!(from, 0);
+        assert_eq!(days[0].date, "2026-12-02");
+        assert_eq!(days[0].total_problems, 0);
+        assert_eq!(days[6].published_problems, 1);
+        let fresh = summarize_catalog(earlier, vec![row()], END.into(), Some(old)).unwrap();
+        let (_, _, from) = catalog_growth(earlier, &[row()], END, Some(fresh.clone())).unwrap();
+        assert_eq!(from, days.len() - 1);
+        let (later, _, from) = catalog_growth(start(), &[row()], END, Some(fresh)).unwrap();
+        assert_eq!(from, 0);
+        assert_eq!(later[0].total_problems, 1);
+        assert_eq!(later[0].published_problems, 0);
+    }
 
     fn at(raw: &str) -> DateTime {
         DateTime::parse_rfc3339_str(raw).unwrap()
@@ -1335,7 +1390,13 @@ mod growth_tests {
             prior.decision = Some(ProofVerdict::Disproved);
             prior.decided_at = Some(at("2026-12-11T23:59:59Z"));
             let solved = inscribed(END);
-            summarize_catalog(vec![prior, solved, published(END)], END.into(), None).unwrap()
+            summarize_catalog(
+                start(),
+                vec![prior, solved, published(END)],
+                END.into(),
+                None,
+            )
+            .unwrap()
         };
         let summary = rebuild();
         let wire = serde_json::to_value(&summary).unwrap();
@@ -1376,8 +1437,8 @@ mod growth_tests {
             ("2027-12-12T12:00:00Z", 365),
             ("2028-12-12T12:00:00Z", 731),
         ] {
-            let previous = summarize_catalog(vec![], next.into(), None).unwrap();
-            let (days, _, from) = catalog_growth(&[], next, Some(previous)).unwrap();
+            let previous = summarize_catalog(start(), vec![], next.into(), None).unwrap();
+            let (days, _, from) = catalog_growth(start(), &[], next, Some(previous)).unwrap();
             assert_eq!(from..days.len(), closed..closed + 1);
         }
     }
@@ -1385,16 +1446,17 @@ mod growth_tests {
     #[test]
     fn moving_closed_inscription_or_changing_verdict_rebuilds() {
         let original = || inscribed("2026-12-13T12:00:00Z");
-        let previous = summarize_catalog(vec![original()], END.into(), None).unwrap();
+        let previous = summarize_catalog(start(), vec![original()], END.into(), None).unwrap();
         let moved = inscribed("2026-12-14T12:00:00Z");
-        let (days, _, from) = catalog_growth(&[moved], END, Some(previous.clone())).unwrap();
+        let (days, _, from) =
+            catalog_growth(start(), &[moved], END, Some(previous.clone())).unwrap();
         assert_eq!(
             (from, days[1].first_solutions, days[2].first_solutions),
             (0, 0, 1)
         );
         let mut corrected = original();
         corrected.decision = Some(ProofVerdict::Disproved);
-        let (days, _, from) = catalog_growth(&[corrected], END, Some(previous)).unwrap();
+        let (days, _, from) = catalog_growth(start(), &[corrected], END, Some(previous)).unwrap();
         assert_eq!(
             (from, days[1].proved_problems, days[1].disproved_problems),
             (0, 0, 1)
@@ -1404,7 +1466,7 @@ mod growth_tests {
     #[test]
     fn same_day_refresh_reuses_closed_history_from_mongo_only() {
         let row = || published("2026-12-12T10:00:00Z");
-        let previous = summarize_catalog(vec![row()], END.into(), None).unwrap();
+        let previous = summarize_catalog(start(), vec![row()], END.into(), None).unwrap();
         let stored = previous.ledger_document().unwrap();
         assert!(stored.contains_key("growthBasis"));
         let restored: CatalogOverview = mongodb::bson::deserialize_from_document(stored).unwrap();
@@ -1413,7 +1475,7 @@ mod growth_tests {
         // A record arrives after the previous read with a time before that read.
         let rows = [row(), published("2026-12-15T00:00:00Z")];
         let next = "2026-12-15T13:01:00Z";
-        let (days, _, from) = catalog_growth(&rows, next, Some(restored)).unwrap();
+        let (days, _, from) = catalog_growth(start(), &rows, next, Some(restored)).unwrap();
         assert_eq!(from..days.len(), 3..4);
         assert_eq!(
             serde_json::to_value(&days[..from]).unwrap(),
@@ -1422,7 +1484,9 @@ mod growth_tests {
         assert_eq!((days[3].total_problems, days[3].published_problems), (2, 1));
         let older_writer = serde_json::from_value(public).unwrap();
         assert_eq!(
-            catalog_growth(&rows, next, Some(older_writer)).unwrap().2,
+            catalog_growth(start(), &rows, next, Some(older_writer))
+                .unwrap()
+                .2,
             0
         );
     }
@@ -1430,7 +1494,8 @@ mod growth_tests {
     #[test]
     fn midnight_refresh_closes_last_sample_and_fills_missing_dates() {
         let row = || published("2026-12-12T12:00:00Z");
-        let previous = summarize_catalog(vec![row()], "2026-12-13T23:50:00Z".into(), None).unwrap();
+        let previous =
+            summarize_catalog(start(), vec![row()], "2026-12-13T23:50:00Z".into(), None).unwrap();
         let mut solved = row();
         solved.decision = Some(ProofVerdict::Proved);
         solved.decided_at = Some(at("2026-12-13T23:59:59Z"));
@@ -1440,7 +1505,7 @@ mod growth_tests {
             published("2026-12-16T00:00:00Z"),
         ];
         let now = "2026-12-16T00:01:00Z";
-        let (days, _, from) = catalog_growth(&rows, now, Some(previous)).unwrap();
+        let (days, _, from) = catalog_growth(start(), &rows, now, Some(previous)).unwrap();
         assert_eq!(from..days.len(), 1..5);
         assert_eq!(days[1].date, "2026-12-13");
         assert_eq!(
@@ -1458,7 +1523,7 @@ mod growth_tests {
             );
         }
         assert_eq!(days[4].total_problems, 3);
-        let (full, _, start) = catalog_growth(&rows, now, None).unwrap();
+        let (full, _, start) = catalog_growth(start(), &rows, now, None).unwrap();
         assert_eq!(start, 0);
         assert_eq!(
             serde_json::to_value(days).unwrap(),
@@ -1469,18 +1534,18 @@ mod growth_tests {
     #[test]
     fn changed_evidence_or_inconsistent_history_rebuilds_from_the_start() {
         let row = || published("2026-12-12T12:00:00Z");
-        let previous = summarize_catalog(vec![row()], END.into(), None).unwrap();
+        let previous = summarize_catalog(start(), vec![row()], END.into(), None).unwrap();
         let moved = [published("2026-12-13T00:00:00Z")];
-        let (days, _, from) = catalog_growth(&moved, END, Some(previous.clone())).unwrap();
+        let (days, _, from) = catalog_growth(start(), &moved, END, Some(previous.clone())).unwrap();
         assert_eq!(
             (from, days[0].total_problems, days[1].total_problems),
             (0, 0, 1)
         );
-        let (days, _, from) = catalog_growth(&[], END, Some(previous.clone())).unwrap();
+        let (days, _, from) = catalog_growth(start(), &[], END, Some(previous.clone())).unwrap();
         assert_eq!((from, days[0].total_problems), (0, 0));
         let mut corrupt = previous;
         corrupt.growth.as_mut().unwrap()[2].proved_problems = 1;
-        let (days, _, from) = catalog_growth(&[row()], END, Some(corrupt)).unwrap();
+        let (days, _, from) = catalog_growth(start(), &[row()], END, Some(corrupt)).unwrap();
         assert_eq!((from, days[2].proved_problems), (0, 0));
     }
 
@@ -1489,7 +1554,7 @@ mod growth_tests {
         let mut row = published("2026-12-12T00:00:00.999Z");
         row.decision = Some(ProofVerdict::Proved);
         row.decided_at = Some(at("2026-12-12T00:00:00Z"));
-        let (days, _, _) = catalog_growth(&[row], END, None).unwrap();
+        let (days, _, _) = catalog_growth(start(), &[row], END, None).unwrap();
         assert_eq!(days[0].proved_problems, 1);
         assert_eq!(days[0].first_solutions, 0);
     }
@@ -1507,15 +1572,15 @@ mod growth_tests {
         ] {
             row.decision = Some(ProofVerdict::Proved);
             row.decided_at = decision_time;
-            let snapshot = summarize_catalog(vec![row], END.into(), None).unwrap();
+            let snapshot = summarize_catalog(start(), vec![row], END.into(), None).unwrap();
             let doc = mongodb::bson::serialize_to_document(&snapshot).unwrap();
             assert!(!doc.contains_key("growth"));
             let old: CatalogOverview = mongodb::bson::deserialize_from_document(doc).unwrap();
             assert_eq!((old.total_problems, old.proved_problems), (1, 1));
             assert!(serde_json::to_value(old).unwrap().get("growth").is_none());
         }
-        assert!(catalog_growth(&[], "2026-12-11T23:59:59.999Z", None).is_none());
-        let (empty, _, _) = catalog_growth(&[], "2026-12-12T00:00:00Z", None).unwrap();
+        assert!(catalog_growth(start(), &[], "2026-12-11T23:59:59.999Z", None).is_none());
+        let (empty, _, _) = catalog_growth(start(), &[], "2026-12-12T00:00:00Z", None).unwrap();
         assert_eq!(empty.len(), 1);
         assert_eq!(empty[0].total_problems, 0);
     }
