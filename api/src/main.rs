@@ -196,7 +196,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary c7fe27db3467f3b61bfec11329d41f74905ebbc9fb949755ddfa7fff6aea0f82 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
+    // verus-boundary 32cee56ce06df12b561848bb32b1cabd6cbc0b85850d1437ef787a48db23c142 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -309,7 +309,7 @@ impl Application {
             actions: permissions::ACTIONS,
             policy_cache: Default::default(),
             identity,
-            catalog_overview: problems::overview_view::LedgerView::new(store.clone()),
+            catalog_overview: problems::overview_view::LedgerView::new(store.clone(), env)?,
             leaderboard,
             research_board: research_org::Board::spawn(research_org::Source(store.clone())),
             research_indexes: Default::default(),

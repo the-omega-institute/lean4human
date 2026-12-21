@@ -185,13 +185,20 @@ export const paperWorkDetail = z.object({
 })
 export const personalPaperList = summaryList.extend({
   credits: z.number().int(), pendingLimit: count,
+  creditBreakdown: z.object({ earned: count, missed: count, orcid: count }),
+  pendingSlots: z.array(z.object({
+    id: text, title: text, status: z.enum(['pending', 'adjudicating']),
+    claimed: z.boolean(), deciding: z.boolean(), approvals: count, approvalThreshold: count.positive(),
+  })),
   governance: z.object({
     restriction: text,
     cases: z.array(z.object({
       id: text, paperId: text, reason: text, evidence: text, restriction: text, appealStatus: text, decisionReason: optionalText,
     })),
   }),
-})
+}).refine(({ credits, creditBreakdown, pendingLimit, pendingSlots }) =>
+  credits === creditBreakdown.earned - creditBreakdown.missed + creditBreakdown.orcid
+  && pendingSlots.length <= pendingLimit)
 const version = summary.extend({ contributor: optionalText, submittedAt: optionalText, supersedes: optionalText })
 export const versionList = summaryList.extend({ papers: z.array(version) })
 export const paperComment = z.object({
@@ -229,7 +236,12 @@ export type Paper = z.infer<typeof paperDetail>
 export type PaperPoint = z.infer<typeof point>
 export type FindingResult = z.infer<typeof findingResult> & { role?: z.infer<typeof personalFinding>['role'] }
 export type PlanResult = z.infer<typeof planResult>
-export type PaperListPage = z.infer<typeof summaryList> & Partial<z.infer<typeof personalPaperList>>
+export type PaperListPage = z.infer<typeof personalPaperList>
+export function submissionWait(slot: PaperListPage['pendingSlots'][number]) {
+  if (slot.deciding) return 'waitingDecision'
+  if (slot.status === 'adjudicating') return slot.claimed ? 'waitingAdjudication' : 'waitingAdjudicator'
+  return slot.claimed ? 'waitingReport' : 'waitingClaim'
+}
 export type PaperComment = z.infer<typeof paperComment>
 export type PaperVersion = z.infer<typeof version>
 

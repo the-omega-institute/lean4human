@@ -237,6 +237,17 @@ export type CatalogOverview = {
   provedProblems: number
   disprovedProblems: number
   inscribedDiscoverers: number
+  growth?: CatalogGrowthPoint[]
+}
+
+export type CatalogGrowthPoint = {
+  date: string
+  totalProblems: number
+  unprovedProblems: number
+  provedProblems: number
+  disprovedProblems: number
+  publishedProblems: number
+  firstSolutions: number
 }
 
 export type ProblemPage = {
@@ -612,6 +623,7 @@ export async function readProblem(
 }
 
 const overviewCounts = ['totalProblems', 'unprovedProblems', 'provedProblems', 'disprovedProblems', 'inscribedDiscoverers'] as const
+const growthCounts = ['totalProblems', 'unprovedProblems', 'provedProblems', 'disprovedProblems', 'publishedProblems', 'firstSolutions'] as const
 
 export async function readCatalogOverview(signal: AbortSignal, request = fetch): Promise<CatalogOverview> {
   const response = await requestOverview(signal, request)
@@ -638,10 +650,52 @@ function parseOverviewSnapshot(value: unknown): CatalogOverview {
   if (updatedAt !== undefined && (typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt)))) {
     throw new Error('Invalid catalog overview timestamp')
   }
+  const growth = parseCatalogGrowth(overview.growth, updatedAt, { totalProblems, unprovedProblems, provedProblems, disprovedProblems })
   return {
     totalProblems, unprovedProblems, provedProblems, disprovedProblems, inscribedDiscoverers,
     ...(updatedAt === undefined ? {} : { updatedAt }),
+    ...(growth ? { growth } : {}),
   }
+}
+
+function parseCatalogGrowth(
+  value: unknown, updatedAt: unknown,
+  current: Pick<CatalogOverview, 'totalProblems' | 'unprovedProblems' | 'provedProblems' | 'disprovedProblems'>,
+): CatalogGrowthPoint[] | undefined {
+  if (!Array.isArray(value) || !value.length || typeof updatedAt !== 'string') return
+  const end = new Date(updatedAt).toISOString().slice(0, 10)
+  const points: CatalogGrowthPoint[] = []
+  let solutions = 0
+  // Anchor the consecutive UTC range at the publication cutoff.
+  let expected = Date.parse(end) - (value.length - 1) * 86_400_000
+  for (const item of value) {
+    if (!item || typeof item !== 'object') return
+    const row = item as Partial<Record<keyof CatalogGrowthPoint, unknown>>
+    if (row.date !== new Date(expected).toISOString().slice(0, 10) || !growthCounts.every(key => {
+      const count = row[key]
+      return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
+    })) return
+    const point = row as CatalogGrowthPoint
+    const previous = points.at(-1)
+    if (point.publishedProblems > point.totalProblems || (previous && (
+      point.totalProblems - previous.totalProblems !== point.publishedProblems
+      || point.provedProblems < previous.provedProblems || point.disprovedProblems < previous.disprovedProblems
+    ))) return
+    if (point.totalProblems !== point.unprovedProblems + point.provedProblems + point.disprovedProblems) return
+    solutions += point.firstSolutions
+    // An accepted receipt and the deciding receipt have independent UTC dates.
+    if (solutions > point.totalProblems) return
+    points.push(point)
+    expected += 86_400_000
+  }
+  const last = points.at(-1)
+  if (last?.date !== end
+    || solutions > current.provedProblems + current.disprovedProblems
+    || last.totalProblems !== current.totalProblems
+    || last.unprovedProblems !== current.unprovedProblems
+    || last.provedProblems !== current.provedProblems
+    || last.disprovedProblems !== current.disprovedProblems) return
+  return points
 }
 
 export type CatalogOverviewState = SnapshotState<CatalogOverview>

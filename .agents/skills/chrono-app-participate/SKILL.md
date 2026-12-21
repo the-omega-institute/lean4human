@@ -36,7 +36,7 @@ export PATH="$HOME/.local/bin:$PATH"
 nyxid --version
 ```
 
-Run `nyxid whoami --output json` and retain the requesting account's subject for the identity check. Keep credentials in NyxID. If login is required on a headless machine, run `nyxid login --no-wait --output json`. Give the user the returned verification URL and user code to complete in their own browser. Keep its request ID. After the user completes approval, run `nyxid login resume <request-id> --output json` on the same machine/profile, then check `whoami` again. Preserve the pending request while awaiting consent.
+Use a personal NyxID account session for account setup. Run all profile commands below in a child environment without `NYXID_ACCESS_TOKEN` and `NYXID_API_KEY`, keeping the parent environment and existing profiles intact. Start with `env -u NYXID_ACCESS_TOKEN -u NYXID_API_KEY nyxid whoami --output json`. Before accepting the account ID, stop if `auth.kind` or `credential_type` is `agent_key`. Preserve that profile and use a separately selected personal profile. Retain the verified account subject for the identity check. Keep credentials in NyxID. Only on confirmed sign-out during authorized setup, run `nyxid login --device --login-type full --no-wait --output json`. Never switch credential types after a denial, timeout or other error. Give the user the returned verification URL and user code to complete in their own browser. Keep its request ID. After the user completes approval, run `nyxid login resume <request-id> --output json` on the same machine/profile, then check the actual credential type and subject with `whoami` again. Preserve the pending request while awaiting consent.
 
 ## Choose or create the user's connection
 

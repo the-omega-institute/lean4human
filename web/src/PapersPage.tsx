@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePaperRefresh } from './usePaperRefresh'
-import { progressChanged, submissionGroup } from './papers'
+import { progressChanged, submissionGroup, submissionWait } from './papers'
 import { paperReturnHref } from './paperRoutes'
 import type { FormEvent } from 'react'
 import { SkillInvocation } from './SkillInvocation'
@@ -61,6 +61,33 @@ function ReportForm({ endpoint, subject, copy, appeal, onSaved }: {
   </details>
 }
 
+function SubmissionBalance({ page, locale, copy }: { page: PaperListPage; locale: Locale; copy: Copy }) {
+  const { credits, pendingSlots, pendingLimit, creditBreakdown } = page
+  const available = pendingLimit - pendingSlots.length
+  return <section className="paper-submissions">
+    <h2>{copy.balance.replace('{available}', String(available)).replace('{limit}', String(pendingLimit))}</h2>
+    {page.governance.restriction !== 'normal' && <p role="status">{copy[page.governance.restriction]}</p>}
+    {pendingLimit > 0 && available === 0 && <p role="status">{copy.slotsFull}</p>}
+    {pendingSlots.length > 0 && <ul className="paper-list">{pendingSlots.map(slot => <li key={slot.id}>
+      <a className="paper-record" href={paperHref(locale, { mine: true, id: slot.id })}>
+        <BookOpenText className="paper-record-icon" aria-hidden="true" size={20} />
+        <span className="paper-record-text">
+          <span className="paper-record-title">{slot.title}</span>
+          <span className="paper-record-meta"><span>{copy[submissionWait(slot)]}</span>
+            <span>{copy.slotVotes.replace('{votes}', String(slot.approvals)).replace('{required}', String(slot.approvalThreshold))}</span>
+          </span>
+        </span>
+        <ArrowUpRight size={18} aria-hidden="true" />
+      </a>
+    </li>)}</ul>}
+    <p>{copy.slotRules}</p>
+    <h2>{copy.balanceCredits.replace('{credits}', String(credits))}</h2>
+    <p>{copy.creditBreakdown.replace('{earned}', String(creditBreakdown.earned))
+      .replace('{missed}', String(creditBreakdown.missed)).replace('{orcid}', String(creditBreakdown.orcid))}</p>
+    <p>{copy.creditRules} <a href={pageHref(locale, 'account/agent-activity')}>{copy.creditReceipts}</a></p>
+  </section>
+}
+
 function PersonalList({ locale, subject, copy }: { locale: Locale; subject: string; copy: Copy }) {
   const [page, setPage] = useState<PaperListPage>()
   const [cursor, setCursor] = useState('')
@@ -81,10 +108,8 @@ function PersonalList({ locale, subject, copy }: { locale: Locale; subject: stri
   }, [subject, cursor, retry, copy.unavailable])
   function reloadFirstPage() { setCursor(''); setRetry(value => value + 1) }
   return <section aria-label={copy.mine}>
-    {page && <p>{copy.balance.replace('{credits}', String(page.credits)).replace('{limit}', String(page.pendingLimit))}</p>}
-    {page?.governance && <>
-      <p>{copy.creditRules}</p>
-      {page.governance.restriction !== 'normal' && <p role="status">{copy[page.governance.restriction]}</p>}
+    {page && <>
+      <SubmissionBalance page={page} locale={locale} copy={copy} />
       {page.governance.cases.map(item => <details key={item.id}><summary>{copy.caseTitle} · {copy[item.restriction]}</summary>
         <p>{copy.caseRound} <code>{item.paperId}</code></p>
         <p>{item.reason}</p><blockquote>{item.evidence}</blockquote>

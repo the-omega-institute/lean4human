@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { dayPosition, growthAreaPath, growthPath, growthScale, overlapsEarlierTrend, trendChange } from './catalogGrowthModel.ts'
 import { mathRenderSource } from './mathSource.ts'
 import {
   attributionCorrectionHref, chartedWorkList, citedDeclarations, readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
@@ -66,6 +67,114 @@ const legacy = {
 }
 const first = { ...legacy, updatedAt: '2026-12-07T08:00:03Z' }
 const second = { ...legacy, updatedAt: '2026-12-07T08:20:01Z', inscribedDiscoverers: 2 }
+
+const opening = {
+  date: '2026-12-12', totalProblems: 11, unprovedProblems: 8, provedProblems: 2, disprovedProblems: 1,
+  publishedProblems: 2, firstSolutions: 1,
+}
+const settled = {
+  ...opening, date: '2026-12-13', unprovedProblems: 7, provedProblems: 3, publishedProblems: 0, firstSolutions: 0,
+}
+const counts = { totalProblems: 11, unprovedProblems: 7, provedProblems: 3, disprovedProblems: 1,
+  inscribedDiscoverers: 1, updatedAt: '2026-12-13T00:00:00Z' }
+
+test('the ledger preserves the opening balance, a settlement without a first solution and an idle UTC day', async () => {
+  const growth = [opening, settled, { ...settled, date: '2026-12-14' }]
+  const snapshot = { ...counts, updatedAt: '2026-12-14T01:30:00Z', growth }
+  const read = (data: unknown) => readCatalogOverview(new AbortController().signal, async () => Response.json(data))
+  assert.deepEqual(await read(snapshot), snapshot)
+  const single = { ...counts, updatedAt: '2026-12-12T23:59:59Z', growth: [{ ...settled, date: opening.date }] }
+  assert.deepEqual(await read(single), single)
+  const independent = { ...counts, growth: [{ ...opening, firstSolutions: 4 }, settled] }
+  assert.deepEqual(await read(independent), independent)
+})
+
+test('the ledger follows the published UTC range before and after the default start', async () => {
+  for (const [start, end] of [['2026-12-02', '2026-12-03'], ['2027-01-31', '2027-02-01']]) {
+    const growth = [{ ...opening, date: start }, { ...settled, date: end }]
+    const data = { ...counts, updatedAt: end + 'T00:00:00Z', growth }
+    const read = await readCatalogOverview(new AbortController().signal, async () => Response.json(data))
+    assert.deepEqual(read, data)
+  }
+})
+
+test('invalid or incomplete growth never replaces the valid ledger with an error or a partial series', async () => {
+  for (const growth of [
+    [], null, {}, [opening], [null, settled], [opening, opening], [opening, { ...settled, date: '2026-12-15' }],
+    [{ ...opening, date: 'invalid' }, settled], [{ ...opening, date: '2026-12-12T00:00:00Z' }, settled],
+    [{ ...opening, date: '2026-12-11' }, settled], [opening, { ...settled, firstSolutions: -1 }],
+    [opening, { ...settled, publishedProblems: 1 }], [{ ...opening, publishedProblems: 12 }, settled],
+    [{ ...opening, firstSolutions: 1.5 }, settled], [{ ...opening, unprovedProblems: 4 }, settled],
+    [opening, { ...settled, disprovedProblems: 2, unprovedProblems: 6 }],
+    [opening, { ...settled, firstSolutions: 4 }],
+  ]) {
+    const read = await readCatalogOverview(new AbortController().signal, async () => Response.json({ ...counts, growth }))
+    assert.deepEqual(read, counts)
+  }
+})
+
+test('day changes compare actual states and distinguish unknown opening deltas from zero', () => {
+  assert.equal(trendChange(opening), undefined)
+  assert.deepEqual(trendChange(settled, opening), { provedProblems: 1, unprovedProblems: -1, disprovedProblems: 0 })
+  assert.deepEqual(trendChange(settled, settled), { provedProblems: 0, unprovedProblems: 0, disprovedProblems: 0 })
+  assert.equal(dayPosition(0, 1), .5)
+  const empty = growthScale(0, 0)
+  assert.deepEqual(empty.ticks, [0, 1])
+  assert.equal(growthPath([0], empty), 'M500 240')
+})
+
+test('trend counts share rounded integer ticks and retain their original heights above the lower tick', () => {
+  const scale = growthScale(267, 553)
+  assert.deepEqual(scale.ticks, [200, 300, 400, 500, 600])
+  const ys = growthPath([267, 269, 553], scale).split(' C').map(s => Number(s.split(' ').at(-1)))
+  assert.deepEqual(ys.map(y => Math.round(200 + (1 - y / 240) * 400)), [267, 269, 553])
+})
+
+test('flat, near-zero and wide ranges keep all samples within distinct integer ticks', () => {
+  for (const [low, high] of [[0, 0], [1, 553], [267, 267], [500, 500], [999, 1001], [0, 1234567]]) {
+    const { ticks } = growthScale(low, high)
+    assert.ok(ticks.length >= 2 && ticks.length <= 7)
+    assert.ok(ticks[0] >= 0 && ticks[0] <= low && ticks.at(-1)! >= high)
+    assert.equal(ticks[0] === 0, low <= 1)
+    const step = ticks[1] - ticks[0]
+    assert.ok(step > 0 && ticks.every((tick, i) => Number.isInteger(tick) && tick === ticks[0] + step * i))
+  }
+})
+
+test('the glow follows the existing curve and closes at the baseline between the end samples', () => {
+  for (const values of [[0], [4, 4], [4, 7, 3, 0]]) {
+    const path = growthPath(values, growthScale(0, 8))
+    assert.equal(growthAreaPath(path, values.length), path + ' V240 H' + 500 / values.length + 'Z')
+  }
+})
+
+test('only a persistently overlapping upper stroke exposes the color underneath', () => {
+  const end = { provedProblems: 553, unprovedProblems: 269, disprovedProblems: 267 }
+  const days = [{ ...end, unprovedProblems: 267 }, end]
+  assert.equal(overlapsEarlierTrend(days, 'unprovedProblems', 600), false)
+  assert.equal(overlapsEarlierTrend(days, 'disprovedProblems', 600), true)
+  assert.equal(overlapsEarlierTrend([...days, { ...end, disprovedProblems: 300 }], 'disprovedProblems', 600), false)
+})
+
+test('the same linear scale preserves independent heights and confines the curve to each day interval', () => {
+  const scale = growthScale(0, 8)
+  assert.deepEqual(scale.ticks, [0, 2, 4, 6, 8])
+  for (const values of [[8, 7], [2, 3], [1, 1], [0, 7, 8, 2, 2, 3, 0]]) {
+    const [move, ...segments] = growthPath(values, scale).slice(1).split(' C')
+    const heights = values.map(value => 240 - value * 30)
+    assert.equal(Number(move.split(' ')[1]), heights[0])
+    assert.equal(segments.length, values.length - 1)
+    segments.forEach((segment, i) => {
+      const [x1, y1, x2, y2, x, y] = segment.split(' ').map(Number)
+      assert.ok(x1 < x2 && x2 < x)
+      assert.equal(x, 1000 * dayPosition(i + 1, values.length))
+      assert.equal(y, heights[i + 1])
+      for (const control of [y1, y2]) {
+        assert.ok(control >= Math.min(heights[i], y) && control <= Math.max(heights[i], y))
+      }
+    })
+  }
+})
 
 function observation() {
   let next = Promise.withResolvers<CatalogOverviewState>()
@@ -234,6 +343,24 @@ test('a cold socket and its reconnect leave HTTP in charge until a snapshot is p
   reads[1].done.resolve(Response.json(first))
   t.mock.timers.tick(1_200_000)
   assert.equal(reads.length, 2)
+})
+
+test('live history replaces the HTTP balance atomically and drops a damaged series on the next update', async t => {
+  const events = observation()
+  const socket = { close() {} } as WebSocket
+  const initial = events.take()
+  const watcher = watchCatalogOverview(events.publish, async () => Response.json(first), () => socket)
+  t.after(watcher.stop)
+  assert.deepEqual((await initial).snapshot, first)
+  const push = (frame: unknown) => {
+    const next = events.take()
+    socket.onmessage!(new MessageEvent('message', { data: JSON.stringify(frame) }))
+    return next
+  }
+  const current = { ...counts, growth: [opening, settled] }
+  assert.deepEqual(await push(current), { status: 'ready', snapshot: current })
+  const next = { ...counts, updatedAt: '2026-12-13T00:10:00Z' }
+  assert.deepEqual(await push({ ...next, growth: [opening] }), { status: 'ready', snapshot: next })
 })
 
 test('an attribution report opens the hosted bug form with just the public record and evidence', () => {

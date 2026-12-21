@@ -16,12 +16,13 @@ const LEASE_MS: i64 = 30_000;
 #[derive(Clone)]
 pub(crate) struct LedgerView {
     store: Arc<store::Store>,
+    growth_start: time::Date,
     views: Collection<Document>,
     pub(crate) feed: crate::live::Feed,
 }
 
 enum Claim {
-    Acquired(ObjectId),
+    Acquired(ObjectId, Option<CatalogOverview>),
     Contended(i64),
     Wait(Duration),
 }
@@ -71,14 +72,18 @@ fn until_boundary(at: DateTime) -> Duration {
 }
 
 impl LedgerView {
-    // verus-boundary d8fe8de3622114bd9edc8c9ba7aacce055827ab400b0a7d34218edf15a2d933c Bind the catalog snapshot MongoDB collection and its live publication sender.
-    pub(crate) fn new(store: Arc<store::Store>) -> Self {
+    // verus-boundary 658566d587e216c1713f68d5111c5695f3d4520252fba215dd4079bdc4cbeadf Bind the catalog snapshot MongoDB collection and its live publication sender.
+    pub(crate) fn new(
+        store: Arc<store::Store>,
+        env: &crate::Settings,
+    ) -> std::result::Result<Self, &'static str> {
         let views = store.durable_collection("catalogSnapshots");
-        Self {
+        Ok(Self {
             store,
+            growth_start: super::growth_start(env)?,
             views,
             feed: Default::default(),
-        }
+        })
     }
 
     // verus-boundary a0e1a02db1c48df212f1e0a3a071f70a50841a314d362ac583f8e07d93456596 Decode the currently published overview from its MongoDB document.
@@ -97,7 +102,7 @@ impl LedgerView {
             .ok_or(INVALID_RECORD)
     }
 
-    // verus-boundary cdeb99da36d8794ac984ddc91b3741a63fb2d5e9d1a8f548f922c64b22036d32 Capture the publication sequence from the atomic MongoDB lease result and apply ledger_waits_for_boundary to scheduling.
+    // verus-boundary 6b0961b09ea73c9f0b5ca41f4b06c64281f6d5500cbab84b90036f9dcc84857b Capture the publication sequence from the atomic MongoDB lease result and apply ledger_waits_for_boundary to scheduling.
     async fn claim(&self, at: DateTime, window: i64, changed: bool) -> Result<Claim> {
         let owner = ObjectId::new();
         // Match by the unique _id even when another writer wins the first upsert.
@@ -125,13 +130,19 @@ impl LedgerView {
             .ok_or(INVALID_RECORD)?;
         // All replicas already inspect this row while claiming a window. A
         // follower observes the winner here, including on a standalone MongoDB.
-        if !changed && row.contains_key("published") {
+        let acquired = row.get_object_id("owner").ok() == Some(owner);
+        let previous = if row.contains_key("published") && (!changed || acquired) {
             let snapshot: Publication =
                 bson::deserialize_from_document(row.clone()).map_err(|_| INVALID_RECORD)?;
-            snapshot.observe(&self.feed, window)?;
-        }
-        if row.get_object_id("owner").ok() == Some(owner) {
-            return Ok(Claim::Acquired(owner));
+            if !changed {
+                snapshot.observe(&self.feed, window)?;
+            }
+            Some(snapshot.published)
+        } else {
+            None
+        };
+        if acquired {
+            return Ok(Claim::Acquired(owner, previous));
         }
         if changed {
             return Ok(Claim::Contended(
@@ -151,14 +162,14 @@ impl LedgerView {
         ))
     }
 
-    // verus-boundary 5275b2ffbeb50e89cef3b6e02ce098c0be14794e942b5755fa3a75ab63eab5d0 Publish BSON under the owner and lease filter and notify live readers on a matched write.
+    // verus-boundary 4b5df06610591a24ffbdf2eb2b4a519150dcbd90f35af87fd0df09b595e15a04 Publish BSON under the owner and lease filter and notify live readers on a matched write.
     async fn publish(
         &self,
         owner: ObjectId,
         window: i64,
         snapshot: &CatalogOverview,
     ) -> Result<Option<Publication>> {
-        let published = bson::serialize_to_document(snapshot).map_err(|_| INVALID_RECORD)?;
+        let published = snapshot.ledger_document()?;
         let result = self.views.clone_with_type::<Publication>().find_one_and_update(
             doc! {"_id": OVERVIEW, "owner": owner, "claimWindow": window, "$expr": {"$gt": ["$leaseUntil", "$$NOW"]}},
             doc! {"$set": {"published": published, "publishedWindow": window},
@@ -168,17 +179,18 @@ impl LedgerView {
         Ok(result)
     }
 
-    // verus-boundary c4837a2bbc67356aa648a6e53fbb2a1f6678d69abc95a8f1fee9b8ca8b5e025f Time-bound the authoritative catalog read and publish the complete result under the MongoDB lease.
+    // verus-boundary 77ad248e999a864413f30e4d2f4b0c4761ad80be63b8046681b924313257b205 Time-bound the authoritative catalog read and publish the complete result under the MongoDB lease.
     async fn compute(
         &self,
         owner: ObjectId,
         window: i64,
         at: DateTime,
+        previous: Option<CatalogOverview>,
     ) -> Result<Option<Publication>> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| INVALID_RECORD)?;
         let snapshot = tokio::time::timeout(
             super::MAX_TIME,
-            super::catalog_overview(&self.store, updated_at),
+            super::catalog_overview(&self.store, self.growth_start, updated_at, previous),
         )
         .await
         .map_err(|_| INVALID_RECORD)??;
@@ -190,13 +202,13 @@ impl LedgerView {
         Ok(published)
     }
 
-    // verus-boundary f2063c54e3c6e20a923db4c1a85ac3799a1e771be73722c199ba7480eb8564d9 Encode the owner's MongoDB commit or the competing publication admitted by ledger_handoff.
+    // verus-boundary 0308a7754f38a3941b26a16f146c910374619f4bee65221d20999094ba679e2d Encode the owner's MongoDB commit or the competing publication admitted by ledger_handoff.
     pub(crate) async fn build_shared(&self) -> Result<Vec<u8>> {
         let at = DateTime::now();
         let window = at.timestamp_millis().div_euclid(WINDOW_MS);
         let publication = match self.claim(at, window, true).await? {
-            Claim::Acquired(owner) => self
-                .compute(owner, window, at)
+            Claim::Acquired(owner, previous) => self
+                .compute(owner, window, at, previous)
                 .await?
                 .ok_or(INVALID_RECORD)?,
             Claim::Contended(previous) => {
@@ -235,18 +247,18 @@ impl LedgerView {
         self.refresh_triggered(at, "unknown").await
     }
 
-    // verus-boundary 6a22eae2de4e44d2e9330be63bc4a14e7aa78f30b8acfc29b9e66b8b9aefb737 Times only the elected ledger writer and propagates the original refresh result.
+    // verus-boundary f03ed0bf4fe4ba5fe07ac87feec93b726ea7d87881dc7309adabf71395b6ecf2 Times only the elected ledger writer and propagates the original refresh result.
     async fn refresh_triggered(&self, at: DateTime, trigger: &'static str) -> Result<Duration> {
         let start = Instant::now();
         let window = at.timestamp_millis().div_euclid(WINDOW_MS);
-        let owner = match self.claim(at, window, false).await? {
-            Claim::Acquired(owner) => owner,
+        let (owner, previous) = match self.claim(at, window, false).await? {
+            Claim::Acquired(owner, previous) => (owner, previous),
             Claim::Wait(delay) => return Ok(delay.saturating_sub(start.elapsed())),
             Claim::Contended(_) => return Err(INVALID_RECORD),
         };
         let mut job = crate::telemetry::job("ledger", trigger);
         let result = self
-            .compute(owner, window, at)
+            .compute(owner, window, at, previous)
             .await
             .and_then(|publication| {
                 publication
@@ -297,11 +309,12 @@ mod tests {
     async fn shared_ledger_relays_the_competing_commit_and_rejects_stalled_writers() {
         let (env, db) = crate::auth::tests::mongo_fixture().await;
         let store = Arc::new(store::Store::new(&env).await.unwrap());
-        let fallback = LedgerView::new(store.clone());
-        let shared = LedgerView::new(store);
+        let fallback = LedgerView::new(store.clone(), &env).unwrap();
+        let shared = LedgerView::new(store, &env).unwrap();
         let at = DateTime::now();
         let window = at.timestamp_millis().div_euclid(WINDOW_MS);
-        let Claim::Acquired(owner) = fallback.claim(at, window, false).await.unwrap() else {
+        let Claim::Acquired(owner, previous) = fallback.claim(at, window, false).await.unwrap()
+        else {
             panic!("expected an empty ledger");
         };
         let build = shared.build_shared();
@@ -309,14 +322,18 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(250), &mut build)
             .await
             .is_err());
-        let committed = fallback.compute(owner, window, at).await.unwrap().unwrap();
+        let committed = fallback
+            .compute(owner, window, at, previous)
+            .await
+            .unwrap()
+            .unwrap();
         let bytes = build.await.unwrap();
         assert_eq!(bytes, serde_json::to_vec(&committed).unwrap());
         shared.apply_shared(&bytes).unwrap();
         let current = shared.feed.snapshot().unwrap();
         assert!(matches!(
             fallback.claim(at, window, true).await.unwrap(),
-            Claim::Acquired(_)
+            Claim::Acquired(..)
         ));
         assert_eq!(
             shared.build_shared().await.unwrap_err().1,
@@ -341,11 +358,11 @@ mod tests {
         ]);
         use std::sync::Arc;
         let store = Arc::new(store::Store::new(&env).await.unwrap());
-        let writer = LedgerView::new(store.clone());
-        let successor = LedgerView::new(store.clone());
+        let writer = LedgerView::new(store.clone(), &env).unwrap();
+        let successor = LedgerView::new(store.clone(), &env).unwrap();
         let at = DateTime::from_millis(WINDOW_MS * 12);
         let expires = DateTime::from_millis(at.timestamp_millis() + LEASE_MS);
-        let Claim::Acquired(first) = writer.claim(at, 12, false).await.unwrap() else {
+        let Claim::Acquired(first, _) = writer.claim(at, 12, false).await.unwrap() else {
             panic!("first writer did not acquire the empty view")
         };
         assert_eq!(
@@ -357,6 +374,8 @@ mod tests {
         );
 
         let mut counts = CatalogOverview {
+            growth: None,
+            growth_basis: None,
             updated_at: at.try_to_rfc3339_string().unwrap(),
             total_problems: 0,
             unproved_problems: 0,
@@ -373,7 +392,7 @@ mod tests {
             .await
             .unwrap();
         assert!(writer.publish(first, 12, &counts).await.unwrap().is_none());
-        let Claim::Acquired(second) = successor.claim(expires, 12, false).await.unwrap() else {
+        let Claim::Acquired(second, _) = successor.claim(expires, 12, false).await.unwrap() else {
             panic!("expired lease prevented takeover")
         };
         assert!(writer.publish(first, 12, &counts).await.unwrap().is_none());
@@ -391,7 +410,7 @@ mod tests {
         let next = DateTime::from_millis(WINDOW_MS * 13);
         assert!(matches!(
             writer.claim(next, 13, false).await.unwrap(),
-            Claim::Acquired(_)
+            Claim::Acquired(..)
         ));
         let during_refresh = successor.read().await.unwrap();
         assert_eq!(during_refresh.total_problems, 0);
@@ -413,8 +432,8 @@ mod tests {
             ),
         ]);
         let store = Arc::new(store::Store::new(&env).await.unwrap());
-        let writer = LedgerView::new(store.clone());
-        let follower = LedgerView::new(store.clone());
+        let writer = LedgerView::new(store.clone(), &env).unwrap();
+        let follower = LedgerView::new(store.clone(), &env).unwrap();
         let source = store.durable_collection("proofProblems");
         source
             .insert_one(doc! {
@@ -460,7 +479,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let cold = LedgerView::new(store.clone());
+        let cold = LedgerView::new(store.clone(), &env).unwrap();
         let recovered = cold.build_shared().await.unwrap();
         let recovered: Publication = serde_json::from_slice(&recovered).unwrap();
         assert_eq!(recovered.published.total_problems, 2);
