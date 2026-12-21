@@ -4004,6 +4004,25 @@ async fn ledger_growth_resumes_across_midnight_and_repairs_equal_total_correctio
         assert_eq!(snapshot["totalProblems"], total);
         cutoff = next_snapshot_window(cutoff);
     }
+    let mut earlier = env;
+    earlier.insert("L4H_GROWTH_START".into(), "2026-12-02".into());
+    let configured = Application::new(defaults(), &earlier).await.unwrap();
+    configured.catalog_overview.refresh(cutoff).await.unwrap();
+    let snapshot = expect(
+        &successor,
+        M::GET,
+        "/api/v1/problems/overview",
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let days = snapshot["growth"].as_array().unwrap();
+    assert_eq!(days.len(), 15);
+    assert_eq!(days[0]["date"], "2026-12-02");
+    assert_eq!(days[0]["totalProblems"], 0);
+    assert_eq!(days[11]["publishedProblems"], 1);
+    assert_eq!(days[14]["totalProblems"], 2);
     db.drop().await.unwrap();
 }
 
@@ -5567,7 +5586,7 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
 
     // Overview counts depend on publication and proof state; they must not process legacy tags.
     let store = Arc::new(store::Store::new(&env).await.unwrap());
-    let overview = problems::overview_view::LedgerView::new(store);
+    let overview = problems::overview_view::LedgerView::new(store, &env).unwrap();
     overview
         .refresh(mongodb::bson::DateTime::now())
         .await

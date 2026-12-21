@@ -89,9 +89,19 @@ test('the ledger preserves the opening balance, a settlement without a first sol
   assert.deepEqual(await read(independent), independent)
 })
 
+test('the ledger follows the published UTC range before and after the default start', async () => {
+  for (const [start, end] of [['2026-12-02', '2026-12-03'], ['2027-01-31', '2027-02-01']]) {
+    const growth = [{ ...opening, date: start }, { ...settled, date: end }]
+    const data = { ...counts, updatedAt: end + 'T00:00:00Z', growth }
+    const read = await readCatalogOverview(new AbortController().signal, async () => Response.json(data))
+    assert.deepEqual(read, data)
+  }
+})
+
 test('invalid or incomplete growth never replaces the valid ledger with an error or a partial series', async () => {
   for (const growth of [
     [], null, {}, [opening], [null, settled], [opening, opening], [opening, { ...settled, date: '2026-12-15' }],
+    [{ ...opening, date: 'invalid' }, settled], [{ ...opening, date: '2026-12-12T00:00:00Z' }, settled],
     [{ ...opening, date: '2026-12-11' }, settled], [opening, { ...settled, firstSolutions: -1 }],
     [opening, { ...settled, publishedProblems: 1 }], [{ ...opening, publishedProblems: 12 }, settled],
     [{ ...opening, firstSolutions: 1.5 }, settled], [{ ...opening, unprovedProblems: 4 }, settled],

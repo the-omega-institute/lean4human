@@ -32,10 +32,11 @@ export function CatalogGrowth({ days, locale, children }: {
   const id = useId()
   const copy = messages(locale, 'home')
   const [mode, setMode] = useState<typeof modes[number]>('growthTrend')
-  const [selection, select] = useState<number>()
+  const [selection, select] = useState<string>()
   const daily = mode === 'growthDaily'
   const last = days.length - 1
-  const index = Math.min(selection ?? last, last)
+  const offset = selection ? Math.round((Date.parse(selection) - Date.parse(days[0].date)) / 86_400_000) : last
+  const index = offset < 0 || offset > last ? last : offset
   const day = days[index]
   const changes = trendChange(day, days[index - 1])
   const { keys, scale, lines } = useMemo(() => plotModel(days, daily), [days, daily])
@@ -125,15 +126,15 @@ export function CatalogGrowth({ days, locale, children }: {
         <input className="growth-slider" type="range" min={0} max={last} step={1} value={index}
           aria-label={copy.growthDay} aria-valuetext={selectedDate + ' UTC'} disabled={!last}
           style={{ paddingInline: x(0) }}
-          onChange={event => select(event.currentTarget.valueAsNumber)} />
+          onChange={event => select(days[event.currentTarget.valueAsNumber].date)} />
       </div>
       <div className="growth-readout">
         <div className="growth-step">
           <button type="button" disabled={index === 0} aria-label={copy.growthPrevious} title={copy.growthPrevious}
-            onClick={() => select(index - 1)}><ChevronLeft size={18} aria-hidden="true" /></button>
+            onClick={() => select(days[index - 1].date)}><ChevronLeft size={18} aria-hidden="true" /></button>
           <time dateTime={day.date}>{selectedDate}</time>
           <button type="button" disabled={index === last} aria-label={copy.growthNext} title={copy.growthNext}
-            onClick={() => select(index + 1)}><ChevronRight size={18} aria-hidden="true" /></button>
+            onClick={() => select(days[index + 1].date)}><ChevronRight size={18} aria-hidden="true" /></button>
         </div>
         <div className="growth-facts" role="status" aria-atomic="true">
           <span className="growth-spoken">{selectedDate} UTC {readout}</span>

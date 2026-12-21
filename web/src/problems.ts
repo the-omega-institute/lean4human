@@ -624,7 +624,6 @@ export async function readProblem(
 
 const overviewCounts = ['totalProblems', 'unprovedProblems', 'provedProblems', 'disprovedProblems', 'inscribedDiscoverers'] as const
 const growthCounts = ['totalProblems', 'unprovedProblems', 'provedProblems', 'disprovedProblems', 'publishedProblems', 'firstSolutions'] as const
-const growthStart = '2026-12-12'
 
 export async function readCatalogOverview(signal: AbortSignal, request = fetch): Promise<CatalogOverview> {
   const response = await requestOverview(signal, request)
@@ -667,7 +666,8 @@ function parseCatalogGrowth(
   const end = new Date(updatedAt).toISOString().slice(0, 10)
   const points: CatalogGrowthPoint[] = []
   let solutions = 0
-  let expected = Date.parse(growthStart)
+  // Anchor the consecutive UTC range at the publication cutoff.
+  let expected = Date.parse(end) - (value.length - 1) * 86_400_000
   for (const item of value) {
     if (!item || typeof item !== 'object') return
     const row = item as Partial<Record<keyof CatalogGrowthPoint, unknown>>
