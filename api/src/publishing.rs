@@ -2737,6 +2737,28 @@ async fn provision(a: &App, id: ObjectId, last_saved: Document) -> Result<Respon
 mod evidence_tests {
     use super::*;
     #[test]
+    fn original_authors_do_not_invent_a_proposal_or_replace_a_reference() {
+        let mut row = doc! {"targetRegistration": {"authors": ["Tong Niu", "B. Lee"]}};
+        let read = |row: &Document| json!(problems::projected_literature(row, "zh", None).unwrap());
+        assert_eq!(read(&row)["originalAuthors"], json!(["Tong Niu", "B. Lee"]));
+        assert!(read(&row).get("origin").is_none());
+        row.insert(
+            "references",
+            vec![doc! {"citation":"source", "origin":{"sourceYear":2026}}],
+        );
+        let public = read(&row);
+        assert_eq!(public["origin"]["sourceYear"], 2026);
+        assert_eq!(public["origin"]["referenceIndex"], 0);
+        assert_eq!(public["originalAuthors"][0], "Tong Niu");
+        row.insert("targetRegistration", doc! {"authors":["A", "$x$"]});
+        assert!(read(&row).get("originalAuthors").is_none());
+        row.remove("targetRegistration");
+        assert!(read(&row).get("originalAuthors").is_none());
+    }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
     fn academic_credit_rejects_tool_names_only_in_credit_fields() {
         for (value, path, correction) in [
             (
@@ -2792,28 +2814,6 @@ mod evidence_tests {
         assert!(public.get("originalAuthors").is_none());
         assert!(public.get("origin").is_none());
     }
-
-    #[test]
-    fn original_authors_do_not_invent_a_proposal_or_replace_a_reference() {
-        let mut row = doc! {"targetRegistration": {"authors": ["Tong Niu", "B. Lee"]}};
-        let read = |row: &Document| json!(problems::projected_literature(row, "zh", None).unwrap());
-        assert_eq!(read(&row)["originalAuthors"], json!(["Tong Niu", "B. Lee"]));
-        assert!(read(&row).get("origin").is_none());
-        row.insert(
-            "references",
-            vec![doc! {"citation":"source", "origin":{"sourceYear":2026}}],
-        );
-        let public = read(&row);
-        assert_eq!(public["origin"]["sourceYear"], 2026);
-        assert_eq!(public["origin"]["referenceIndex"], 0);
-        assert_eq!(public["originalAuthors"][0], "Tong Niu");
-        row.insert("targetRegistration", doc! {"authors":["A", "$x$"]});
-        assert!(read(&row).get("originalAuthors").is_none());
-        row.remove("targetRegistration");
-        assert!(read(&row).get("originalAuthors").is_none());
-    }
-
-    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
     #[test]
     fn pending_input_limits_generation_diagnostics_to_the_current_push() {
