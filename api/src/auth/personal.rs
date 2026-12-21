@@ -35,7 +35,7 @@ pub(crate) async fn account_assertion(a: &App, h: &HeaderMap) -> Result<Value> {
     Ok(account_connection(a, h).await?.0)
 }
 
-// verus-boundary b8a5db4abc88a36f52a8c9ca042ab64a6b21cd9e12f0a4edbc7f0995e4eaf3a2 Read the authenticated profile and assertion, applying research_name, research_name_update and display_chars.
+// verus-boundary 8201619eac5749dc7eb8232c7568b0cdf5fbb4266ac371080205f1cc37177b6d Read the verified profile and assertion, apply research_name, research_name_update and display_chars, and log only the research_name_source classification.
 pub(crate) async fn research_identity(a: &App, h: &HeaderMap) -> Result<(Value, Option<String>)> {
     let (assertion, profile) = account_connection(a, h).await?;
     let profile_name = profile
@@ -47,6 +47,8 @@ pub(crate) async fn research_identity(a: &App, h: &HeaderMap) -> Result<(Value, 
     let name = policy::research_name(profile_name, signed_name);
     let display = policy::research_name_update(profile.is_some(), name)
         .map(|s| policy::display_chars(s).into_iter().collect());
+    let source = policy::research_name_source(profile.is_some(), profile_name, signed_name);
+    summer::tracing::info!(event = "research_name_source", source);
     Ok((assertion, display))
 }
 
