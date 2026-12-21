@@ -1152,11 +1152,66 @@ async fn read(
     }
     Ok(Json(data))
 }
-// verus-boundary a2ffe7acb064b0e7a7f611b4bb16262cb9bb3650b530b9b052466e07290a1520 Reads the caller's indexed slots in the admission range and projects only the live claim flag, decision phase and public review counts.
-async fn pending_slots(c: &Collection<Document>, owner: &str, limit: i32) -> Result<Vec<Value>> {
+
+// verus-boundary 7379396f120cd3fa2fc94802fb72e08ffb89102e5b4b60066c189d2413fa90d2 Filters MongoDB by owner and both review phases, including numbered slots retained after a reduction.
+fn pending_filter(owner: &str) -> Document {
+    doc! {"owner":owner,"status":{"$in":community::REVIEWABLE.to_vec()},"slot":{"$gte":0}}
+}
+
+// Skip occupied slots without sending the whole inventory for each one. The
+// unique index still arbitrates races. Callers resolve replays and conflicts.
+// verus-boundary b597ebc7271f41f4fa48df00a49ba60b05925f26e0c3a39c35f62595efe936d9 Projects occupied MongoDB slots and uses verified free_slots to bound insert attempts under the partial unique index.
+async fn insert_pending(
+    c: &Collection<Document>,
+    owner: &str,
+    limit: i32,
+    row: &mut Document,
+) -> Result<bool> {
+    let mut occupied = HashSet::new();
+    let mut slots = c
+        .find(pending_filter(owner))
+        .projection(doc! {"_id":0,"slot":1})
+        .limit(i64::from(limit))
+        .await?;
+    while let Some(slot) = slots.try_next().await? {
+        occupied.insert(slot.get_i32("slot").map_err(|_| DATA)?);
+    }
+    // Competing writers see the same lowest free positions. Never try more
+    // positions than remain, even when earlier high-numbered slots are in use.
+    let free = publication_policy::assignment::free_slots(limit, occupied.len());
+    for slot in (0..limit).filter(|s| !occupied.contains(s)).take(free) {
+        row.insert("slot", slot);
+        match c.insert_one(&*row).await {
+            Ok(_) => return Ok(true),
+            Err(e) if store::duplicate_key(&e) => {
+                if free == 1 || slot + 1 == limit {
+                    break;
+                }
+                // Only a competing submission taking this slot warrants another insert.
+                let mut taken = pending_filter(owner);
+                taken.insert("slot", slot);
+                taken.insert(
+                    "inventoryKey",
+                    doc! {"$ne":row.get_str("inventoryKey").map_err(|_| DATA)?},
+                );
+                if c.find_one(taken)
+                    .projection(doc! {"_id":1})
+                    .await?
+                    .is_none()
+                {
+                    break;
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(false)
+}
+
+// verus-boundary 5e8154ee874aaa1ee02fec7c91926e0b5dcd4a9e7867cdf7fb9f7843a357a883 Projects all reviewable slots for the caller including overflow, exposing review progress without reviewer identity.
+async fn pending_slots(c: &Collection<Document>, owner: &str) -> Result<Vec<Value>> {
     let mut rows = c.aggregate([
-        doc! {"$match":{"owner":owner,"status":{"$in":community::REVIEWABLE.to_vec()},
-            "slot":{"$gte":0,"$lt":limit}}},
+        doc! {"$match":pending_filter(owner)},
         doc! {"$sort":{"slot":1}},
         doc! {"$project":{"title":1,"status":1,"approvals":1,"approvalThreshold":1,"decisionSlot":1,
             "deciding":{"$eq":[{"$ifNull":["$decisionWork",""]},"select"]},
@@ -1177,17 +1232,19 @@ async fn pending_slots(c: &Collection<Document>, owner: &str, limit: i32) -> Res
     Ok(slots)
 }
 
-#[utoipa::path(get,path="/api/v1/account/papers",operation_id="readMyPaperContributions",params(("before"=Option<String>, Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Own submissions. credits = creditBreakdown.earned - missed + orcid. pendingSlots lists occupied positions within pendingLimit across all pages. Each gives the round id, title, status, approvals, approvalThreshold, deciding and whether a live claimed review exists. Availability is a snapshot, not a reservation.")))]
-// verus-boundary 995cbdbe4d892027307c33a54bae5ebff2415137bf81df1b9909a9a057ae9610 Reads the caller's submitted rounds and governance receipts and returns the account page.
+#[utoipa::path(get,path="/api/v1/account/papers",operation_id="readMyPaperContributions",params(("before"=Option<String>, Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Own submissions. credits = creditBreakdown.earned - missed + orcid. submissionQuota specifies the base, creditsPerSlot and cap. pendingSlots lists all occupied positions across pages, including those retained after a limit decrease. Available slots are max(0, pendingLimit minus occupied). Each gives the round id, title, status, approvals, approvalThreshold, deciding and whether a live claimed review exists. Availability is a snapshot, not a reservation.")))]
+// verus-boundary b11bfbc3ddb7e53d2d0b9119ea21ecf974a4535d119ffc076d31abcf942ed032 Reads the caller's submitted rounds and governance receipts and returns the account page.
 async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
     let (issuer, sub, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let key = account_key(&issuer, &sub);
     let c = collection(&a).await?;
     let balance = community::credit_breakdown(&a, &key).await?;
     let governance = community::account_status(&a, &key).await?;
+    let quota = settings::submission_quota(&a).await?;
     let limit = community::limit_for(
         governance["restriction"].as_str().ok_or(DATA)?,
         balance.total,
+        quota,
     )?;
     let mut filter = before_filter(q.before.as_deref())?;
     filter.insert("owner", &key);
@@ -1195,7 +1252,8 @@ async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     data["credits"] = json!(balance.total);
     data["creditBreakdown"] = json!(balance);
     data["pendingLimit"] = json!(limit);
-    data["pendingSlots"] = json!(pending_slots(c, &key, limit).await?);
+    data["submissionQuota"] = json!(quota);
+    data["pendingSlots"] = json!(pending_slots(c, &key).await?);
     data["governance"] = governance;
     Ok(Json(data))
 }
@@ -1220,7 +1278,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state with the original contentLicense, null when no grant was recorded"),(status=400,description="Missing or invalid contentLicense confirmation, or an invalid inventory. For inventory field errors, use path (JSON Pointer) and diagnostic to correct the submitted field."),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary b5f7b8968edeb42c85757b3d09659b2e40606e397bb4da42cc51eb11017c80a8 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary cb9253baf1713efb415073313e363151ffeb9b4ec1f97dfe2773cb266096a8e2 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -1298,7 +1356,8 @@ async fn submit(
         inherited_authors = community::authors(c, &previous).await?;
     }
     let comment_authors = corrections::addressed_authors(&a, &input).await?;
-    let initial = revisions::new_review(settings::approval_threshold(&a).await?).ok_or(DATA)?;
+    let (threshold, quota) = settings::submission_settings(&a).await?;
+    let initial = revisions::new_review(threshold).ok_or(DATA)?;
     let mut row = serialize_to_document(&input).map_err(|_| BAD)?;
     row.extend(
         doc! {"_id":ObjectId::new(),"owner":&owner,"submissionChannel":attribution, "inventoryKey":&key,
@@ -1328,7 +1387,7 @@ async fn submit(
     // Validate the exact output a reviewer will receive before committing a round.
     inventory_view(&row, MaterialUse::Submit)?;
     let points = community::credits(&a, &owner).await?;
-    let limit = community::submission_limit(&a, &owner, points).await?;
+    let limit = community::submission_limit(&a, &owner, points, quota).await?;
     if limit == 0 {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -1344,35 +1403,27 @@ async fn submit(
     {
         return Err(ApiError(StatusCode::CONFLICT, "paper_version_exists"));
     }
-    for slot in 0..limit {
-        row.insert("slot", slot);
-        match c.insert_one(&row).await {
-            Ok(_) => {
-                summer::tracing::info!(event = "paper_version_submitted", round_id = %id(&row)?,
-                    approval_threshold = community::threshold(&row)?, points = input.points.len());
-                return submission_receipt(&a, &row)
-                    .await
-                    .map(IntoResponse::into_response);
-            }
-            Err(e) if store::duplicate_key(&e) => {
-                if let Some(own) = c
-                    .find_one(doc! {"owner":&owner,"inventoryKey":&key})
-                    .await?
-                {
-                    return submission_receipt(&a, &own)
-                        .await
-                        .map(IntoResponse::into_response);
-                }
-                if c.find_one(doc! {"active":true,"sourceSha256":&input.source_sha256})
-                    .projection(doc! {"_id":1})
-                    .await?
-                    .is_some()
-                {
-                    return Err(ApiError(StatusCode::CONFLICT, "paper_version_exists"));
-                }
-            }
-            Err(e) => return Err(e.into()),
-        }
+    if insert_pending(c, &owner, limit, &mut row).await? {
+        summer::tracing::info!(event = "paper_version_submitted", round_id = %id(&row)?,
+            approval_threshold = community::threshold(&row)?, points = input.points.len());
+        return submission_receipt(&a, &row)
+            .await
+            .map(IntoResponse::into_response);
+    }
+    if let Some(own) = c
+        .find_one(doc! {"owner":&owner,"inventoryKey":&key})
+        .await?
+    {
+        return submission_receipt(&a, &own)
+            .await
+            .map(IntoResponse::into_response);
+    }
+    if c.find_one(doc! {"active":true,"sourceSha256":&input.source_sha256})
+        .projection(doc! {"_id":1})
+        .await?
+        .is_some()
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "paper_version_exists"));
     }
     Err(ApiError(
         StatusCode::TOO_MANY_REQUESTS,
@@ -1718,6 +1769,7 @@ async fn withdraw(
         FindingVerdict,
         FindingResponse,
         settings::ReviewSettings,
+        settings::SubmissionQuota,
         settings::ReviewSettingsEdit,
         tree::review::Submission,
         governance_policy::PolicyVersion,

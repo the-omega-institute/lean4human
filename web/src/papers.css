@@ -132,6 +132,10 @@
 .paper-submissions { margin-block: 1.5rem; }
 .paper-submissions h2 { font-size: 1.125rem; margin-block: 0 .4rem; }
 .paper-submissions small, .paper-submissions p, .paper-progress-actions small { color: var(--muted); font-size: .875rem; }
+.submission-balance h2 { text-wrap: balance; font-variant-numeric: tabular-nums; }
+.submission-balance > p { max-width: 78ch; margin-block: .35rem; }
+.submission-balance > p[role='status'] { color: var(--text-accent); }
+.submission-balance > h2:not(:first-child) { margin-block-start: 1.25rem; }
 .paper-records { margin-block: 2rem; overflow-wrap: anywhere; }
 .paper-records ul { display: grid; gap: .8rem; padding-inline-start: 1.25rem; }
 .paper-records li p { margin-block: 0 .3rem; white-space: pre-wrap; }

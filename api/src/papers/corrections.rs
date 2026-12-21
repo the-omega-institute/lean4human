@@ -213,7 +213,7 @@ fn reading_comment(row: &Document) -> Result<Value> {
 #[utoipa::path(post,path="/api/v1/papers/{id}/comments",operation_id="commentOnPaperRevision",
     request_body=CommentInput,params(("id"=String,Path)),security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="A public correction with its original contentLicense, null if no grant was recorded."),(status=400,description="Missing or invalid contentLicense confirmation, locator or message.")))]
-// verus-boundary 08b78a846cca5ad2e86ab8efd1c63b93325081b6ef2480b9172e4ed193f5a13c Authenticates the caller, verifies the target round, writes its comment and resolves duplicate MongoDB writes by the request key.
+// verus-boundary fac20bd091d4a20597fe22dd2c6affb9dd69ed90764c1224f325bce539ed0838 Authenticates the caller, verifies the target round, writes its comment and resolves duplicate MongoDB writes by the request key.
 pub(super) async fn post_comment(
     State(a): State<App>,
     h: HeaderMap,
@@ -223,7 +223,7 @@ pub(super) async fn post_comment(
     let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
     let key = account_key(&issuer, &subject);
     let paper = public_round(&a, &raw).await?;
-    if community::submission_limit(&a, &key, 0).await? == 0 {
+    if community::participation_banned(&a, &key).await? {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "paper_participation_restricted",

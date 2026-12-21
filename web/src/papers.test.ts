@@ -1,5 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { dirname } from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import { paperHref, paperReturnHref, paperRoundHref, parsePaperRoute, treePath, workStatusHref, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { readingFragment, readingTarget } from './paperLocations.ts'
 import { languageLocation } from './locale.ts'
@@ -762,9 +766,11 @@ test('a failed paper read rejects before state is replaced and the same read can
 
 import { submissionWait } from './papers.ts'
 
+const submissionQuota = { base: 1, creditsPerSlot: 3, cap: 20 }
+
 test('owner balance and occupied slots are independent of the current page and never inferred from status alone', () => {
   const slot = { id: 'older', title: 'Chapter', status: 'pending', claimed: false, deciding: false, approvals: 1, approvalThreshold: 3 }
-  const account = { papers: [], nextCursor: 'older', credits: 3, pendingLimit: 2,
+  const account = { papers: [], nextCursor: 'older', credits: 3, pendingLimit: 2, submissionQuota,
     creditBreakdown: { earned: 4, missed: 2, orcid: 1 }, pendingSlots: [slot],
     governance: { restriction: 'normal', cases: [] } }
   assert.deepEqual(personalPaperList.parse(account), account)
@@ -774,7 +780,9 @@ test('owner balance and occupied slots are independent of the current page and n
   assert.equal(submissionWait({ ...waiting, status: 'adjudicating' }), 'waitingAdjudicator')
   assert.equal(submissionWait({ ...waiting, status: 'adjudicating', claimed: true }), 'waitingAdjudication')
   assert.equal(submissionWait({ ...waiting, deciding: true, claimed: true }), 'waitingDecision')
-  for (const bad of [{ credits: 4 }, { pendingLimit: 0 }, { pendingSlots: [{ ...slot, status: 'verified' }] },
+  for (const bad of [{ credits: 4 }, { pendingLimit: -1 }, { pendingSlots: [{ ...slot, status: 'verified' }] },
+    { submissionQuota: undefined }, { submissionQuota: { ...submissionQuota, creditsPerSlot: 0 } },
+    { submissionQuota: { ...submissionQuota, base: 21 } },
     { pendingSlots: [{ ...slot, claimed: undefined }] }, { creditBreakdown: undefined }]) {
     assert.equal(personalPaperList.safeParse({ ...account, ...bad }).success, false)
   }
@@ -782,11 +790,39 @@ test('owner balance and occupied slots are independent of the current page and n
     governance: { restriction: 'banned', cases: [] } }).pendingSlots.length, 0)
 })
 
+test('my papers shows the live rule, actual occupancy and nonnegative availability in both languages', async t => {
+  const slot = { id: 'older', title: 'Earlier chapter', status: 'pending', claimed: false, deciding: false, approvals: 1, approvalThreshold: 3 }
+  const account = { papers: [], nextCursor: null, credits: 0, pendingLimit: 1,
+    submissionQuota: { base: 4, creditsPerSlot: 7, cap: 19 },
+    creditBreakdown: { earned: 0, missed: 0, orcid: 0 },
+    pendingSlots: [slot, { ...slot, id: 'newer', title: 'Later inventory', status: 'adjudicating' }],
+    governance: { restriction: 'downgraded', cases: [] } }
+  const page = personalPaperList.parse(account)
+  const vite = await createServer({
+    root: dirname(import.meta.dirname), configFile: false, envDir: false,
+    server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => vite.close())
+  const { SubmissionBalance } = await vite.ssrLoadModule('/src/PapersPage.tsx')
+  for (const locale of ['en', 'zh']) {
+    const render = (data: typeof page) => renderToStaticMarkup(createElement(SubmissionBalance, { locale, page: data }))
+    const html = render(page)
+    assert.match(html, locale === 'en' ? /Available[^<]*0[^<]*2[^<]*1/ : /可用[^<]*0[^<]*2[^<]*1/)
+    assert.match(html, /4[^<]*7[^<]*19/)
+    assert.match(html, /Earlier chapter/)
+    assert.match(html, /Later inventory/)
+    assert.match(render({ ...page, pendingLimit: 0, governance: { restriction: 'banned', cases: [] } }),
+      locale === 'en' ? /Available[^<]*0[^<]*2[^<]*0/ : /可用[^<]*0[^<]*2[^<]*0/)
+    assert.match(render({ ...page, pendingLimit: 4, governance: { restriction: 'normal', cases: [] } }),
+      locale === 'en' ? /Available[^<]*2[^<]*2[^<]*4/ : /可用[^<]*2[^<]*2[^<]*4/)
+  }
+})
+
 test('summary, detail, versions and comments decode the fields read by their respective pages', () => {
   const summary = { id: 'current', title: 'A', status: 'new-status', pointCount: 1 }
   const page = { papers: [summary], nextCursor: 'next-page' }
   assert.deepEqual(paperList.parse(page), page)
-  const personal = { ...page, credits: -1, pendingLimit: 1, governance: { restriction: 'normal', cases: [] },
+  const personal = { ...page, credits: -1, pendingLimit: 1, submissionQuota, governance: { restriction: 'normal', cases: [] },
     creditBreakdown: { earned: 0, missed: 1, orcid: 0 }, pendingSlots: [] }
   assert.deepEqual(personalPaperList.parse(personal), personal)
   assert.equal(personalPaperList.safeParse({ ...personal, governance: { cases: [null] } }).success, false)

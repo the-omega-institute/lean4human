@@ -1,6 +1,6 @@
 import { reading } from './paperLocations.ts'
 import { z } from 'zod'
-import { expectedSubjectHeader } from './account.ts'
+import { expectedSubjectHeader, submissionQuota } from './account.ts'
 import { dispositions, roundStatuses, workProblemStatuses } from './paperRoutes.ts'
 
 const text = z.string()
@@ -184,7 +184,7 @@ export const paperWorkDetail = z.object({
   topology: workTopology.optional(),
 })
 export const personalPaperList = summaryList.extend({
-  credits: z.number().int(), pendingLimit: count,
+  credits: z.number().int(), pendingLimit: count, submissionQuota,
   creditBreakdown: z.object({ earned: count, missed: count, orcid: count }),
   pendingSlots: z.array(z.object({
     id: text, title: text, status: z.enum(['pending', 'adjudicating']),
@@ -196,9 +196,8 @@ export const personalPaperList = summaryList.extend({
       id: text, paperId: text, reason: text, evidence: text, restriction: text, appealStatus: text, decisionReason: optionalText,
     })),
   }),
-}).refine(({ credits, creditBreakdown, pendingLimit, pendingSlots }) =>
-  credits === creditBreakdown.earned - creditBreakdown.missed + creditBreakdown.orcid
-  && pendingSlots.length <= pendingLimit)
+}).refine(({ credits, creditBreakdown }) =>
+  credits === creditBreakdown.earned - creditBreakdown.missed + creditBreakdown.orcid)
 const version = summary.extend({ contributor: optionalText, submittedAt: optionalText, supersedes: optionalText })
 export const versionList = summaryList.extend({ papers: z.array(version) })
 export const paperComment = z.object({

@@ -162,17 +162,55 @@ pub(crate) enum Standing {
     Banned,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    r == 0 <==> standing is Banned,
-    r == 2 <==> standing is Normal && credits >= 3,
-    r == 1 <==> standing is Downgraded || (standing is Normal && credits < 3),
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const DEFAULT_BASE: i32 = 1;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const DEFAULT_CREDITS_PER_SLOT: i32 = 3;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const DEFAULT_CAP: i32 = 20;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok <==> 0 < base <= cap && credits_per_slot > 0,
 ))]
-pub(crate) fn submission_limit(standing: Standing, credits: i64) -> i32 {
+pub(crate) fn valid_quota(base: i32, credits_per_slot: i32, cap: i32) -> bool {
+    base > 0 && base <= cap && credits_per_slot > 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0 < base <= cap, credits_per_slot > 0,
+    ensures
+        r == 0 <==> standing is Banned,
+        standing is Downgraded ==> r == 1,
+        standing is Normal ==> base <= r <= cap,
+        standing is Normal ==> r as int == {
+            let earned = if credits > 0 { credits as int / credits_per_slot as int } else { 0int };
+            if base as int + earned > cap { cap as int } else { base as int + earned }
+        },
+))]
+pub(crate) fn submission_limit(
+    standing: Standing,
+    credits: i64,
+    base: i32,
+    credits_per_slot: i32,
+    cap: i32,
+) -> i32 {
     match standing {
-        Standing::Normal if credits >= 3 => 2,
-        Standing::Normal | Standing::Downgraded => 1,
+        Standing::Normal => {
+            let extra = credits.max(0) / credits_per_slot as i64;
+            base + extra.min((cap - base) as i64) as i32
+        }
+        Standing::Downgraded => 1,
         Standing::Banned => 0,
     }
+}
+
+/// Older rounds can occupy higher slot numbers after a quota reduction.
+#[cfg_attr(verus_keep_ghost, verus_spec(free =>
+    requires limit >= 0,
+    ensures free as int == if used >= limit as int { 0int } else { limit as int - used as int },
+))]
+pub(crate) fn free_slots(limit: i32, used: usize) -> usize {
+    (limit as usize).saturating_sub(used)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -182,10 +220,10 @@ verus! {
     {
         let credits = balance(earned, missed, reward).unwrap();
         assert(credits == 2 + reward as int);
-        let normal = submission_limit(Standing::Normal, credits);
-        let downgraded = submission_limit(Standing::Downgraded, credits);
-        let banned = submission_limit(Standing::Banned, credits);
-        assert(normal == (if reward == 0 { 1i32 } else { 2i32 }));
+        let normal = submission_limit(Standing::Normal, credits, DEFAULT_BASE, DEFAULT_CREDITS_PER_SLOT, DEFAULT_CAP);
+        let downgraded = submission_limit(Standing::Downgraded, credits, DEFAULT_BASE, DEFAULT_CREDITS_PER_SLOT, DEFAULT_CAP);
+        let banned = submission_limit(Standing::Banned, credits, DEFAULT_BASE, DEFAULT_CREDITS_PER_SLOT, DEFAULT_CAP);
+        assert(normal as int == if reward >= 55 { 20int } else { 1 + (2 + reward as int) / 3 });
         assert(downgraded == 1 && banned == 0);
     }
 

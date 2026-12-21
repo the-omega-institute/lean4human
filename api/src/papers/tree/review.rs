@@ -194,7 +194,7 @@ async fn reply(a: &App, row: &Document) -> Result<Response> {
     responses((status=200,description="Private Paper review round, or the existing receipt for an unchanged node."),
     (status=400,description="Missing review evidence."),(status=409,description="Freeze first. Resolve missing premises, child votes or missing page ranges. For paper_range_already_submitted, keep the original node key for that material and range."),
     (status=429,description="The ordinary pending Paper limit also applies to tree nodes.")))]
-// verus-boundary 9a5d2b7a304249537c2f74148242bf928904607b6e31a2897ad11110a6782568 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
+// verus-boundary 835999208cdde6d1ff01e4c96b3804b56628e525dacc527fe7cde08b0cafca00 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
 pub(in crate::papers) async fn submit_node(
     State(a): State<App>,
     h: HeaderMap,
@@ -235,7 +235,8 @@ pub(in crate::papers) async fn submit_node(
         );
     }
     let review = digest(&snapshot, &q.node)?;
-    let initial = revisions::new_review(settings::approval_threshold(&a).await?).ok_or(DATA)?;
+    let (threshold, quota) = settings::submission_settings(&a).await?;
+    let initial = revisions::new_review(threshold).ok_or(DATA)?;
     let key = decision_key(&tree, &q.node, review, initial.threshold);
     let c = collection(&a).await?;
     let lookup = doc! {"owner":&owner,"inventoryKey":&key};
@@ -332,7 +333,7 @@ pub(in crate::papers) async fn submit_node(
     nominations::exclude_requester(&a, &mut row).await?;
     inventory_view(&row, MaterialUse::Submit)?;
     let points = community::credits(&a, &owner).await?;
-    let limit = community::submission_limit(&a, &owner, points).await?;
+    let limit = community::submission_limit(&a, &owner, points, quota).await?;
     if limit == 0 {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -343,26 +344,18 @@ pub(in crate::papers) async fn submit_node(
         let existing = c.find_one(lookup).await?.ok_or(STALE)?;
         return reply(&a, &existing).await;
     }
-    for slot in 0..limit {
-        row.insert("slot", slot);
-        match c.insert_one(&row).await {
-            Ok(_) => return reply(&a, &row).await,
-            Err(e) if store::duplicate_key(&e) => {
-                if let Some(old) = c.find_one(lookup.clone()).await? {
-                    return reply(&a, &old).await;
-                }
-                if let Some(hash) = &range {
-                    if let Some(existing) =
-                        c.find_one(doc! {"owner":&owner,"treeRange":hash}).await?
-                    {
-                        if existing.get_str("inventoryKey").ok() == Some(key.as_str()) {
-                            return reply(&a, &existing).await;
-                        }
-                        return Err(DUPLICATE_RANGE);
-                    }
-                }
+    if insert_pending(c, &owner, limit, &mut row).await? {
+        return reply(&a, &row).await;
+    }
+    if let Some(old) = c.find_one(lookup).await? {
+        return reply(&a, &old).await;
+    }
+    if let Some(hash) = &range {
+        if let Some(existing) = c.find_one(doc! {"owner":&owner,"treeRange":hash}).await? {
+            if existing.get_str("inventoryKey").ok() == Some(key.as_str()) {
+                return reply(&a, &existing).await;
             }
-            Err(e) => return Err(e.into()),
+            return Err(DUPLICATE_RANGE);
         }
     }
     Err(ApiError(

@@ -19,7 +19,16 @@
 .review-settings form + form { border-top: 1px solid var(--line); margin-top: 1rem; }
 .review-settings label { font-weight: 600; }
 .review-settings form div p { color: var(--muted); margin-top: .25rem; }
-.review-settings form > p { grid-column: 1 / -1; color: var(--positive); }
+.review-settings form > p { grid-column: 1 / -1; color: var(--muted); }
+.review-settings form > p[role='status'] { color: var(--positive); }
+.review-settings form > button[type='button'] { grid-column: 1 / -1; justify-self: start; }
+.review-settings .submission-quota {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr) 10rem;
+  align-items: end;
+}
+.quota-description { grid-column: 1 / -1; }
+.quota-description h3 { font-size: 1rem; font-weight: 600; margin: 0; }
+.quota-input { display: grid; gap: .35rem; min-width: 0; }
 .review-settings p[role='alert'] { color: var(--danger); }
 .review-settings input {
   width: 100%; min-width: 0; min-height: 2.25rem; padding: .4rem .65rem; color: var(--fg);
@@ -29,6 +38,7 @@
 .review-settings input:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
 @media (max-width: 45rem) {
   .review-settings form { grid-template-columns: minmax(0, 1fr) 10rem; }
+  .review-settings .submission-quota { grid-template-columns: minmax(0, 1fr); }
   .review-settings form > div { grid-column: 1 / -1; }
   .review-settings form :is(input, button) { min-height: 44px; }
 }
