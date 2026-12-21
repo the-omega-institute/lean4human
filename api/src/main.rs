@@ -351,7 +351,7 @@ impl Application {
         Ok(app)
     }
 }
-// verus-boundary 5f83f008794d2609d78b2cb9741773f0a0678016fc7eec92b3516cff61177012 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 4b104a860d7d18ab2ceba63f7b6619578cfb4ede39b95a99715806633bba6129 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = Router::new()
         .route("/api/auth/nyxid/session", get(auth::session))
@@ -364,6 +364,7 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .merge(votes::routes())
         .merge(publishing::routes())
         .merge(papers::routes(app.paper_trees_paused))
+        .merge(leaderboard::routes())
         .route(
             "/api/v1/admin/backups/catalog",
             get(catalog_backup::download),

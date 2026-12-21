@@ -76,6 +76,7 @@ const leaderboardTotals = z.object({ discoverers: count, ...categoryCounts }).re
 const leaderboard = z.object({
   updatedAt: receiptTime,
   entries: z.array(leaderboardEntry).optional(),
+  officialEntries: z.array(leaderboardEntry).optional(),
   formalizations: z.array(categoryEntry),
   openResolutions: z.array(categoryEntry),
   recentHighlights: z.array(recentHighlight).optional(),

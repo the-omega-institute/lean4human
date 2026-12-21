@@ -285,6 +285,241 @@ fn proof_pair(
     (problem, proof)
 }
 
+async fn seed_leaderboard_candidates(db: &mongodb::Database) {
+    // Tied scores put IDs 1..=100 on all three boards. ID 102 has only drafts.
+    let mut problems = Vec::new();
+    let mut proofs = Vec::new();
+    for id in 1..=102 {
+        for (offset, tag) in [(0, "proved-in-source"), (1, "open-question")] {
+            let seq = 2 * id + offset;
+            let (mut problem, mut proof) = proof_pair(
+                seq,
+                1_765_000_000 - seq as u32,
+                &format!("L4H-20261209-120000-{seq:04X}-Board"),
+                &id.to_string(),
+                &[tag],
+                "proved",
+            );
+            if id == 102 {
+                problem.insert("stage", "draft");
+            }
+            if id == 2 || id == 3 {
+                let login = if id == 2 {
+                    "lean4human"
+                } else {
+                    "lean4human[bot]"
+                };
+                proof
+                    .get_document_mut("author")
+                    .unwrap()
+                    .insert("login", login);
+            }
+            problems.push(problem);
+            proofs.push(proof);
+        }
+    }
+    db.collection::<Document>("proofProblems")
+        .insert_many(problems)
+        .await
+        .unwrap();
+    db.collection::<Document>("proofRecords")
+        .insert_many(proofs)
+        .await
+        .unwrap();
+}
+
+async fn leaderboard_session(app: &App, subject: &str) -> HeaderMap {
+    let expires = now() + 600;
+    let ciphertext =
+        app.browser
+            .as_ref()
+            .unwrap()
+            .seal(&format!("grant:{subject}:{subject}"), subject, expires);
+    app.store
+        .grants()
+        .await
+        .unwrap()
+        .insert_one(doc! {
+            "_id":subject, "subject":subject, "ciphertext":ciphertext,
+            "expiresAt":DateTime::from_millis(expires as i64 * 1000)
+        })
+        .await
+        .unwrap();
+    let mut session = browser(app, subject, Some(subject.into()));
+    session.insert("x-chrono-expected-subject", subject.parse().unwrap());
+    session
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn official_leaderboard_settings_preserve_candidates_and_restore_community_ranks() {
+    const SETTINGS: &str = "/api/v1/admin/leaderboard/settings";
+
+    async fn public_board(app: &App) -> Value {
+        // Wait behind the update notification without triggering a refresh ourselves.
+        app.leaderboard.ask(snapshots::GetSnapshot).await.unwrap();
+        expect(
+            app,
+            M::GET,
+            "/api/v1/leaderboard",
+            &HeaderMap::new(),
+            Value::Null,
+            200,
+        )
+        .await
+    }
+
+    fn check_ranks(board: &Value, first: u64) {
+        let expected = (first..first + 100)
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>();
+        for key in ["entries", "formalizations", "openResolutions"] {
+            let ids = board[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["githubId"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(ids, expected, "{key}");
+        }
+        assert_eq!(board["recentHighlights"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            board["recentHighlights"][0]["author"]["githubId"],
+            expected[0]
+        );
+    }
+
+    fn check_settings(settings: &Value, official: &[&str]) -> u64 {
+        assert_eq!(settings["officialIds"], json!(official));
+        let candidates = settings["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 101);
+        for id in 1..=101 {
+            let login = match id {
+                2 => "lean4human".to_string(),
+                3 => "lean4human[bot]".to_string(),
+                _ => format!("user-{id}"),
+            };
+            assert!(
+                candidates.contains(&json!({"githubId":id.to_string(),"login":login})),
+                "missing candidate {id}"
+            );
+        }
+        settings["revision"].as_u64().unwrap()
+    }
+
+    let (env, db) = mongo_fixture().await;
+    seed_leaderboard_candidates(&db).await;
+    let userinfo = get(|h: HeaderMap| async move {
+        let token = h["authorization"].to_str().unwrap();
+        Json(json!({"sub":token.strip_prefix("Bearer ").unwrap()}))
+    });
+    let membership = get(|h: HeaderMap| async move {
+        let role = if h["authorization"] == "Bearer alice" {
+            "admin"
+        } else {
+            "member"
+        };
+        Json(json!({"id":"team", "your_role":role}))
+    });
+    let identity = MockServer::start(
+        Router::new()
+            .route("/oauth/userinfo", userinfo)
+            .route("/api/v1/orgs/team/authorization", membership),
+    )
+    .await;
+    let new_app = || async {
+        let mut app = Application::new(defaults(), &env).await.unwrap();
+        let state = Arc::get_mut(&mut app).unwrap();
+        state.org_base = identity.url.clone();
+        state.organization_id = Some("team".into());
+        app.leaderboard.wait_for_startup().await;
+        app
+    };
+    let app = new_app().await;
+    let admin = leaderboard_session(&app, "alice").await;
+    let member = leaderboard_session(&app, "bob").await;
+    let mut switched = admin.clone();
+    switched.insert("x-chrono-expected-subject", "bob".parse().unwrap());
+
+    let initial = expect(&app, M::GET, SETTINGS, &admin, Value::Null, 200).await;
+    let revision = check_settings(&initial, &[]);
+    let before = public_board(&app).await;
+    check_ranks(&before, 1);
+    assert_eq!(before["totals"]["discoverers"], 101);
+    assert_eq!(before["totals"]["acceptedSolutions"], 202);
+    let select = json!({"revision":revision, "officialIds":["1"]});
+    let saved = expect(&app, M::PUT, SETTINGS, &admin, select, 200).await;
+    let version = check_settings(&saved, &["1"]);
+    assert!(version > revision);
+    let board = public_board(&app).await;
+    check_ranks(&board, 2);
+    assert_eq!(board["totals"]["discoverers"], 100);
+    assert_eq!(board["totals"]["acceptedSolutions"], 200);
+    assert_eq!(board["officialEntries"].as_array().unwrap().len(), 1);
+    assert_eq!(board["officialEntries"][0]["githubId"], "1");
+    assert_eq!(board["officialEntries"][0]["acceptedSolutions"], 2);
+    assert!(board["officialEntries"][0].get("rank").is_none());
+
+    let clear = json!({"revision":version, "officialIds":[]});
+    for (headers, status) in [(&HeaderMap::new(), 401), (&member, 403), (&switched, 409)] {
+        for (method, body) in [(M::GET, Value::Null), (M::PUT, clear.clone())] {
+            let error = expect(&app, method, SETTINGS, headers, body, status).await;
+            if status == 409 {
+                assert_eq!(error["error"], "account_changed");
+            }
+        }
+    }
+    for ids in [
+        json!(["0"]),
+        json!(["01"]),
+        json!(["user-1"]),
+        json!(["2", "2"]),
+    ] {
+        let body = json!({"revision":version, "officialIds":ids});
+        expect(&app, M::PUT, SETTINGS, &admin, body, 400).await;
+    }
+    let stale = json!({"revision":revision, "officialIds":[]});
+    let error = expect(&app, M::PUT, SETTINGS, &admin, stale, 409).await;
+    assert_eq!(error["error"], "leaderboard_settings_conflict");
+    let peer = new_app().await;
+    let persisted = expect(&peer, M::GET, SETTINGS, &admin, Value::Null, 200).await;
+    assert_eq!(check_settings(&persisted, &["1"]), version);
+    check_ranks(&public_board(&peer).await, 2);
+
+    let select_second = json!({"revision":version, "officialIds":["2"]});
+    let select_last = json!({"revision":version, "officialIds":["101"]});
+    let (second, last) = tokio::join!(
+        call(&app, M::PUT, SETTINGS, admin.clone(), select_second),
+        call(&peer, M::PUT, SETTINGS, admin.clone(), select_last)
+    );
+    let (winner, loser, id) = match (second, last) {
+        ((StatusCode::OK, _, ok), (StatusCode::CONFLICT, _, err)) => (ok, err, "2"),
+        ((StatusCode::CONFLICT, _, err), (StatusCode::OK, _, ok)) => (ok, err, "101"),
+        (a, b) => panic!(
+            "expected one successful save and one conflict, got {} and {}",
+            a.0, b.0
+        ),
+    };
+    assert_eq!(loser["error"], "leaderboard_settings_conflict");
+    let latest = check_settings(&winner, &[id]);
+    assert!(latest > version);
+    let reloaded = expect(&app, M::GET, SETTINGS, &admin, Value::Null, 200).await;
+    assert_eq!(check_settings(&reloaded, &[id]), latest);
+    let clear = json!({"revision":latest, "officialIds":[]});
+    let cleared = expect(&app, M::PUT, SETTINGS, &admin, clear, 200).await;
+    let final_revision = check_settings(&cleared, &[]);
+    assert!(final_revision > latest);
+    let reloaded = expect(&peer, M::GET, SETTINGS, &admin, Value::Null, 200).await;
+    assert_eq!(check_settings(&reloaded, &[]), final_revision);
+    let restored = public_board(&app).await;
+    check_ranks(&restored, 1);
+    assert!(restored
+        .get("officialEntries")
+        .is_none_or(|entries| entries == &json!([])));
+    assert_eq!(restored["totals"], before["totals"]);
+    db.drop().await.unwrap();
+}
+
 async fn seed_proofs(db: &mongodb::Database) {
     let mut pairs = vec![
         proof_pair(1, 4, FORMAL, "42", &["proved-in-source"], "proved"),
