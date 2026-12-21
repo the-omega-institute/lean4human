@@ -235,6 +235,14 @@ button, a { touch-action: manipulation; }
   white-space: normal;
 }
 .account-body :is(a, button) svg { flex: none; }
+.ranking-switch {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; max-width: 100%;
+  margin-top: 4px; padding: 0; border: 0; background: none; color: var(--fg); font-weight: 600; text-align: start;
+}
+.ranking-switch svg { color: var(--muted); }
+.ranking-switch[aria-checked="true"] svg, .ranking-switch:hover:not(:disabled) { color: var(--text-accent); }
+.ranking-switch:disabled { cursor: wait; opacity: .7; }
+.ranking-switch:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
 .account-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .cli-prompt { width: 100%; }
 .cli-prompt summary { cursor: pointer; font-weight: 600; }

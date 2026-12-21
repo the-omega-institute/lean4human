@@ -1,17 +1,51 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CircleStop, Link2, RefreshCw, Unlink2 } from 'lucide-react'
-import { accountChannelName, requestGitHubAccount, type GitHubAccountStatus } from './account'
+import { CircleStop, Link2, RefreshCw, ToggleLeft, ToggleRight, Unlink2 } from 'lucide-react'
+import {
+  accountChannelName, leaderboardEditor, requestGitHubAccount, type GitHubAccountStatus, type RankingState,
+} from './account'
 import { AccountContributions } from './AccountContributions'
 import type { Locale } from './locale'
 import { messages } from './messages'
 
 type GitHubIdentity = GitHubAccountStatus['identity']
 
+export function LeaderboardControl({ copy, state, disabled, toggle, reload, refreshSession, refreshBinding }: {
+  copy: Record<string, string>; state: RankingState | 'unlinked'; disabled: boolean
+  toggle: () => void; reload: () => void; refreshSession: () => void; refreshBinding: () => void
+}) {
+  if (state === 'unlinked') return <p>{copy.rankingLink}</p>
+  if (state === 'loading') return <p role="status">{copy.rankingLoading}</p>
+  if (typeof state === 'string') {
+    const session = state === 'rankingSessionChanged'
+    const binding = state === 'rankingBindingChanged'
+    return <>
+      <p role="alert">{copy[state]}</p>
+      <button type="button" className="secondary-button" disabled={disabled}
+        onClick={session ? refreshSession : binding ? refreshBinding : reload}>
+        <RefreshCw size={15} aria-hidden="true" />{session ? copy.check : binding ? copy.githubRetry : copy.rankingReload}
+      </button>
+    </>
+  }
+  const { participating } = state.value
+  const saving = state.phase === 'saving'
+  const Icon = participating ? ToggleRight : ToggleLeft
+  return <>
+    <button type="button" className="ranking-switch" role="switch" aria-checked={participating}
+      aria-describedby="ranking-scope" disabled={saving || disabled} onClick={toggle}>
+      <Icon aria-hidden="true" size={30} />{copy.rankingLabel}
+    </button>
+    <p id="ranking-scope">{copy.rankingScope}</p>
+    {saving && <p role="status">{copy.rankingSaving}</p>}
+    {state.phase === 'saved' && <p role="status">{participating ? copy.rankingJoined : copy.rankingLeft}</p>}
+  </>
+}
+
 // onIdentity reports the binding so the account page can refresh honors after a link change:
 // undefined while the binding is (re)checked or failed to load, null when the server
 // confirmed no link, and the identity when the server confirmed one.
-export function GitHubAccount({ locale, subject, onIdentity }: {
-  locale: Locale; subject: string; onIdentity?: (subject: string, identity: GitHubIdentity | undefined) => void
+export function GitHubAccount({ locale, subject, onIdentity, refreshSession }: {
+  locale: Locale; subject: string; refreshSession: () => void
+  onIdentity?: (subject: string, identity: GitHubIdentity | undefined) => void
 }) {
   const copy = messages(locale, 'account')
   const [status, setStatus] = useState<GitHubAccountStatus | null>(null)
@@ -19,6 +53,22 @@ export function GitHubAccount({ locale, subject, onIdentity }: {
   const [working, setWorking] = useState<'start' | 'unlink' | 'stop' | null>(null)
   const [attempt, setAttempt] = useState(0)
   const channel = useRef<BroadcastChannel | null>(null)
+  const editor = useRef<ReturnType<typeof leaderboardEditor> | null>(null)
+  const [ranking, setRanking] = useState<RankingState>('loading')
+  const githubId = working !== 'unlink' ? status?.identity?.githubId : undefined
+  const saving = typeof ranking === 'object' && ranking.phase === 'saving'
+  const disabled = working !== null || saving
+
+  useEffect(() => {
+    if (!githubId) return
+    const controller = new AbortController()
+    editor.current = leaderboardEditor(subject, githubId, controller.signal, setRanking)
+    void editor.current.reload()
+    return () => {
+      controller.abort()
+      editor.current = null
+    }
+  }, [subject, githubId])
 
   useEffect(() => {
     // The account page mounts this section only after checking the session.
@@ -45,6 +95,7 @@ export function GitHubAccount({ locale, subject, onIdentity }: {
 
   const refresh = useCallback(() => {
     setStatus(null)
+    setRanking('loading')
     setError('')
     setAttempt(previous => previous + 1)
   }, [])
@@ -65,7 +116,7 @@ export function GitHubAccount({ locale, subject, onIdentity }: {
   }, [refresh])
 
   async function change(action: 'start' | 'unlink' | 'stop') {
-    if (!status) return
+    if (!status || disabled) return
     setWorking(action)
     setError('')
     try {
@@ -110,17 +161,20 @@ export function GitHubAccount({ locale, subject, onIdentity }: {
             {new Date(deadline * 1000).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })}
           </time>}</p>
           <div className="account-links">
-            {grant !== 'none' && grant !== 'expired' && <button className="secondary-button" disabled={working !== null} aria-busy={working === 'stop'} onClick={() => void change('stop')}><CircleStop size={15} /> {copy.githubStop}</button>}
-            <button className="secondary-button" disabled={working !== null} aria-busy={working === 'unlink'} onClick={() => void change('unlink')}><Unlink2 size={15} /> {copy.githubUnlink}</button>
+            {grant !== 'none' && grant !== 'expired' && <button className="secondary-button" disabled={disabled} aria-busy={working === 'stop'} onClick={() => void change('stop')}><CircleStop size={15} /> {copy.githubStop}</button>}
+            <button className="secondary-button" disabled={disabled} aria-busy={working === 'unlink'} onClick={() => void change('unlink')}><Unlink2 size={15} /> {copy.githubUnlink}</button>
           </div>
         </> : <p>{status.enabled ? copy.githubDescription : copy.githubUnavailable}</p>}
       {status?.enabled && <>
         <p id="github-delegation">{copy.githubDelegation}</p>
         <p id="github-renewal">{copy.githubRenewTerms}</p>
-        <button className="primary-button" disabled={working !== null} aria-busy={working === 'start'} aria-describedby="github-delegation github-renewal" onClick={() => void change('start')}>
+        <button className="primary-button" disabled={disabled} aria-busy={working === 'start'} aria-describedby="github-delegation github-renewal" onClick={() => void change('start')}>
           {status.identity ? <RefreshCw size={15} /> : <Link2 size={15} />} {status.identity ? copy.githubRefreshLogin : copy.githubConnect}
         </button>
       </>}
+      {status && working !== 'unlink' && <LeaderboardControl copy={copy} state={status.identity ? ranking : 'unlinked'}
+        disabled={disabled} toggle={() => void editor.current?.toggle()} reload={() => void editor.current?.reload()}
+        refreshSession={refreshSession} refreshBinding={refresh} />}
     </div>
   </section>
     {status?.identity && working !== 'unlink' && <AccountContributions

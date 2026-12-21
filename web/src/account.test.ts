@@ -1,11 +1,15 @@
 import { startBrowserPresence } from './browserPresence.ts'
 import { assignmentOutcome, readAssignments, type Assignment } from './paperAssignmentModel.ts'
 import assert from 'node:assert/strict'
+import { dirname } from 'node:path'
 import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import {
   ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, honorEvidenceHref, orcidAccountView,
   paperEvidenceHref, readAccountHonors, readContributions, readDisclosure, readOrcidAccount, requestGitHubAccount,
-  requestSession, signInHref, updateBrowserAccount, type AccountHonors,
+  leaderboardEditor, requestLeaderboardParticipation, requestSession, signInHref, updateBrowserAccount, type AccountHonors,
 } from './account.ts'
 import { pageHref } from './locale.ts'
 import { paperHref } from './paperRoutes.ts'
@@ -259,6 +263,181 @@ test('the GitHub account client accepts only confirmed status and GitHub authori
 })
 
 const githubId = '9007199254740993'
+
+test('leaderboard participation reads the default and saves opt-out and re-entry for the signed-in subject', async () => {
+  const signal = new AbortController().signal
+  const initial = { githubId, participating: true, revision: 0 }
+  const out = { githubId, participating: false, revision: 1 }
+  const back = { githubId, participating: true, revision: 2 }
+  for (const [change, expected] of [
+    [undefined, initial], [{ participating: false, revision: 0 }, out], [{ participating: true, revision: 1 }, back],
+  ] as const) {
+    const result = await requestLeaderboardParticipation('Ada/甲', githubId, signal, change, async (url, init) => {
+      assert.equal(url, '/api/v1/account/leaderboard')
+      assert.equal(init?.method, change ? 'PUT' : 'GET')
+      assert.equal(init?.credentials, 'same-origin')
+      assert.equal(init?.cache, 'no-store')
+      assert.equal(init?.signal, signal)
+      const headers = new Headers(init?.headers)
+      assert.equal(headers.get('X-Chrono-Expected-Subject'), 'Ada%2F%E7%94%B2')
+      assert.equal(headers.get('Authorization'), null)
+      if (change) {
+        assert.equal(init?.mode, 'same-origin')
+        assert.equal(headers.get('Content-Type'), 'application/json')
+        assert.deepEqual(JSON.parse(String(init?.body)), { githubId, ...change })
+      } else assert.equal(init?.body, undefined)
+      return Response.json(expected)
+    })
+    assert.deepEqual(result, expected)
+  }
+})
+
+test('leaderboard participation rejects another GitHub ID, a stale or skipped revision and unconfirmed changes', async () => {
+  const signal = new AbortController().signal
+  const change = { participating: false, revision: 4 }
+  const reply = { githubId, participating: false, revision: 5 }
+  for (const update of [undefined, change]) {
+    await assert.rejects(requestLeaderboardParticipation('a', githubId, signal, update,
+      async () => Response.json({ ...reply, githubId: '99' })), /github_binding_changed/)
+    for (const patch of [{ participating: 'false' }, { githubId: '01' }, { revision: -1 }, { revision: 0.1 }]) {
+      await assert.rejects(requestLeaderboardParticipation('a', githubId, signal, update,
+        async () => Response.json({ ...reply, ...patch })))
+    }
+  }
+  for (const patch of [{ participating: true }, { revision: 4 }, { revision: 6 }]) {
+    await assert.rejects(requestLeaderboardParticipation('a', githubId, signal, change,
+      async () => Response.json({ ...reply, ...patch })), /unconfirmed/)
+  }
+})
+
+test('leaderboard participation distinguishes a changed session, binding, conflict and obsolete response', async () => {
+  const change = { participating: true, revision: 1 }
+  for (const update of [undefined, change]) {
+    for (const [status, error, reason] of [
+      [401, 'login_required', 'signedOut'], [409, 'account_changed', 'account_changed'],
+      [409, 'github_binding_changed', 'github_binding_changed'],
+      [409, 'leaderboard_settings_conflict', 'leaderboard_settings_conflict'],
+      [503, 'account_changed', 'unavailable'], [409, 'unknown', 'unavailable'],
+    ] as const) {
+      await assert.rejects(requestLeaderboardParticipation('a', githubId, new AbortController().signal, update,
+        async () => Response.json({ error }, { status })), { message: reason })
+    }
+    const obsolete = new AbortController()
+    await assert.rejects(requestLeaderboardParticipation('a', githubId, obsolete.signal, update, async () => {
+      obsolete.abort()
+      return Response.json({ githubId, participating: true, revision: 2 })
+    }), { name: 'AbortError' })
+  }
+})
+
+test('leaderboard participation blocks duplicate saves and rereads after an uncertain write', async () => {
+  const reply = Promise.withResolvers<Response>()
+  const calls: string[] = []
+  const states: unknown[] = []
+  const editor = leaderboardEditor('a', githubId, new AbortController().signal, state => states.push(state), async (_, init) => {
+    calls.push(init!.method!)
+    if (init?.method === 'PUT') return reply.promise
+    return Response.json({ githubId, participating: calls.length === 1, revision: calls.length === 1 ? 0 : 1 })
+  })
+  await editor.reload()
+  const first = editor.toggle()
+  const repeated = editor.toggle()
+  const reload = editor.reload()
+  assert.deepEqual(calls, ['GET', 'PUT'])
+  assert.deepEqual(states.at(-1), { phase: 'saving', value: { githubId, participating: true, revision: 0 } })
+  reply.reject(new TypeError('Connection interrupted'))
+  await Promise.all([first, repeated, reload])
+  assert.equal(states.at(-1), 'rankingSaveError')
+  await editor.toggle()
+  await editor.reload()
+  assert.deepEqual(calls, ['GET', 'PUT', 'GET'])
+  assert.deepEqual(states.at(-1), { phase: 'ready', value: { githubId, participating: false, revision: 1 } })
+})
+
+test('leaderboard participation clears the writable version and directs recovery to the affected identity or choice', async () => {
+  for (const [status, error, expected] of [
+    [401, 'login_required', 'rankingSessionChanged'], [409, 'account_changed', 'rankingSessionChanged'],
+    [409, 'github_binding_changed', 'rankingBindingChanged'], [409, 'leaderboard_settings_conflict', 'rankingConflict'],
+  ] as const) {
+    const states: unknown[] = []
+    const editor = leaderboardEditor('a', githubId, new AbortController().signal, state => states.push(state), async (_, init) =>
+      init?.method === 'GET' ? Response.json({ githubId, participating: true, revision: 0 }) : Response.json({ error }, { status }))
+    await editor.reload()
+    await editor.toggle()
+    assert.equal(states.at(-1), expected)
+    const count = states.length
+    await editor.toggle()
+    assert.equal(states.length, count)
+  }
+  const states: unknown[] = []
+  const editor = leaderboardEditor('a', githubId, new AbortController().signal, state => states.push(state),
+    async () => new Response(null, { status: 503 }))
+  await editor.reload()
+  assert.equal(states.at(-1), 'rankingReadError')
+})
+
+test('leaderboard participation drops the former binding’s pending save and targets the current GitHub ID', async () => {
+  const old = new AbortController()
+  const reply = Promise.withResolvers<Response>()
+  const states: unknown[] = []
+  const publish = (state: unknown) => states.push(state)
+  const first = leaderboardEditor('a', githubId, old.signal, publish, async (_, init) =>
+    init?.method === 'GET' ? Response.json({ githubId, participating: true, revision: 1 }) : reply.promise)
+  await first.reload()
+  const saving = first.toggle()
+  old.abort()
+  const next = leaderboardEditor('b', '77', new AbortController().signal, publish, async (_, init) => {
+    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), 'b')
+    if (init?.method === 'GET') return Response.json({ githubId: '77', participating: false, revision: 8 })
+    assert.deepEqual(JSON.parse(String(init?.body)), { githubId: '77', participating: true, revision: 8 })
+    return Response.json({ githubId: '77', participating: true, revision: 9 })
+  })
+  await next.reload()
+  reply.resolve(Response.json({ githubId, participating: false, revision: 2 }))
+  await saving
+  assert.deepEqual(states.at(-1), { phase: 'ready', value: { githubId: '77', participating: false, revision: 8 } })
+  await next.toggle()
+  assert.deepEqual(states.at(-1), { phase: 'saved', value: { githubId: '77', participating: true, revision: 9 } })
+})
+
+test('leaderboard participation offers the confirmed switch or the right recovery action in both locales', async t => {
+  const vite = await createServer({
+    root: dirname(import.meta.dirname), configFile: false, envDir: false,
+    server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => vite.close())
+  const { LeaderboardControl } = await vite.ssrLoadModule('/src/GitHubAccount.tsx')
+  for (const copy of [en, zh]) {
+    const render = (state: unknown, disabled = false) =>
+      renderToStaticMarkup(createElement(LeaderboardControl, { state, copy, disabled }))
+    const initial = { githubId, participating: true, revision: 0 }
+    const ready = render({ phase: 'ready', value: initial })
+    assert.match(ready, /role="switch"[^>]*aria-checked="true"/)
+    assert.doesNotMatch(ready, /disabled/)
+    const saving = render({ phase: 'saving', value: initial })
+    assert.match(saving, /role="switch"[^>]*aria-checked="true"[^>]*disabled/)
+    assert.match(saving, /role="status"/)
+    assert.match(render({ phase: 'ready', value: initial }, true), /<button[^>]*disabled/)
+    const saved = render({ phase: 'saved', value: { githubId, participating: false, revision: 1 } })
+    assert.match(saved, /role="switch"[^>]*aria-checked="false"/)
+    assert.ok(saved.includes(copy.rankingLeft))
+    assert.ok(render({ phase: 'saved', value: { ...initial, revision: 2 } }).includes(copy.rankingJoined))
+    for (const [state, action] of [
+      ['rankingSessionChanged', copy.check], ['rankingBindingChanged', copy.githubRetry],
+      ['rankingConflict', copy.rankingReload], ['rankingReadError', copy.rankingReload], ['rankingSaveError', copy.rankingReload],
+    ] as const) {
+      const error = render(state)
+      assert.ok(error.includes(copy[state]) && error.includes(action))
+      assert.match(error, /role="alert"/)
+      assert.doesNotMatch(error, /role="switch"/)
+    }
+    assert.doesNotMatch(render('loading'), /role="switch"|role="alert"/)
+    const unlinked = render('unlinked')
+    assert.ok(unlinked.includes(copy.rankingLink))
+    assert.doesNotMatch(unlinked, /role="switch"|<button/)
+  }
+})
+
 const sha = 'd'.repeat(40)
 const proof = {
   problemId: 'L4H-20261202-120102-ABCD-ExactCase', problemTitle: 'A proof problem', repositoryId: '9007199254740995',

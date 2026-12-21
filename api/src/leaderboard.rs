@@ -18,6 +18,8 @@ use utoipa::ToSchema;
 
 const BAD_DATA: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "leaderboard_unavailable");
 const LEADERBOARD_SETTINGS_ID: &str = "leaderboard";
+const PARTICIPATION: &str = "leaderboardParticipation";
+const BINDING_CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "github_binding_changed");
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "leaderboard_settings_conflict");
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -120,7 +122,7 @@ pub(super) struct CategoryEntry {
 pub(super) struct Rankings {
     /// Overall top 100 by accepted solution count.
     entries: Vec<LeaderboardEntry>,
-    /// Official accounts are shown separately and do not occupy community ranks.
+    /// Official works are shown here regardless of the author's personal ranking preference.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     official_entries: Vec<LeaderboardEntry>,
     /// Top 100 with a positive count of solutions to results proved in the original source.
@@ -165,6 +167,14 @@ pub(super) struct OfficialLeaderboardSettings {
 pub(super) struct OfficialLeaderboardUpdate {
     revision: i64,
     official_ids: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Participation {
+    github_id: String,
+    participating: bool,
+    revision: i64,
 }
 
 impl SnapshotSource for ContributorSource {
@@ -228,14 +238,33 @@ impl ContributorSource {
         .map_err(|_| BAD_DATA)?
     }
 
-    // verus-boundary e8b1a040a5a516498b64b2d4c831c702691e9293a95add523ce2dae92a6ab946 Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
+    // verus-boundary cb20cad16bc421ab1059d68f19fd96b79eb832212969a510266b27d33c070e8b Stream only opted-out IDs from the MongoDB preference collection for snapshot construction.
+    async fn opted_out(store: &store::Store) -> Result<HashSet<String>> {
+        let mut cursor = store
+            .durable_collection(PARTICIPATION)
+            .find(doc! {"participating": false})
+            .projection(doc! {"_id": 1})
+            .await?;
+        let mut ids = HashSet::new();
+        while cursor.advance().await? {
+            let doc = cursor.deserialize_current()?;
+            ids.insert(doc.get_str("_id").map_err(|_| BAD_DATA)?.to_owned());
+        }
+        Ok(ids)
+    }
+
+    // verus-boundary d672fae647cd690fd8a318dd07a45594c2e3092cd8d6e2355d2fe18df39ecaca Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
     async fn compute(store: &store::Store, at: DateTime) -> Result<Arc<Leaderboard>> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?;
-        let (rows, selection) = Self::inputs(store).await?;
+        let ((rows, selection), opted_out) = tokio::try_join!(Self::inputs(store), async {
+            tokio::time::timeout(Duration::from_secs(8), Self::opted_out(store))
+                .await
+                .map_err(|_| BAD_DATA)?
+        })?;
         let official_ids = selection.official_ids.into_iter().collect();
         Ok(Arc::new(Leaderboard {
             updated_at,
-            rankings: rank(rows, &official_ids)?,
+            rankings: rank(rows, &official_ids, &opted_out)?,
         }))
     }
 }
@@ -317,9 +346,9 @@ async fn settings(store: &store::Store) -> Result<OfficialLeaderboardSettings> {
     path = "/api/v1/admin/leaderboard/settings",
     operation_id = "readOfficialLeaderboardSettings",
     security(("BrowserSession" = [])),
-    responses((status = 200, body = OfficialLeaderboardSettings, description = "Official GitHub accounts excluded from the community leaderboard."))
+    responses((status = 200, body = OfficialLeaderboardSettings, description = "Official GitHub accounts displayed independently of community ranking preferences."))
 )]
-// verus-boundary b73e8e22dc80ebdaea76f0e95b14893eeeace3ca92e788b5ed714ff52f387cff Authenticate the browser administrator, bind the expected subject and load the MongoDB editor view.
+// verus-boundary 41f4e0e601049f3f1c905992519465c01a4a5de2130c84433f1db37c9395f55a Authenticate the browser administrator, bind the expected subject and load the MongoDB editor view.
 pub(super) async fn read_settings(
     State(app): State<App>,
     h: HeaderMap,
@@ -337,7 +366,7 @@ pub(super) async fn read_settings(
     request_body = OfficialLeaderboardUpdate,
     responses((status = 200, body = OfficialLeaderboardSettings, description = "Saved official accounts and requested a leaderboard refresh."), (status=400, description="Invalid or duplicate account"), (status=409, description="Account or settings changed"))
 )]
-// verus-boundary 41fb26aa0cb03e9032dba1ce44aae4b16f6380695ceabcd2d6ee49e14e57c931 Bind the browser administrator, apply current_revision, selectable_author and next_revision, then persist with MongoDB CAS and notify the stats feed.
+// verus-boundary 55cd5213eed97b5c8d72d64b75b21bebd1fea80db1aa0c36fce07159757e2d44 Bind the browser administrator, apply current_revision, selectable_author and next_revision, then persist with MongoDB CAS and notify the stats feed.
 pub(super) async fn update_settings(
     State(app): State<App>,
     h: HeaderMap,
@@ -358,13 +387,32 @@ pub(super) async fn update_settings(
     validate_selection(&change.official_ids, &known)?;
     current.revision = permissions::decision::next_revision(current.revision).ok_or(BAD_DATA)?;
     current.official_ids = change.official_ids;
-    let collection = app.store.durable_collection("settings");
     let value = doc! {
         "_id": LEADERBOARD_SETTINGS_ID, "revision": current.revision,
         "officialIds": &current.official_ids, "updatedBy": actor.user.subject,
         "updatedAt": DateTime::now(),
     };
-    if change.revision == 0 {
+    save_revision(
+        &app,
+        "settings",
+        LEADERBOARD_SETTINGS_ID,
+        change.revision,
+        value,
+    )
+    .await?;
+    Ok(Json(current))
+}
+
+// verus-boundary d45fd3213baee083f5b5a7ee6044a00a1fa95e1b7dc2e492a5d41d09502da11e Apply MongoDB insert or revision CAS and notify the Redis or Kameo honors feed after confirmation.
+async fn save_revision(
+    app: &App,
+    collection: &str,
+    id: &str,
+    revision: i64,
+    value: mongodb::bson::Document,
+) -> Result<()> {
+    let collection = app.store.durable_collection(collection);
+    if revision == 0 {
         if let Err(error) = collection.insert_one(value).await {
             if store::duplicate_key(&error) {
                 return Err(CONFLICT);
@@ -372,10 +420,7 @@ pub(super) async fn update_settings(
             return Err(error.into());
         }
     } else if collection
-        .replace_one(
-            doc! {"_id": LEADERBOARD_SETTINGS_ID, "revision": change.revision},
-            value,
-        )
+        .replace_one(doc! {"_id": id, "revision": revision}, value)
         .await?
         .matched_count
         == 0
@@ -389,15 +434,98 @@ pub(super) async fn update_settings(
     } else {
         let _ = app.leaderboard.tell(HonorsChanged).await;
     }
-    Ok(Json(current))
+    Ok(())
 }
 
-// verus-boundary 056d852fcc3b9de6737dacd78885e36ca86531c8b3a6ae670043e4cd78203049 Register the browser settings endpoint on the Axum router.
-pub(super) fn routes() -> Router<App> {
-    Router::new().route(
-        "/api/v1/admin/leaderboard/settings",
-        get(read_settings).put(update_settings),
+// verus-boundary f93e8d83f0b38dbacc0ea5bbd53c228c23930a6a4e4899eb9f93dc3102b42d4a Check the verified browser session and MongoDB binding, project BSON and apply current_revision and next_revision before saving.
+async fn participation(
+    app: &App,
+    h: &HeaderMap,
+    change: Option<Participation>,
+) -> Result<Json<Participation>> {
+    let (browser, session) = auth::verified_browser_session(app, h)?;
+    if change.is_some() {
+        browser.origin(h)?;
+    }
+    if !h.contains_key("x-chrono-expected-subject") {
+        return Err(ApiError(StatusCode::CONFLICT, "account_changed"));
+    }
+    let binding = app.github.binding(&session).await?.ok_or(BINDING_CHANGED)?;
+    let id = &binding.github_id;
+    let saved = app
+        .store
+        .durable_collection(PARTICIPATION)
+        .find_one(doc! {"_id": id})
+        .await?;
+    let (mut participating, mut revision) = match saved {
+        None => (true, 0),
+        Some(row) => (
+            row.get_bool("participating").map_err(|_| BAD_DATA)?,
+            row.get_i64("revision").map_err(|_| BAD_DATA)?,
+        ),
+    };
+    if app.github.binding(&session).await?.as_ref() != Some(&binding) {
+        return Err(BINDING_CHANGED);
+    }
+    if let Some(update) = change {
+        if update.github_id != *id {
+            return Err(BINDING_CHANGED);
+        }
+        if !permissions::decision::current_revision(revision, update.revision) {
+            return Err(CONFLICT);
+        }
+        revision = permissions::decision::next_revision(revision).ok_or(BAD_DATA)?;
+        participating = update.participating;
+        let value = doc! {"_id": id, "participating": participating, "revision": revision};
+        save_revision(app, PARTICIPATION, id, update.revision, value).await?;
+    }
+    Ok(Json(Participation {
+        github_id: binding.github_id,
+        participating,
+        revision,
+    }))
+}
+
+#[utoipa::path(get, path = "/api/v1/account/leaderboard", operation_id = "readMyLeaderboardPreference",
+    security(("BrowserSession" = [])),
+    responses((status = 200, body = Participation, description = "Participation for the bound GitHub account"),
+        (status = 401, description = "Browser sign-in required"), (status = 409, description = "Missing or changed account binding")))]
+// verus-boundary 8f6a46efe3d665d0ff321a015c20a7db22ff5c34ed1027c857d7b2656b41bdde Return the private Axum browser read with Cache-Control no-store.
+pub(super) async fn read_participation(State(app): State<App>, h: HeaderMap) -> impl IntoResponse {
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        participation(&app, &h, None).await,
     )
+}
+
+#[utoipa::path(put, path = "/api/v1/account/leaderboard", operation_id = "updateMyLeaderboardPreference",
+    security(("BrowserSession" = [])), request_body = Participation,
+    responses((status = 200, body = Participation, description = "Saved preference and requested a leaderboard refresh"),
+        (status = 401, description = "Browser sign-in required"), (status = 403, description = "Origin mismatch"),
+        (status = 409, description = "Account, binding or version changed")))]
+// verus-boundary d74cb541d50c15f55f534b3bf34528f64c6f22469ee97e5e69379624b44a620b Deserialize the Axum preference request and apply the private response cache policy.
+pub(super) async fn update_participation(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(change): Json<Participation>,
+) -> impl IntoResponse {
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        participation(&app, &h, Some(change)).await,
+    )
+}
+
+// verus-boundary 99496af323c9e0219ec8c3cbbc10f68c8ef640bff117045362bdf9177c71ed0a Register the browser settings endpoint on the Axum router.
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route(
+            "/api/v1/account/leaderboard",
+            get(read_participation).put(update_participation),
+        )
+        .route(
+            "/api/v1/admin/leaderboard/settings",
+            get(read_settings).put(update_settings),
+        )
 }
 
 pub(crate) struct HonorsChanged;
@@ -465,8 +593,12 @@ struct AuthorRanking {
     open_resolution: Option<RepresentativeSolution>,
 }
 
-// verus-boundary d51e991926d6d98d61aebf541c02da57d98e56c308e8579288641e03e1defa12 Projects BSON receipts into rankings using verified ordering, representative selection and checked author and global totals, returning the leaderboard data error on overflow.
-fn rank(mut rows: Vec<proofs::CatalogRow>, official_ids: &HashSet<String>) -> Result<Rankings> {
+// verus-boundary 5f9b4cff7242a5aeb38e2d75d6057e0c1f161adfab2ee9de0a8737fcfdfe7da3 Project proof receipts into both views using community_author on personal opt-outs and a separate official ID lookup before truncation.
+fn rank(
+    mut rows: Vec<proofs::CatalogRow>,
+    official_ids: &HashSet<String>,
+    opted_out: &HashSet<String>,
+) -> Result<Rankings> {
     rows.retain(|row| row.accepted.is_some());
     rows.sort_unstable_by(|a, b| {
         let date =
@@ -485,7 +617,7 @@ fn rank(mut rows: Vec<proofs::CatalogRow>, official_ids: &HashSet<String>) -> Re
         let highlight = RecentHighlight::from_row(&row, receipt)?;
         let id = highlight.author.github_id.parse().map_err(|_| BAD_DATA)?;
         let community = crate::catalog_policy::portal::community_author(
-            official_ids.contains(&highlight.author.github_id),
+            opted_out.contains(&highlight.author.github_id),
         );
         let author = authors.entry(id).or_default();
         author.totals = author
@@ -558,9 +690,10 @@ fn rank(mut rows: Vec<proofs::CatalogRow>, official_ids: &HashSet<String>) -> Re
             other_source_forms: author.totals.other_source_forms,
             representative: author.overall,
         };
-        if !crate::catalog_policy::portal::community_author(official_ids.contains(&entry.github_id))
-        {
-            rankings.official_entries.push(entry);
+        if official_ids.contains(&entry.github_id) {
+            rankings.official_entries.push(entry.clone());
+        }
+        if !crate::catalog_policy::portal::community_author(opted_out.contains(&entry.github_id)) {
             continue;
         }
         rankings.totals.as_mut().ok_or(BAD_DATA)?.discoverers += 1;

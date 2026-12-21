@@ -590,10 +590,10 @@ pub(crate) fn selectable_author(canonical: bool, known: bool, unique: bool) -> b
 
 /// Apply the same eligibility to every receipt and its author's row before truncation.
 #[cfg_attr(verus_keep_ghost, verus_spec(eligible => ensures
-    eligible == !selected,
+    eligible == !opted_out,
 ))]
-pub(crate) fn community_author(selected: bool) -> bool {
-    !selected
+pub(crate) fn community_author(opted_out: bool) -> bool {
+    !opted_out
 }
 
 /// Each of the three leaderboard views publishes the first hundred rows of its own ordering.
