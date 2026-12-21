@@ -180,7 +180,8 @@ export function OnlineAgentsPanel({ locale, page, onPage, sample }: {
       aria-label={copy.onlineAgents} aria-describedby={showNameHint ? 'online-agents-name-hint' : undefined}>
       {rows.map(({ row, label }) => <li key={researchSessionKey(row)}><dl>
         <ResearchAccount accountRef={row.accountRef} label={label} copy={copy} />
-        <div><dt>{copy.agentSession}</dt><dd><code>{row.session}</code></dd></div>
+        <div><dt>{copy.agentSession}</dt><dd><code>{row.session}</code></dd>
+          <dt>{copy.clientVersion}</dt><dd>{row.clientVersion ?? copy.notReported}</dd></div>
         <div><dt>{copy.stateFilter}</dt>
           <dd className={row.state === 'working' ? 'research-accepted' : undefined}>{copy[row.state]}</dd></div>
         <div><dt>{copy.renewedAt}</dt>

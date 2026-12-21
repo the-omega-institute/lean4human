@@ -678,8 +678,30 @@ mod tests {
                 .unwrap()
                 .4
         }
-        let _live = online(&a, &alice, session).await;
+        let live = online(&a, &alice, session).await;
         let _elsewhere = online(&other, &alice, session).await;
+        let mut tracker = super::super::observation::Tracker::new();
+        let tasks = ["review".to_owned()];
+        tracker.client_version = Some("0.10.3".to_owned());
+        tracker.write(&live, &tasks, None, "decision").await;
+        assert_eq!(
+            b.admin_research_presence(0, 20).await.unwrap().2[0]
+                .5
+                .as_deref(),
+            Some("0.10.3")
+        );
+        assert_eq!(
+            other.admin_research_presence(0, 20).await.unwrap().2[0].5,
+            None
+        );
+        tracker.client_version = None;
+        tracker.write(&live, &tasks, None, "decision").await;
+        assert_eq!(b.admin_research_presence(0, 20).await.unwrap().2[0].5, None);
+        tracker.client_version = Some("0.10.4".into());
+        tracker.write(&live, &tasks, None, "decision").await;
+        let _replacement = online(&b, &alice, session).await;
+        tracker.write(&live, &tasks, None, "pong").await;
+        assert_eq!(a.admin_research_presence(0, 20).await.unwrap().2[0].5, None);
         let bob = online(&b, &auth::account_key("issuer", "bob"), Uuid::new_v4()).await;
         let foreign = online(&a, &auth::account_key("other", "alice"), Uuid::new_v4()).await;
         let ticket = issue(&a, &alice, Uuid::new_v4(), Some("Alice"))
