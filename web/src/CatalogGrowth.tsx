@@ -26,17 +26,18 @@ function plotModel(days: CatalogGrowthPoint[], daily: boolean) {
   return { keys, scale, lines }
 }
 
-export function CatalogGrowth({ days, locale, children }: {
-  days: CatalogGrowthPoint[]; locale: Locale; children: ReactNode
+export function CatalogGrowth({ days, locale, children, preview }: {
+  days: CatalogGrowthPoint[]; locale: Locale; children: ReactNode; preview: boolean
 }) {
   const id = useId()
   const copy = messages(locale, 'home')
-  const [mode, setMode] = useState<typeof modes[number]>('growthTrend')
+  const [view, setMode] = useState<typeof modes[number]>('growthTrend')
+  const mode = preview ? 'growthTrend' : view
   const [selection, select] = useState<string>()
   const daily = mode === 'growthDaily'
   const last = days.length - 1
   const offset = selection ? Math.round((Date.parse(selection) - Date.parse(days[0].date)) / 86_400_000) : last
-  const index = offset < 0 || offset > last ? last : offset
+  const index = preview || offset < 0 || offset > last ? last : offset
   const day = days[index]
   const changes = trendChange(day, days[index - 1])
   const { keys, scale, lines } = useMemo(() => plotModel(days, daily), [days, daily])
@@ -60,7 +61,7 @@ export function CatalogGrowth({ days, locale, children }: {
   })
   const tickCount = Math.min(7, days.length)
   return <div className="catalog-growth">
-    <div className="growth-header">
+    {!preview && <div className="growth-header">
       <h3>{copy.growthTitle}</h3>
       <div className="growth-modes" role="group" aria-label={copy.growthView}>
         {modes.map(key => <label key={key}>
@@ -68,12 +69,12 @@ export function CatalogGrowth({ days, locale, children }: {
           {copy[key]}
         </label>)}
       </div>
-    </div>
+    </div>}
     {mode === 'growthCurrent' ? children : <div className="growth-history">
-      <div className="growth-values">
+      {!preview && <div className="growth-values">
         <time dateTime={day.date}>{selectedDate} UTC</time>
         {readout}
-      </div>
+      </div>}
       <div className="growth-plot">
         <div className="growth-drawing" aria-hidden="true">
           {scale.ticks.map(tick => <span className="growth-grid" key={tick} style={{ bottom: y(tick) }}>
@@ -123,12 +124,12 @@ export function CatalogGrowth({ days, locale, children }: {
             </span>
           })}
         </div>
-        <input className="growth-slider" type="range" min={0} max={last} step={1} value={index}
+        {!preview && <input className="growth-slider" type="range" min={0} max={last} step={1} value={index}
           aria-label={copy.growthDay} aria-valuetext={selectedDate + ' UTC'} disabled={!last}
           style={{ paddingInline: x(0) }}
-          onChange={event => select(days[event.currentTarget.valueAsNumber].date)} />
+          onChange={event => select(days[event.currentTarget.valueAsNumber].date)} />}
       </div>
-      <div className="growth-readout">
+      {!preview && <div className="growth-readout">
         <div className="growth-step">
           <button type="button" disabled={index === 0} aria-label={copy.growthPrevious} title={copy.growthPrevious}
             onClick={() => select(days[index - 1].date)}><ChevronLeft size={18} aria-hidden="true" /></button>
@@ -142,12 +143,12 @@ export function CatalogGrowth({ days, locale, children }: {
           {!daily && dailyKeys.map(key => <span key={key}>{labels[key]} <b>{number.format(day[key])}</b></span>)}
           {!daily && !changes && <span>{copy.growthOpening}</span>}
         </div>
-      </div>
-      <details className="growth-source">
+      </div>}
+      {!preview && <details className="growth-source">
         <summary>{copy.growthMethod}</summary>
         <p>{copy.growthBasis}</p>
         <p>{copy.growthDefinitions}</p>
-      </details>
+      </details>}
     </div>}
   </div>
 }
