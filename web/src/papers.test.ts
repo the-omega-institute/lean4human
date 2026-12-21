@@ -740,11 +740,26 @@ test('a failed paper read rejects before state is replaced and the same read can
   await paperRequest(path + '/withdraw', 'subject', { method: 'POST', body: '{}' })
 })
 
+test('owner balance and occupied slots are independent of the current page and never inferred from status alone', () => {
+  const slot = { id: 'older', title: 'Chapter', status: 'pending', claimed: false, deciding: false, approvals: 1, approvalThreshold: 3 }
+  const account = { papers: [], nextCursor: 'older', credits: 3, pendingLimit: 2,
+    creditBreakdown: { earned: 4, missed: 2, orcid: 1 }, pendingSlots: [slot],
+    governance: { restriction: 'normal', cases: [] } }
+  assert.deepEqual(personalPaperList.parse(account), account)
+  for (const bad of [{ credits: 4 }, { pendingLimit: 0 }, { pendingSlots: [{ ...slot, status: 'verified' }] },
+    { pendingSlots: [{ ...slot, claimed: undefined }] }, { creditBreakdown: undefined }]) {
+    assert.equal(personalPaperList.safeParse({ ...account, ...bad }).success, false)
+  }
+  assert.equal(personalPaperList.parse({ ...account, pendingSlots: [], pendingLimit: 0,
+    governance: { restriction: 'banned', cases: [] } }).pendingSlots.length, 0)
+})
+
 test('summary, detail, versions and comments decode the fields read by their respective pages', () => {
   const summary = { id: 'current', title: 'A', status: 'new-status', pointCount: 1 }
   const page = { papers: [summary], nextCursor: 'next-page' }
   assert.deepEqual(paperList.parse(page), page)
-  const personal = { ...page, credits: -1, pendingLimit: 2, governance: { restriction: 'normal', cases: [] } }
+  const personal = { ...page, credits: -1, pendingLimit: 1, governance: { restriction: 'normal', cases: [] },
+    creditBreakdown: { earned: 0, missed: 1, orcid: 0 }, pendingSlots: [] }
   assert.deepEqual(personalPaperList.parse(personal), personal)
   assert.equal(personalPaperList.safeParse({ ...personal, governance: { cases: [null] } }).success, false)
 
