@@ -580,6 +580,22 @@ pub(crate) fn top_hot<T>(rows: &mut Vec<T>) {
     rows.truncate(hot_limit());
 }
 
+/// Only unique public IDs from the candidate list or the saved selection may be submitted.
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures
+    valid == (canonical && known && unique),
+))]
+pub(crate) fn selectable_author(canonical: bool, known: bool, unique: bool) -> bool {
+    canonical && known && unique
+}
+
+/// Apply the same eligibility to every receipt and its author's row before truncation.
+#[cfg_attr(verus_keep_ghost, verus_spec(eligible => ensures
+    eligible == !opted_out,
+))]
+pub(crate) fn community_author(opted_out: bool) -> bool {
+    !opted_out
+}
+
 /// Each of the three leaderboard views publishes the first hundred rows of its own ordering.
 #[cfg_attr(verus_keep_ghost, verus_spec(ensures
     rows@ == old(rows)@.take(if old(rows)@.len() <= 100 { old(rows)@.len() as int } else { 100 }),

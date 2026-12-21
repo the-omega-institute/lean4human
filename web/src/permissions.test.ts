@@ -11,7 +11,10 @@ import {
 import { readAccountSample } from './account.ts'
 import { taskCountdown } from './paperAssignmentModel.ts'
 import { expectedSubjectHeader } from './account.ts'
-import { conditionBranches, checkManagementAccess, parsePaperSetting, requestPaperSettings, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions.ts'
+import {
+  conditionBranches, checkManagementAccess, parsePaperSetting, requestPaperSettings, requestClaimOptions,
+  requestOfficialLeaderboardSettings, requestPermissions, siteClaimValues, validClaimValue,
+} from './permissions.ts'
 
 const subject = 'user:管理'
 const signal = new AbortController().signal
@@ -337,6 +340,86 @@ test('missing, invalid or unconfirmed settings are never reported as saved', asy
   }
 })
 
+const officialSettings = {
+  revision: 2, officialIds: ['42'],
+  candidates: [{ githubId: '42', login: 'Ada' }, { githubId: '9007199254740993', login: 'Proof[bot]' }],
+}
+
+test('official settings read every candidate and the revision for the active administrator', async () => {
+  const result = await requestOfficialLeaderboardSettings(subject, signal, undefined, async (url, init) => {
+    assert.equal(url, '/api/v1/admin/leaderboard/settings')
+    assert.equal(init?.method, 'GET')
+    assert.equal(init?.body, undefined)
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.signal, signal)
+    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+    return Response.json(officialSettings)
+  })
+  assert.deepEqual(result, officialSettings)
+})
+
+test('official settings send only the observed revision and selected IDs, including removal of all accounts', async () => {
+  for (const officialIds of [['9007199254740993', '42'], []]) {
+    const confirmed = { ...officialSettings, revision: 3, officialIds: officialIds.toReversed() }
+    const change = { revision: 2, officialIds }
+    const result = await requestOfficialLeaderboardSettings(subject, signal, change, async (url, init) => {
+      assert.equal(url, '/api/v1/admin/leaderboard/settings')
+      assert.equal(init?.method, 'PUT')
+      assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+      assert.equal(new Headers(init?.headers).get('Content-Type'), 'application/json')
+      assert.deepEqual(JSON.parse(String(init?.body)), change)
+      return Response.json(confirmed)
+    })
+    assert.deepEqual(result, confirmed)
+  }
+})
+
+test('official settings retain IDs without public solutions and require the full selection on save', async () => {
+  const saved = { ...officialSettings, candidates: [officialSettings.candidates[1]] }
+  assert.deepEqual(await requestOfficialLeaderboardSettings(subject, signal, undefined, async () => Response.json(saved)), saved)
+
+  const change = { revision: 2, officialIds: ['42', '9007199254740993'] }
+  const confirmed = { ...saved, revision: 3, officialIds: ['9007199254740993', '42'] }
+  assert.deepEqual(await requestOfficialLeaderboardSettings(subject, signal, change,
+    async () => Response.json(confirmed)), confirmed)
+  await assert.rejects(requestOfficialLeaderboardSettings(subject, signal, change,
+    async () => Response.json({ ...confirmed, officialIds: ['9007199254740993'] })), /officialSettingsUnavailable/)
+})
+
+test('official settings reject ambiguous identities, missing candidate lists and invalid revisions', async () => {
+  const [ada, bot] = officialSettings.candidates
+  for (const patch of [
+    { revision: -1 }, { revision: 0.5 }, { revision: undefined }, { officialIds: ['0'] }, { officialIds: ['42', '42'] },
+    { candidates: undefined }, { candidates: [ada, ada] }, { candidates: [{ ...ada, login: ' ' }] },
+    { candidates: [ada, { ...bot, githubId: '01' }] },
+  ]) await assert.rejects(requestOfficialLeaderboardSettings(subject, signal, undefined,
+    async () => Response.json({ ...officialSettings, ...patch })), /officialSettingsUnavailable/)
+})
+
+test('official settings reject an old revision, different selection or response after cancellation', async () => {
+  const change = { revision: 2, officialIds: ['42'] }
+  for (const patch of [{ revision: 2 }, { revision: 1 }, { revision: 3, officialIds: ['9007199254740993'] }]) {
+    await assert.rejects(requestOfficialLeaderboardSettings(subject, signal, change,
+      async () => Response.json({ ...officialSettings, ...patch })), /officialSettingsUnavailable/)
+  }
+  const obsolete = new AbortController()
+  await assert.rejects(requestOfficialLeaderboardSettings(subject, obsolete.signal, undefined, async () => {
+    obsolete.abort()
+    return Response.json(officialSettings)
+  }), { name: 'AbortError' })
+})
+
+test('official settings distinguish stale edits, changed accounts and retryable failures', async () => {
+  const change = { revision: 2, officialIds: [] }
+  for (const [status, error, message] of [
+    [409, 'leaderboard_settings_conflict', 'officialSettingsConflict'], [409, 'account_changed', 'accountChanged'],
+    [400, 'invalid_official_leaderboard_ids', 'invalidOfficialIds'], [401, 'login_required', 'signInRequired'],
+    [403, 'denied', 'denied'], [503, 'unavailable', 'officialSettingsUnavailable'],
+  ] as const) await assert.rejects(requestOfficialLeaderboardSettings(subject, signal, change,
+    async () => Response.json({ error }, { status })), { message })
+})
+
 test('administrator observations bind requests to the active account and preserve confirmed zero', async () => {
   const at = '2026-12-11T12:00:00Z'
   const path = '/api/v1/admin/presence'
@@ -429,6 +512,91 @@ async function renderServer(t: test.TestContext) {
   t.after(() => vite.close())
   return vite
 }
+
+async function officialPanel(t: test.TestContext) {
+  const vite = await renderServer(t)
+  const { OfficialLeaderboardPanel } = await vite.ssrLoadModule('/src/PermissionsPage.tsx')
+  const { messages } = await vite.ssrLoadModule('/src/messages.ts')
+  const authors = Array.from({ length: 100 }, (_, i) => ({ githubId: String(1000 + i), login: 'writer' + i }))
+  const saved = { ...officialSettings, candidates: [...authors, ...officialSettings.candidates] }
+  return (locale: string, draft: string, props = {}) => renderToStaticMarkup(createElement(OfficialLeaderboardPanel, {
+    copy: messages(locale, 'permissions'), saved, ids: saved.officialIds, draft, feedback: '', ...props,
+  }))
+}
+
+test('official search finds authors beyond the top 100 by login and ID while keeping the selection visible', async t => {
+  const render = await officialPanel(t)
+  for (const [locale, add, remove, missing] of [
+    ['en', 'Add', 'Remove', 'No matching'],
+    ['zh', '添加', '移除', '未找到'],
+  ]) {
+    for (const query of ['  @PrOoF  ', '9007199254740993']) {
+      const html = render(locale, query)
+      assert.match(html, /<input[^>]*type="search"/)
+      assert.ok(html.includes('Proof[bot]') && html.includes('Ada') && !html.includes('writer0'))
+      assert.ok(html.includes(add + ' @Proof[bot]') && html.includes(remove + ' @Ada'))
+    }
+    const empty = render(locale, 'missing')
+    assert.ok(empty.includes(missing) && empty.includes('Ada') && !empty.includes('Proof[bot]'))
+    const duplicate = render(locale, 'ada')
+    assert.ok(!duplicate.includes(add + ' @Ada') && duplicate.includes(remove + ' @Ada'))
+    assert.match(duplicate, /<button[^>]*disabled[^>]*>.*(?:Selected|已选)/)
+  }
+})
+
+test('official IDs without public solutions are removable by ID and cannot be added back from search', async t => {
+  const render = await officialPanel(t)
+  for (const [locale, remove] of [['en', 'Remove'], ['zh', '移除']]) {
+    for (const candidates of [[], [officialSettings.candidates[1]]]) {
+      const saved = { ...officialSettings, candidates }
+      const selected = render(locale, '42', { saved })
+      assert.match(selected, /<code>42<\/code>/)
+      assert.doesNotMatch(selected, /@/)
+      const button = selected.match(/<button[^>]+>/g)?.find(tag => tag.includes('aria-label="' + remove + ' 42"'))
+      assert.ok(button && !button.includes('disabled'))
+      const removed = render(locale, '42', { saved, ids: [] })
+      assert.doesNotMatch(removed, /<li\b|<button[^>]*disabled/)
+    }
+  }
+})
+
+test('official settings lock search, selection and saving during a write', async t => {
+  const render = await officialPanel(t)
+  const html = render('en', 'writer0', { ids: ['9007199254740993'], feedback: 'saving' })
+  const controls = html.match(/<(?:input|button)\b[^>]*>/g) ?? []
+  assert.equal(controls.length, 4)
+  for (const control of controls) assert.match(control, /\bdisabled/)
+  assert.match(html, /aria-busy="true"/)
+})
+
+test('official settings keep failed edits for retry and require a reload after a conflict', async t => {
+  const render = await officialPanel(t)
+  const ids = ['9007199254740993']
+  for (const locale of ['en', 'zh']) {
+    const failed = render(locale, '', { ids, feedback: 'officialSaveFailed' })
+    assert.match(failed, /role="alert"/)
+    assert.ok(failed.includes('Proof[bot]'))
+    assert.doesNotMatch(failed, /<button[^>]*disabled/)
+    const conflict = render(locale, '', { ids, feedback: 'officialSettingsConflict' })
+    assert.match(conflict, /role="alert"/)
+    assert.match(conflict, /(?:Reload|重新读取)/)
+    assert.ok(conflict.includes('Proof[bot]'))
+    assert.match(conflict, /<button[^>]*disabled/)
+    const unavailable = render(locale, '', { saved: null, feedback: 'officialSettingsUnavailable' })
+    assert.match(unavailable, /role="alert"/)
+    assert.match(unavailable, /(?:Reload|重新读取)/)
+    assert.doesNotMatch(unavailable, /<input/)
+  }
+})
+
+test('reloading official settings after a conflict keeps the draft locked without claiming a write', async t => {
+  const render = await officialPanel(t)
+  const html = render('en', 'writer0', { ids: ['9007199254740993'], feedback: 'loading' })
+  assert.match(html, /role="status">Loading/)
+  assert.doesNotMatch(html, /Saving|role="alert"/)
+  assert.ok(html.includes('Proof[bot]'))
+  for (const control of html.match(/<(?:input|button)\b[^>]*>/g) ?? []) assert.match(control, /\bdisabled/)
+})
 
 test('the quota form marks invalid inputs, blocks incomplete edits and accepts equal base and cap', async t => {
   const vite = await renderServer(t)

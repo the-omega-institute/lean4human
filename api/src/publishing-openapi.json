@@ -654,7 +654,7 @@
             }
           },
           "400": {
-            "description": "Invalid, incomplete or unchanged correction fields. A Mathesis input rejection returns invalid_lean_target, path /changes/leanStatement and the original diagnostic.",
+            "description": "Invalid, incomplete or unchanged correction fields. A rejected Lean target returns invalid_lean_target, path /changes/leanStatement and a Mathesis or implication scope diagnostic.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1203,7 +1203,7 @@
         "properties": {
           "error": {"type": "string", "const": "invalid_lean_target"},
           "path": {"type": "string", "const": "/leanStatement", "description": "JSON Pointer within the submitted or saved publication content."},
-          "diagnostic": {"type": "string", "description": "The original diagnostic from the pinned Mathesis target checker."}
+          "diagnostic": {"type": "string", "description": "The original Mathesis target diagnostic or an ambiguous equivalence offset in Unicode characters from the generated target body. Group the implication explicitly as h → (P ↔ Q) or (h → P) ↔ Q."}
         },
         "required": ["error", "path", "diagnostic"],
         "additionalProperties": false

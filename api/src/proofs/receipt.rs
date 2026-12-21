@@ -3088,7 +3088,7 @@ fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     Ok((plan, receipt, hash(&log)))
 }
 
-// verus-boundary a0c3e319922422053a1ab8456a945b8e5e28bd1e051a1b8a849b8b8d324aa765 Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
+// verus-boundary 49620d57df560b840ae489ec27481bd2a0d7b7a1bb92437ca19ae478613cd335 Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
 fn check_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -3160,7 +3160,10 @@ fn check_archive(
     }
     let verdict = &receipt.receipt;
     let comparison = &receipt.comparison;
-    let compiler_only = identity.harness_revision == crate::provisioning::COMPILER_CHECKER;
+    let compiler_only = matches!(
+        migration_checker(&identity.harness_revision),
+        policy::Checker::Compiler | policy::Checker::SerializedPublisher
+    );
     if receipt.schema != SCHEMA
         || !policy::kernel_evidence(policy::KernelReceipt {
             target_bound: receipt.target == shard.id
@@ -3429,6 +3432,10 @@ mod availability_tests {
                 json!("Check the submitted proof against the fixed target");
             assert_eq!(
                 check(&compiled, crate::provisioning::COMPILER_CHECKER),
+                Ok(())
+            );
+            assert_eq!(
+                check(&compiled, crate::provisioning::SERIALIZED_PUBLISHER),
                 Ok(())
             );
             assert_eq!(check(&jobs, CHECKER), Err(UPLOAD_UNAVAILABLE));

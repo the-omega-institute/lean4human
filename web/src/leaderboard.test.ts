@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { dirname } from 'node:path'
 import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import { outsideBoardCounts, proofTotals, representativeTitle, watchLeaderboard, type Leaderboard, type LeaderboardState } from './leaderboard.ts'
 import { edgeSummaryText, shownEdges } from './knowledgeEdges.ts'
 import enEdges from './messages/en/knowledgeEdges.json' with { type: 'json' }
@@ -240,6 +244,45 @@ test('reads overall ranks, localized representatives, recent highlights and tota
   assert.equal(representativeTitle({ ...representative, titleZh: undefined }, 'zh'), 'A first solution')
   assert.equal(representativeTitle({ ...representative, titleEn: undefined }, 'en'), '首个解答')
   assert.equal(representativeTitle({ problemId: representative.problemId, verdict: 'disproved' }, 'zh'), representative.problemId)
+})
+
+test('accepts official accounts separately from community rankings', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const official = { githubId: '99', login: 'lean4human[bot]', acceptedSolutions: 4, formalizations: 2, openResolutions: 1, representative }
+  const snapshot = { ...full, officialEntries: [official] }
+  const events = observation()
+  const initial = events.take()
+  const board = watchLeaderboard(events.publish, async () => Response.json(snapshot))
+  t.after(board.stop)
+  assert.deepEqual(await initial, { snapshot, status: 'ready' })
+})
+
+test('only the community ledger shows ranks and the official section requires entries', async t => {
+  const vite = await createServer({
+    root: dirname(import.meta.dirname), configFile: false, envDir: false,
+    server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => vite.close())
+  const { DiscovererLedger } = await vite.ssrLoadModule('/src/LeaderboardPage.tsx')
+  const { messages } = await vite.ssrLoadModule('/src/messages.ts')
+  const author = { githubId: '99', login: 'Lin', acceptedSolutions: 4, formalizations: 2, openResolutions: 1, representative }
+  for (const locale of ['en', 'zh']) {
+    const copy = messages(locale, 'leaderboard')
+    const render = (official: boolean, officialEntries = [author]) => renderToStaticMarkup(createElement(DiscovererLedger,
+      { snapshot: { ...full, officialEntries }, locale, copy, official }))
+    const community = render(false)
+    assert.ok(community.includes('>' + copy.rank + '</th>'))
+    assert.match(community, /<tbody><tr><td>1<\/td><th scope="row">/)
+    const separate = render(true)
+    assert.ok(!separate.includes('>' + copy.rank + '</th>'))
+    assert.match(separate, /<tbody><tr><th scope="row">/)
+    assert.ok(separate.includes('/contributors/99') && separate.includes('Lin') && !separate.includes('/contributors/17'))
+    assert.ok(separate.includes(locale === 'zh' ? '首个解答' : 'A first solution'))
+    assert.equal(render(true, []), '')
+    const both = full.entries!
+    assert.match(render(false, both), /<tbody><tr><td>1<\/td>.*\/contributors\/17/)
+    assert.match(render(true, both), /<tbody><tr><th scope="row">.*\/contributors\/17/)
+  }
 })
 
 test('representative titles trim text and skip blank translations in either locale', () => {

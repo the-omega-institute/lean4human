@@ -138,15 +138,18 @@
 
 ## 按被接纳的首解题数比较贡献者
 
+- 组织管理员可在后台按 GitHub 用户名（忽略大小写）或数字 ID 搜索全部公开首解作者，选择或移除官方账号。拒绝重复、无效、新增非候选和过期版本，保留已撤题作者的移除入口。名单仅按已保存的稳定 ID 在官方区 `officialEntries` 单列作品和署名，无名次。保存触发刷新，增删名单不改变社区排名。
+- 已绑定 GitHub 的用户可在个人账户退出或恢复社区首解排名。按 GitHub 数字 ID 保存，默认参加。浏览器接口 `/api/v1/account/leaderboard` 只允许本人读取和同源条件写入，换号、绑定变化或版本冲突须重读。保存触发榜单刷新，退出者在截前百前从社区总榜和分类榜剔除，也不计入最近首解和社区总计。官方作者自行选择是否参加，退出后保留官方展示。作品、署名、个人记录、全站命题账本、论文榜和机构榜保持原义。[验收 #1876](https://github.com/the-omega-institute/lean4human/issues/1876)
+
 `lean4human/proof-contributor-leaderboard`
 
 - 访客可以从中英文主导航打开贡献者排行榜。每道公开题给首个通过验证并合入题仓受保护 main 的证明或否证作者计一分，以 GitHub 数字 ID 归属。首证作者和有写权限的人可以继续提交数学更新；更新记入验证历史，同题的首解归属和分数保持固定。
 - 桌面并排展示两个榜，窄屏上下排列。每榜独立展示本类首解题数大于零的前 100 位贡献者，同一人可以同时入围。名次从 1 开始，按本类题数降序、GitHub 数字 ID 升序排列，显示用户名和本类题数。两个榜共用更新时间，各自显示空榜提示。题目详情链接首解的原 PR 和合入提交。[双榜路线图 #297](https://github.com/the-omega-institute/lean4human/issues/297)
-- 榜单仅按已发布题目的 5 类主 `SourceForm` 确定首解的 `HonorCategory`。「原文已证」（`proved-in-source`）归入原文已证榜，「猜想」（`conjecture`）和「开放问题」（`open-question`）归入猜想或开放问题榜。每题最多计入一榜一次。单独选「定义」（`definition`）或「其他」（`other`）的首解计入明确的其他形式。缺少主形式或并存多个主形式时计作待归类。补充描述标签不参与首解计分。v1 的 `uncategorized` 继续返回双榜以外的合计，新增子集计数及逐题标记供界面细分。读取缺少拆分信息的旧快照时展示合计。各榜分别从全部贡献者中取前 100 人。公开 v1 接口同时提供两个分类榜和原有总榜数据。下一次快照使用最新表述。[原文分类 #272](https://github.com/the-omega-institute/lean4human/issues/272)
+- 榜单仅按已发布题目的 5 类主 `SourceForm` 确定首解的 `HonorCategory`。「原文已证」（`proved-in-source`）归入原文已证榜，「猜想」（`conjecture`）和「开放问题」（`open-question`）归入猜想或开放问题榜。每题最多计入一榜一次。单独选「定义」（`definition`）或「其他」（`other`）的首解计入明确的其他形式。缺少主形式或并存多个主形式时计作待归类。补充描述标签不参与首解计分。v1 的 `uncategorized` 继续返回双榜以外的合计，新增子集计数及逐题标记供界面细分。读取缺少拆分信息的旧快照时展示合计。各榜分别从社区贡献者中取前 100 人。公开 v1 接口同时提供两个分类榜和原有总榜数据。下一次快照使用最新表述。[原文分类 #272](https://github.com/the-omega-institute/lean4human/issues/272)
 - 网站在服务启动时生成贡献榜快照。启用 Redis 时，已确认的首解和相关编辑触发跨副本更新。每个 UTC 十分钟窗口还会校准，无人访问时也会更新。页面打开后立即取榜，此后通过 `/api/v1/leaderboard/live` 接收成功发布的新快照，重连时取得当前值。显示最近成功快照的时间。刷新失败时保留上次榜单和时间，提示读者可以重试。成功读取零条记录时显示空榜。[路线图 #252](https://github.com/the-omega-institute/lean4human/issues/252)
 
 - 英文和中文分类榜的贡献者行可打开本分类的一道代表题，显示可读的本地化题名、已验证的证明或否证以及核验时间。从该作者在本类的题中按回执时间降序、题号升序挑选。旧快照缺少代表题时仍显示上榜人数与题数，访客在当前题页核对原 PR 和运行。[代表作 #503](https://github.com/the-omega-institute/lean4human/issues/503)
-- 同一份公开榜快照与 `/api/v1/leaderboard/live` 推送向后兼容地补充全站最近 3 条已验证首解焦点（`recentHighlights`）、截断前全站诚实总计（`totals`，含总铭刻发现者、已接纳首解、原文已证、开放问题及未分类首解，由 Verus 守恒证明），以及总榜每行的可选代表作（`entries[].representative`），使仅有未分类首解的发现者也可在荣耀殿堂被诚实呈现并直达作品。榜单页另通过匿名直读 `GET /api/v1/papers` 展示近期公开论文轮次，独立于贡献榜快照。[荣耀与故事路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521)
+- 同一份公开榜快照与 `/api/v1/leaderboard/live` 推送向后兼容地补充社区最近 3 条已验证首解焦点（`recentHighlights`）、截断前社区总计（`totals`，含总铭刻发现者、已接纳首解、原文已证、开放问题及未分类首解，由 Verus 守恒证明），以及总榜每行的可选代表作（`entries[].representative`），使仅有未分类首解的发现者也可在荣耀殿堂被诚实呈现并直达作品。榜单页另通过匿名直读 `GET /api/v1/papers` 展示近期公开论文轮次，独立于贡献榜快照。[荣耀与故事路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521)
 - 荣耀殿堂的总览和论文分区在浏览器确认登录后，单独从本人荣耀接口读取投稿、接纳、获采纳纠错、独立核验、成立异议和论文积分，可直达本人活动明细。会话重查、换号或退出时隐藏旧数据。个人读取失败不影响公开轮次和首解榜，个人统计不进入公开快照或推送。[论文参与与积分 #1280](https://github.com/the-omega-institute/lean4human/issues/1280)
 - 荣耀殿堂的[公开论文贡献榜 #1314](https://github.com/the-omega-institute/lean4human/issues/1314)通过匿名 `GET /api/v1/paper-contributors` 查询。默认按已采纳清单（`sort=accepted`），还可按已核定的四种知识关系总数（`edges`）或获采纳的公开纠错数（`corrections`）分别排名。仅展示本项大于零的贡献者，同分共享名次（1、1、3），按完整论文代号稳定排列。每页 20 条，`offset` 默认 0，按响应的 `nextOffset` 读取下一页，末页为 null。总人数和名次按当次全部合格记录计算。
 - `GET /api/v1/paper-contributors/{alias}` 按完整公开代号读取同口径的贡献总数及分页证据。整理可直达被采纳版，纠错可直达原评论和采纳版。缺少公开成果返回 404。胜出决定只计一次，已核验、建题中、已完成和建题暂停仍算采纳。站内关联和新题需要对应题号当前就绪，外部复用和推导按同版执行回执核定。原评论属于直接前版且两版均允许公开时，按原评论 ID 给提出者计一次。没有公开代号的历史记录、递归树节点、私人积分和盲审活动不入榜。两接口均为 `no-store`，公开资格变化在下一次读取生效。[设计和故障恢复](../docs/architecture.zh.md#paper-contributor-queries)
@@ -205,7 +208,8 @@
 
 首次访问默认英文，可选择简体中文；URL 指定语言，浏览器记住选择。
 
-- 题库、故事页、账号页及 OAuth 返回保留所选语言。语言切换保留当前页面及已打开的助手。
+- 题库、故事页、关于我们页、账号页及 OAuth 返回保留所选语言。语言切换保留当前页面及已打开的助手。
+- 全站页脚的“关于我们”打开 `/{locale}/about`。访客可直接分享或刷新页面，了解 Lean4Human，并访问 ChronoAI、trureturing 数学图谱、书库、直播和 The Omega Institute 的 GitHub 组织。阅读介绍无需连接这些外站。
 - 题库、题目详情、故事页、公开贡献者档案页（`/{locale}/contributors/{githubId}`）及账号页使用带语言前缀的可分享路径。故事页的路径为 `/{locale}/story`。直达、刷新及前进后退保留目的页。已有的题库与账号片段式书签会转到相应的新路径。已移除页面跳转到同语言题库。
 - 开发协作和仓库 Agent 回复默认使用简体中文。安装后，AGENTS.md 和 CLAUDE.md 均打开简体中文指南，指南链接到英文版。增加语言只需登记代码及翻译资源，无需增加业务分支。
 
@@ -224,6 +228,7 @@
 - 首次发布需要题名、数学原文和 Lean 陈述。请求只提交已保存的版本号。服务端冻结该版本的题名、原文、来源、假设和 Lean 陈述，同时记录发布者和永久题号。冻结 Lean 输入格式，完整文件保持原字节，封闭 Prop 表达式生成确定的 `wishpool_target_prop` 模块。
 - 具有 `problem.publish` 权限的部署组织管理员可先归档无人投稿的题目。用管理员详情的内部 ID 调用 `POST /api/v1/admin/problems/{id}/archive`，请求示例为 `{"revision":3,"repositoryId":"1234567","archived":true}`。只允许已就绪题仓的原准入合并 PR，尚未生成首稿的题仓须无 PR。发现其他 PR、站内证明或否证活动、待处理投稿或无法核实身份时停止归档。中断在 `archiving` 时可重送原请求。返回 `archived` 后原题退出公开目录，仓库原址只读，资料及历史保留。用当前版本向同一接口提交 `archived: false` 可恢复原来的发布状态和仓库写入。如需重新发题，按已有流程另建新题。[验收 #1183](https://github.com/the-omega-institute/lean4human/issues/1183)
 - 首次发布在冻结草稿、分配题号及请求建仓之前，使用固定版本的 Mathesis 检查实际要写入 GitHub 的 `Target.lean` 字节。检查失败时返回 HTTP 400，包含 `invalid_lean_target` 和验证器的原始诊断。管理员可以编辑草稿后重新提交。[发布前检查 #68](https://github.com/the-omega-institute/lean4human/issues/68)
+- 首次发布、论文建题和准入前替换目标时，在 Mathesis 检查通过后检查目标体。同一绑定体、同一层内的蕴含后接等价式时，作者须用括号明确写成 `h → (P ↔ Q)` 或 `(h → P) ↔ Q`。含歧义的输入返回 HTTP 400、`invalid_lean_target`、字段路径和等价符号在目标体内的字符偏移。系统不改写命题。已发布请求按原主体、幂等键和内容摘要重放。[前提范围 #1894](https://github.com/the-omega-institute/lean4human/issues/1894)
 - 各学科共用命题仓名格式。首次发布时，服务端从草稿 ObjectId 生成 UTC 日期时间与至少四位的十六进制短尾码，冻结英文命题短句和完整题号。新短句采用 PascalCase，以大写英文字母开头，仅含 ASCII 字母和数字，长 1 至 63 个字符。例如 `AddingZeroPreservesEveryNat`。题名过长时由发布者用完整英文单词改写，既有题号和原请求重放沿用原拼写。发生碰撞时原子延长尾码。并发发起或重启后重送同一草稿版本，均读取该草稿原来的题号。公开查询仅接受正式题号。
 - 管理员可用 `POST /api/v1/admin/problems/{id}/recover` 按原 BSON ObjectId 从已编号发布记录的检查点继续建仓。请求无需提交编辑版本。
 - 录入者可按原论文批量收录问题及猜想，保留原文分类、已知解答及作者，复用已收录的同一命题。独立评审核对完整证明或否证与本站精确命题及引文角色，读者在「未收录解答」下可排除已登记完整解答的题。管理员在题仓 PR 引用 trureturing 对应声明，读者可分别核对文献与本站回执。[录入技能](../.agents/skills/import-open-problems/SKILL.md)
@@ -234,6 +239,7 @@
 - 来源审核用至少 100 个 UTF-8 字节说明如何覆盖完整命题。每条的八项数学理由各自去除首尾空白后至少 30 个 UTF-8 字节。Mathesis 退回时，主站返回 HTTP 400 和原诊断，能定位到字段时附 JSON Pointer。退回保留原题号和冻结坐标。[审核诊断 #1205](https://github.com/the-omega-institute/lean4human/issues/1205)
 - 管理员可按站点登记的语言保存题名、陈述、假设、来源、引文和原文定位的译文，并按所选语言预览已保存草稿。
 - 已编号命题可按当前版本修正显示题名、译文、标签和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
+- 已准入的 Lean 目标和原文含义不同时，原回执、结论和署名仅对应原冻结目标。按归档条件处理无人投稿的错题。受保护的旧题保留原号与历史，用题名、双语题面和引文标出勘误、适用范围与原报告。修订后的不同命题沿新题流程独立审核准入，链接原报告和旧题仓。准入后在仍公开的旧题补上新题链接。读者可分别核对两个目标的摘要与各自的回执。[已准入命题勘误 #1895](https://github.com/the-omega-institute/lean4human/issues/1895)
 - 草稿可保存未填完的资料。首次发布和已编号题元数据修订要求在原文已证、猜想、开放问题、定义、其他五种规范形式中明确一项，可以附加描述性标签。论文自动建题从已审条目继承形式，内层材料显式填写时须与外层一致，冲突在投稿时给出。对既有编号的相同请求重放继续返回原回执。首次发布要求填写出处、假设、目标类型、作者、原文位置、既有成果归功、中英文题名、陈述和用途，以及 Lean 输入。发布时冻结这些资料，使用正式题号建仓。站点写入原稿和固定的 Lean 文件后，自动用真实原稿提交及其摘要登记目标。恢复须核对对应冻结版本的字节，已准入的命题代码保持冻结。[发布登记路线图](https://github.com/the-omega-institute/lean4human/issues/205)
 
 - 题目已登记且还未受理来源审核时，具备 `problem.publish` 的调用者可用当前版本、原稿提交和 Lean 摘要校正双语题名、题面、假设、来源说明、价值说明、归功或 Lean 目标。请求只需提供要改的文字字段。显示题名已正确时，只要冻结题名仍有差异，或旧稿尚未显示已登记的中文题名，仍可提交同值校正。仅校正题名时保留 Lean 文件字节及摘要。归功可指定文献类别 `open-question` 或 `written-result`，省略时沿用原类别。替换 Lean 时沿用原输入格式，并用首次发布的 Mathesis 检查校验实际文件字节。门户先保存请求，再用 GitHub App 提交新原稿和准备 README。替换 Lean 时一并提交目标文件。门户将待审登记指向新提交。正式题号和题仓保留，旧稿和旧 Lean 文件仍可按原 Git 提交查阅。[原稿校正 #355](https://github.com/the-omega-institute/lean4human/issues/355) · [类别校正 #549](https://github.com/the-omega-institute/lean4human/issues/549#issuecomment-7556315476) · [冻结目标修订 #615](https://github.com/the-omega-institute/lean4human/issues/615) · [说明字段校正 #639](https://github.com/the-omega-institute/lean4human/issues/639)
