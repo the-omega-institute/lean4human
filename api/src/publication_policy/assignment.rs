@@ -164,13 +164,15 @@ pub(crate) enum Standing {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == 0 <==> standing is Banned,
-    r == 2 <==> standing is Normal && credits >= 3,
     r == 1 <==> standing is Downgraded || (standing is Normal && credits < 3),
+    standing is Normal && credits >= 3 ==> r as int ==
+        if 1 + credits as int / 3 > i32::MAX { i32::MAX as int }
+        else { 1 + credits as int / 3 },
 ))]
 pub(crate) fn submission_limit(standing: Standing, credits: i64) -> i32 {
     match standing {
-        Standing::Normal if credits >= 3 => 2,
-        Standing::Normal | Standing::Downgraded => 1,
+        Standing::Normal => (1 + credits.max(0) / 3).min(i32::MAX as i64) as i32,
+        Standing::Downgraded => 1,
         Standing::Banned => 0,
     }
 }
@@ -185,7 +187,7 @@ verus! {
         let normal = submission_limit(Standing::Normal, credits);
         let downgraded = submission_limit(Standing::Downgraded, credits);
         let banned = submission_limit(Standing::Banned, credits);
-        assert(normal == (if reward == 0 { 1i32 } else { 2i32 }));
+        assert(normal as int == 1 + (2 + reward as int) / 3);
         assert(downgraded == 1 && banned == 0);
     }
 

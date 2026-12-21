@@ -359,7 +359,7 @@
   "mine": "My papers",
   "balance": "Available submission slots {available} / {limit}",
   "slotsFull": "All slots are in use. Each round below frees its slot once it leaves both initial review and adjudication.",
-  "slotRules": "Inventories and tree sections share slots. Accounts in good standing have one slot, or two at 3 or more net credits. A downgrade limits submissions to one slot. A ban leaves none.",
+  "slotRules": "Inventories and tree sections share slots. Accounts in good standing have one slot plus one more for every 3 net paper credits. For example, 6 credits give you 3 slots. A downgrade limits submissions to one slot. A ban leaves none.",
   "slotVotes": "Support {votes} / {required}",
   "waitingClaim": "Waiting for an independent reviewer to claim the round",
   "waitingReport": "Claimed, awaiting a review report",

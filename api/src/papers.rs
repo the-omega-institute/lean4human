@@ -1152,11 +1152,68 @@ async fn read(
     }
     Ok(Json(data))
 }
-// verus-boundary a2ffe7acb064b0e7a7f611b4bb16262cb9bb3650b530b9b052466e07290a1520 Reads the caller's indexed slots in the admission range and projects only the live claim flag, decision phase and public review counts.
+
+// verus-boundary 4f48033c31e4556b57c8881623cfb9a68d271e3a7df889d0680b02dcb121b3f6 Builds the MongoDB filter for reviewable slots in the account's verified submission_limit range.
+fn pending_filter(owner: &str, limit: i32) -> Document {
+    doc! {"owner":owner,"status":{"$in":community::REVIEWABLE.to_vec()},
+    "slot":{"$gte":0,"$lt":limit}}
+}
+
+// Skip occupied slots without sending the whole inventory for each one. The
+// unique index still arbitrates races. Callers resolve replays and conflicts.
+// verus-boundary 008a6bad07ffaec60f217f0ba7934f2c8eadb5f91495901b8ea1c2bb726b724b Reads occupied MongoDB slots and attempts an indexed insert within the verified submission_limit, checking duplicate keys against concurrent writers.
+async fn insert_pending(
+    c: &Collection<Document>,
+    owner: &str,
+    limit: i32,
+    row: &mut Document,
+) -> Result<bool> {
+    let mut occupied = HashSet::new();
+    if limit > 1 {
+        let mut slots = c
+            .find(pending_filter(owner, limit))
+            .projection(doc! {"_id":0,"slot":1})
+            .await?;
+        while let Some(slot) = slots.try_next().await? {
+            occupied.insert(slot.get_i32("slot").map_err(|_| DATA)?);
+        }
+    }
+    for slot in 0..limit {
+        if occupied.contains(&slot) {
+            continue;
+        }
+        row.insert("slot", slot);
+        match c.insert_one(&*row).await {
+            Ok(_) => return Ok(true),
+            Err(e) if store::duplicate_key(&e) => {
+                if slot + 1 == limit {
+                    break;
+                }
+                // Only a competing submission taking this slot warrants another insert.
+                let mut taken = pending_filter(owner, limit);
+                taken.insert("slot", slot);
+                taken.insert(
+                    "inventoryKey",
+                    doc! {"$ne":row.get_str("inventoryKey").map_err(|_| DATA)?},
+                );
+                if c.find_one(taken)
+                    .projection(doc! {"_id":1})
+                    .await?
+                    .is_none()
+                {
+                    break;
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(false)
+}
+
+// verus-boundary b58f93b91aa16cefa08a33e2853a658629f98bb1395720eaa6e6b4be4781cbd2 Reads the caller's indexed slots in the admission range and projects only the live claim flag, decision phase and public review counts.
 async fn pending_slots(c: &Collection<Document>, owner: &str, limit: i32) -> Result<Vec<Value>> {
     let mut rows = c.aggregate([
-        doc! {"$match":{"owner":owner,"status":{"$in":community::REVIEWABLE.to_vec()},
-            "slot":{"$gte":0,"$lt":limit}}},
+        doc! {"$match":pending_filter(owner, limit)},
         doc! {"$sort":{"slot":1}},
         doc! {"$project":{"title":1,"status":1,"approvals":1,"approvalThreshold":1,"decisionSlot":1,
             "deciding":{"$eq":[{"$ifNull":["$decisionWork",""]},"select"]},
@@ -1220,7 +1277,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state with the original contentLicense, null when no grant was recorded"),(status=400,description="Missing or invalid contentLicense confirmation, or an invalid inventory. For inventory field errors, use path (JSON Pointer) and diagnostic to correct the submitted field."),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary b5f7b8968edeb42c85757b3d09659b2e40606e397bb4da42cc51eb11017c80a8 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary 31ee981f2c13891a958f49aa37d7701b709e86dbdb6b241e345fa46d40e15568 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -1344,35 +1401,27 @@ async fn submit(
     {
         return Err(ApiError(StatusCode::CONFLICT, "paper_version_exists"));
     }
-    for slot in 0..limit {
-        row.insert("slot", slot);
-        match c.insert_one(&row).await {
-            Ok(_) => {
-                summer::tracing::info!(event = "paper_version_submitted", round_id = %id(&row)?,
-                    approval_threshold = community::threshold(&row)?, points = input.points.len());
-                return submission_receipt(&a, &row)
-                    .await
-                    .map(IntoResponse::into_response);
-            }
-            Err(e) if store::duplicate_key(&e) => {
-                if let Some(own) = c
-                    .find_one(doc! {"owner":&owner,"inventoryKey":&key})
-                    .await?
-                {
-                    return submission_receipt(&a, &own)
-                        .await
-                        .map(IntoResponse::into_response);
-                }
-                if c.find_one(doc! {"active":true,"sourceSha256":&input.source_sha256})
-                    .projection(doc! {"_id":1})
-                    .await?
-                    .is_some()
-                {
-                    return Err(ApiError(StatusCode::CONFLICT, "paper_version_exists"));
-                }
-            }
-            Err(e) => return Err(e.into()),
-        }
+    if insert_pending(c, &owner, limit, &mut row).await? {
+        summer::tracing::info!(event = "paper_version_submitted", round_id = %id(&row)?,
+            approval_threshold = community::threshold(&row)?, points = input.points.len());
+        return submission_receipt(&a, &row)
+            .await
+            .map(IntoResponse::into_response);
+    }
+    if let Some(own) = c
+        .find_one(doc! {"owner":&owner,"inventoryKey":&key})
+        .await?
+    {
+        return submission_receipt(&a, &own)
+            .await
+            .map(IntoResponse::into_response);
+    }
+    if c.find_one(doc! {"active":true,"sourceSha256":&input.source_sha256})
+        .projection(doc! {"_id":1})
+        .await?
+        .is_some()
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "paper_version_exists"));
     }
     Err(ApiError(
         StatusCode::TOO_MANY_REQUESTS,

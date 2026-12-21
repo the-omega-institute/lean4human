@@ -1843,12 +1843,12 @@ async fn tree_rechecks_changed_premises_and_ancestors_but_keeps_a_citing_sibling
     for node in ["three", "eight", "eleven", "root"] {
         first[node] = verify(5, node).await;
     }
-    let balances = async |expected: i64| {
+    let balances = async |credits: i64, limit: i64| {
         for who in ["local-revision-owner", "alice", "bob", "charlie"] {
-            assert_eq!(personal_balance(&app, who).await, (expected, 2), "{who}");
+            assert_eq!(personal_balance(&app, who).await, (credits, limit), "{who}");
         }
     };
-    balances(4).await;
+    balances(4, 2).await;
     let before = read(5, "three").await;
     assert_eq!(before["points"][0]["assumptions"], "n is natural");
     premise["assumptions"] = json!("n is a positive natural");
@@ -1860,12 +1860,12 @@ async fn tree_rechecks_changed_premises_and_ancestors_but_keeps_a_citing_sibling
     assert_eq!(submit(7, "root", 409).await["error"], "paper_child_pending");
     assert_eq!(get(7, "eight", 200).await["id"], first["eight"]);
     assert_eq!(submit(7, "eight", 200).await["id"], first["eight"]);
-    balances(4).await;
+    balances(4, 2).await;
     assert_ne!(verify(7, "three").await, first["three"]);
     assert_eq!(submit(7, "root", 409).await["error"], "paper_child_pending");
     assert_ne!(verify(7, "eleven").await, first["eleven"]);
     assert_ne!(verify(7, "root").await, first["root"]);
-    balances(7).await;
+    balances(7, 3).await;
     assert_eq!(read(5, "three").await, before);
     assert_eq!(
         read(7, "three").await["points"][0]["assumptions"],
@@ -3807,6 +3807,32 @@ async fn personal_balance(app: &App, who: &str) -> (i64, i64) {
 }
 
 #[test]
+fn pending_limit_grows_with_net_credits_and_respects_restrictions() {
+    use crate::publication_policy::assignment::{submission_limit, Standing};
+
+    for (credits, expected) in [
+        (i64::MIN, 1),
+        (-1, 1),
+        (0, 1),
+        (2, 1),
+        (3, 2),
+        (5, 2),
+        (6, 3),
+        (9, 4),
+        (100, 34),
+        (i64::MAX, i32::MAX),
+    ] {
+        assert_eq!(
+            submission_limit(Standing::Normal, credits),
+            expected,
+            "{credits}"
+        );
+        assert_eq!(submission_limit(Standing::Downgraded, credits), 1);
+        assert_eq!(submission_limit(Standing::Banned, credits), 0);
+    }
+}
+
+#[test]
 fn orcid_credit_obeys_balance_bounds_and_standing() {
     use crate::publication_policy::assignment::{balance, submission_limit, Standing};
 
@@ -3847,13 +3873,13 @@ async fn orcid_credit_without_rounds_is_private_and_creates_no_honors() {
         .await
         .unwrap());
     expected["papers"]["credits"] = json!(100);
-    expected["papers"]["pendingLimit"] = json!(2);
+    expected["papers"]["pendingLimit"] = json!(34);
     let (mine, again, honors) = tokio::join!(
         personal_balance(&app, who),
         personal_balance(&app, who),
         expect(&app, M::GET, path, &user, Value::Null, 200)
     );
-    assert_eq!((mine, again), ((100, 2), (100, 2)));
+    assert_eq!((mine, again), ((100, 34), (100, 34)));
     assert_eq!(honors, expected);
     assert_eq!(personal_balance(&app, "other-reader").await, (0, 1));
     app.store.db.drop().await.unwrap();
@@ -3877,7 +3903,7 @@ async fn orcid_credit_keeps_legacy_and_zero_rewards_after_settings_change() {
         .unwrap();
     let id = "0000-0001-5109-3700";
     assert!(crate::orcid_store::bind(&app, &zero, id).await.unwrap());
-    assert_eq!(personal_balance(&app, "legacy").await, (100, 2));
+    assert_eq!(personal_balance(&app, "legacy").await, (100, 34));
     assert_eq!(personal_balance(&app, "zero").await, (0, 1));
 
     settings
@@ -3892,7 +3918,7 @@ async fn orcid_credit_keeps_legacy_and_zero_rewards_after_settings_change() {
     assert!(crate::orcid_store::bind(&app, &new, "0000-0002-1694-233X")
         .await
         .unwrap());
-    for (who, credits, limit) in [("legacy", 100, 2), ("zero", 0, 1), ("new", 77, 2)] {
+    for (who, credits, limit) in [("legacy", 100, 34), ("zero", 0, 1), ("new", 77, 26)] {
         assert_eq!(personal_balance(&app, who).await, (credits, limit));
         let honors = expect(
             &app,
@@ -3911,7 +3937,7 @@ async fn orcid_credit_keeps_legacy_and_zero_rewards_after_settings_change() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn orcid_credit_opens_the_second_slot_for_both_submission_modes() {
+async fn orcid_credit_opens_shared_slots_for_both_submission_modes() {
     let (app, _server) = fixture().await;
     let who = "linked-author";
     let key = auth::account_key("https://issuer.test", who);
@@ -3942,13 +3968,13 @@ async fn orcid_credit_opens_the_second_slot_for_both_submission_modes() {
     expect(&app, M::POST, PAPERS, &user, inventory('b'), 429).await;
     app.store
         .durable_collection("settings")
-        .insert_one(doc! {"_id":"paper-review","approvalThreshold":3,"orcidReward":1})
+        .insert_one(doc! {"_id":"paper-review","approvalThreshold":3,"orcidReward":4})
         .await
         .unwrap();
     assert!(crate::orcid_store::bind(&app, &key, "0000-0002-1825-0097")
         .await
         .unwrap());
-    assert_eq!(personal_balance(&app, who).await, (3, 2));
+    assert_eq!(personal_balance(&app, who).await, (6, 3));
     let honors = expect(
         &app,
         M::GET,
@@ -3958,22 +3984,30 @@ async fn orcid_credit_opens_the_second_slot_for_both_submission_modes() {
         200,
     )
     .await;
-    assert_eq!(honors["papers"]["credits"], 3);
-    assert_eq!(honors["papers"]["pendingLimit"], 2);
-    // Keep the first slot occupied while each submission path uses the second.
-    let second = create(&app, who, 'b').await;
+    assert_eq!(honors["papers"]["credits"], 6);
+    assert_eq!(honors["papers"]["pendingLimit"], 3);
+    let (second, third) = tokio::join!(create(&app, who, 'b'), create(&app, who, 'c'));
+    expect(&app, M::POST, &path, &user, node.clone(), 429).await;
+    assert_eq!(create(&app, who, 'c').await["id"], third["id"]);
     let withdraw = format!("{PAPERS}/{}/withdraw", second["id"].as_str().unwrap());
     expect(&app, M::POST, &withdraw, &user, Value::Null, 200).await;
-    let receipt = expect(&app, M::POST, &path, &user, node, 200).await;
+    let (receipt, replay) = tokio::join!(
+        expect(&app, M::POST, &path, &user, node.clone(), 200),
+        expect(&app, M::POST, &path, &user, node, 200)
+    );
+    assert_eq!(receipt["id"], replay["id"]);
     let restored = expect(&app, M::GET, &lookup, &user, Value::Null, 200).await;
     assert_eq!(restored["id"], receipt["id"]);
     let mine = expect(&app, M::GET, MINE, &user, Value::Null, 200).await;
     assert_eq!(
         mine["creditBreakdown"],
-        json!({"earned":2,"missed":0,"orcid":1})
+        json!({"earned":2,"missed":0,"orcid":4})
     );
-    assert_eq!(mine["pendingSlots"][1]["id"], receipt["id"]);
-    expect(&app, M::POST, PAPERS, &user, inventory('c'), 429).await;
+    let slots = mine["pendingSlots"].as_array().unwrap();
+    assert_eq!(slots.len(), 3);
+    assert!(slots.iter().any(|slot| slot["id"] == receipt["id"]));
+    assert!(slots.iter().any(|slot| slot["id"] == third["id"]));
+    expect(&app, M::POST, PAPERS, &user, inventory('d'), 429).await;
     app.store.db.drop().await.unwrap();
 }
 
