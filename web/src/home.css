@@ -138,83 +138,6 @@
 .home-ledger-cue { grid-area: 1 / 2; display: inline-flex; align-items: center; gap: 4px; color: var(--text-accent); font-size: .75rem; font-weight: 600; white-space: nowrap; }
 .home-ledger-discoverers:hover .home-ledger-cue { text-decoration: underline; text-underline-offset: 3px; }
 
-.ledger-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 44px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--text-accent);
-  font-size: .8125rem;
-  font-weight: 550;
-}
-.ledger-toggle:hover { color: var(--fg); }
-.ledger-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
-.home-ledger-header:has(.ledger-toggle) { flex-direction: row; align-items: center; padding-block: 4px; }
-.home-ledger-header:has(.ledger-toggle) .home-ledger-time { margin-inline-start: auto; }
-
-/* The compact legend doubles as the three catalog filters. */
-.home-ledger[data-preview] {
-  display: grid;
-  grid-template-columns: minmax(17rem, 26%) minmax(0, 1fr);
-  background: #090c10;
-}
-[data-preview] .home-ledger-header { grid-column: 1 / -1; border-bottom: 1px solid var(--line); }
-[data-preview] .home-ledger-body { grid-area: 2 / 1; grid-template-columns: 1fr; align-content: center; }
-[data-preview] .home-ledger-notice { grid-column: 1 / -1; }
-[data-preview] .home-ledger-stats { grid-template-columns: 1fr; }
-[data-preview] .home-ledger-stats li + li { border: 0; }
-[data-preview] .home-ledger-stats a, [data-preview] .home-ledger-discoverers {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding-block: 5px;
-}
-[data-preview] .home-stat-value { font-size: 1.25rem; letter-spacing: 0; color: var(--fg); }
-[data-preview] .home-ledger-stats .home-stat-label {
-  order: -1;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  color: inherit;
-  margin-right: auto;
-}
-[data-preview] .home-ledger-stats .home-stat-label::before {
-  content: '';
-  height: 7px;
-  width: 7px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 9px color-mix(in srgb, currentColor 42%, transparent);
-}
-[data-preview] .home-ledger-discoverers { border: 0; border-top: 1px solid var(--line); background: none; }
-[data-preview] .home-ledger-discoverers .home-stat-value { color: var(--text-accent); font-size: .9375rem; }
-[data-preview] .home-ledger-cue { margin-left: auto; }
-[data-preview] .home-ledger-discoverers:hover { background: var(--panel-raised); }
-@media (max-width: 960px) {
-  .home-ledger-header:has(.ledger-toggle) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 0 8px;
-    padding-block: 6px 10px;
-  }
-  .home-ledger-header:has(.ledger-toggle) .home-ledger-time { grid-column: 1 / -1; margin: 0; }
-  .ledger-toggle { grid-area: 1 / 2; }
-}
-@media (max-width: 800px) {
-  .home-ledger[data-preview] { grid-template-columns: minmax(0, 1fr); }
-  [data-preview] .home-ledger-title h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  [data-preview] .home-ledger-body { display: contents; }
-  [data-preview] .home-ledger-stats { grid-area: 2 / 1; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  [data-preview] .home-ledger-stats a { flex-direction: column; justify-content: center; padding: 12px 0 4px; gap: 4px; }
-  [data-preview] .home-ledger-stats .home-stat-label { margin: 0; gap: 6px; }
-  [data-preview] .home-ledger-discoverers { flex-wrap: wrap; padding-right: 52px; }
-  [data-preview] .home-ledger-cue { margin-left: 4px; }
-}
-
 /* Act 2 — the four acts of a discovery: four columns on desktop, two by two
    on tablets, stacked on phones. Gold diamonds mark each hand-off. */
 .home-journey { padding-block: clamp(28px, 3.5vw, 48px) 8px; }
@@ -376,8 +299,8 @@
   .home-step + .home-step::before { inset-inline-start: 24px; top: -5px; }
 }
 @media (max-width: 375px) {
-  .home-ledger:not([data-preview]) .home-ledger-stats a { padding-inline: 8px; }
-  .home-ledger:not([data-preview]) .home-ledger-stats .home-stat-value { gap: 4px; font-size: 1.25rem; }
+  .home-ledger-stats a { padding-inline: 8px; }
+  .home-ledger-stats .home-stat-value { gap: 4px; font-size: 1.25rem; }
 }
 @media (pointer: coarse) {
   .home-actions :is(.primary-button, .secondary-button), .home-vote button, .home-collections a, .home-retry, .home-sign-in, .home-ledger-total, .home-journey-links a { min-height: 44px; }

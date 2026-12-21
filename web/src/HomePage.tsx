@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ArrowRight, Award, BookOpen, ChevronDown, EyeOff, FileSearch, Pickaxe, ScanLine, ScrollText, TrendingUp, Trophy } from 'lucide-react'
+import { ArrowRight, Award, BookOpen, EyeOff, FileSearch, Pickaxe, ScanLine, ScrollText, TrendingUp, Trophy } from 'lucide-react'
 import { agentQuickstartId, pageHref } from './locale'
 import type { Locale } from './locale'
 import { OriginByline, ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
@@ -16,8 +16,8 @@ import type { HotProblem } from './hotProblems'
 import { InlineInscriptionBadge } from './DiscoveryInscription'
 import { AgentQuickstart } from './AgentQuickstart'
 import { FrontierMosaic, statusHref } from './FrontierMosaic'
-import { MathObservatory3D } from './MathObservatory3D'
 import { CatalogGrowth } from './CatalogGrowth'
+import { MathObservatory3D } from './MathObservatory3D'
 import type { BrowserAccount } from './useBrowserAccount'
 import './home.css'
 
@@ -113,14 +113,11 @@ function VerifiedExamples({ locale, proved, disproved }: {
 
 // The catalog actor publishes a snapshot every 10 minutes. Keep the last good
 // counts on screen while a newer snapshot is pending or a refresh fails.
-export function LedgerTelemetry({ locale, collapsible = false }: { locale: Locale; collapsible?: boolean }) {
+export function LedgerTelemetry({ locale, showGrowth = false }: { locale: Locale; showGrowth?: boolean }) {
   const copy = messages(locale, 'home')
   const problemCopy = messages(locale, 'problems')
   const shellCopy = messages(locale, 'shell')
   const [{ snapshot, status }, setState] = useState<CatalogOverviewState>({ snapshot: null, status: 'loading' })
-  const [expanded, setExpanded] = useState(true)
-  const canExpand = collapsible && !!snapshot?.growth
-  const preview = canExpand && !expanded
   const watcher = useRef<ReturnType<typeof watchCatalogOverview> | null>(null)
   useEffect(() => {
     const view = watchCatalogOverview(setState)
@@ -132,46 +129,41 @@ export function LedgerTelemetry({ locale, collapsible = false }: { locale: Local
   }, [])
 
   const number = new Intl.NumberFormat(locale)
-  const date = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', hourCycle: 'h23' })
+  const growth = showGrowth ? snapshot?.growth : undefined
+  const date = new Intl.DateTimeFormat(locale, showGrowth
+    ? { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', hourCycle: 'h23' }
+    : { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
   // An API that predates updatedAt still returns valid counts without a time.
   const updatedAt = snapshot?.updatedAt
   const total = snapshot ? (new Intl.PluralRules(locale).select(snapshot.totalProblems) === 'one' ? copy.ledgerTotalOne : copy.ledgerTotalOther)
     .replace('{count}', number.format(snapshot.totalProblems)) : copy.ledgerAll
-  const pending = { key: 'unprovedProblems', status: 'unproved', label: preview ? copy.growthPending : problemCopy.unproved } as const
-  const proved = { key: 'provedProblems', status: 'proved', label: preview ? copy.growthProved : problemCopy.verdictProved } as const
-  const disproved = { key: 'disprovedProblems', status: 'disproved', label: preview ? copy.growthDisproved : problemCopy.verdictDisproved } as const
-  const stats = preview ? [proved, pending, disproved] : [pending, proved, disproved]
+  const stats = [
+    { key: 'unprovedProblems', status: 'unproved', label: problemCopy.unproved },
+    { key: 'provedProblems', status: 'proved', label: problemCopy.verdictProved },
+    { key: 'disprovedProblems', status: 'disproved', label: problemCopy.verdictDisproved },
+  ] as const
   const value = (icon: ReactNode, count?: number) => <span className="home-stat-value" data-pending={count === undefined || undefined}>
     {icon}{count === undefined ? '—' : number.format(count)}
   </span>
   const retry = <button type="button" className="home-retry" onClick={() => void watcher.current?.refresh()}>{copy.retry}</button>
 
-  return <section className="home-ledger" data-preview={preview || undefined} aria-labelledby="ledger-heading" aria-busy={status === 'loading'}>
+  const mosaic = <FrontierMosaic locale={locale} overview={snapshot} variant="inline" />
+  return <section className="home-ledger" aria-labelledby="ledger-heading" aria-busy={status === 'loading'}>
     <header className="home-ledger-header">
       <div className="home-ledger-title">
         <h2 id="ledger-heading">{copy.ledgerTitle}</h2>
-        <a className="home-ledger-total" href={catalogHref(locale, allProblems)} aria-label={total}>
-          {preview && snapshot ? copy.ledgerCompact.replace('{count}', number.format(snapshot.totalProblems)) : total}
-          <ArrowRight size={14} aria-hidden="true" />
-        </a>
+        <a className="home-ledger-total" href={catalogHref(locale, allProblems)}>{total}<ArrowRight size={14} aria-hidden="true" /></a>
       </div>
       <p className="home-ledger-time">
-        {!snapshot?.growth && <span>{copy.ledgerSchedule}</span>}
-        {updatedAt && <span>{copy.ledgerUpdated} <time dateTime={updatedAt}>{date.format(new Date(updatedAt))} UTC</time></span>}
+        {!growth && <span>{copy.ledgerSchedule}</span>}
+        {updatedAt && <span>{copy.ledgerUpdated} <time dateTime={updatedAt}>{date.format(new Date(updatedAt))}{showGrowth && ' UTC'}</time></span>}
         {!snapshot && status === 'loading' && <span role="status">{copy.ledgerLoading}</span>}
       </p>
-      {canExpand && <button className="ledger-toggle" type="button" aria-expanded={expanded}
-        onClick={() => setExpanded(open => !open)}>
-        {expanded ? copy.growthCollapse : copy.growthExpand}<ChevronDown size={16} aria-hidden="true" />
-      </button>}
     </header>
     {/* Reuses this ledger's snapshot; an unavailable ledger shows its own notice instead. */}
-    {(snapshot || status !== 'error') && (snapshot?.growth
-      ? <CatalogGrowth locale={locale} days={snapshot.growth} preview={preview}
-          initialView={collapsible ? 'growthCurrent' : 'growthTrend'}>
-        <FrontierMosaic locale={locale} overview={snapshot} variant="inline" />
-      </CatalogGrowth>
-      : <FrontierMosaic locale={locale} overview={snapshot} variant="inline" />)}
+    {(snapshot || status !== 'error') && (growth
+      ? <CatalogGrowth locale={locale} days={growth}>{mosaic}</CatalogGrowth>
+      : mosaic)}
     {snapshot && status === 'delayed' && <p className="home-ledger-notice" role="status">{copy.ledgerDelayed}</p>}
     {snapshot && status === 'error' && <p className="home-ledger-notice"><span role="status">{copy.ledgerStale}</span> {retry}</p>}
     {!snapshot && status === 'error'
@@ -179,8 +171,8 @@ export function LedgerTelemetry({ locale, collapsible = false }: { locale: Local
       : <div className="home-ledger-body">
         <ul className="home-ledger-stats" aria-label={copy.browseStatus}>
           {stats.map(stat => <li key={stat.key}>
-            <a href={statusHref(locale, stat.status)} data-series={stat.key}>
-              {value(preview ? null : <TagIcon category="status" tagKey={stat.status} />, snapshot?.[stat.key])}
+            <a href={statusHref(locale, stat.status)}>
+              {value(<TagIcon category="status" tagKey={stat.status} />, snapshot?.[stat.key])}
               <span className="home-stat-label">{stat.label}</span>
             </a>
           </li>)}
@@ -324,7 +316,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
         </div>
       </div>
     </header>
-    <LedgerTelemetry locale={locale} collapsible />
+    <LedgerTelemetry locale={locale} />
     <AgentQuickstart locale={locale} />
     <DiscoveryJourney locale={locale} />
     <div className="home-directory">
