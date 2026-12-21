@@ -10,16 +10,20 @@ const modes = ['growthTrend', 'growthDaily', 'growthCurrent'] as const
 
 function plotModel(days: CatalogGrowthPoint[], daily: boolean) {
   const keys = daily ? dailyKeys : trendKeys
+  let minimum = daily ? 0 : Infinity
   let peak = 0
   for (const day of days) {
-    for (const key of keys) peak = Math.max(peak, day[key])
+    for (const key of keys) {
+      minimum = Math.min(minimum, day[key])
+      peak = Math.max(peak, day[key])
+    }
   }
-  const { top, ticks } = growthScale(peak)
+  const scale = growthScale(minimum, peak)
   const lines = daily ? [] : trendKeys.map(key => {
-    const path = growthPath(days.map(day => day[key]), top)
-    return { key, path, areaPath: growthAreaPath(path, days.length), overlap: overlapsEarlierTrend(days, key, top) }
+    const path = growthPath(days.map(day => day[key]), scale)
+    return { key, path, areaPath: growthAreaPath(path, days.length), overlap: overlapsEarlierTrend(days, key, scale.span) }
   })
-  return { keys, top, ticks, lines }
+  return { keys, scale, lines }
 }
 
 export function CatalogGrowth({ days, locale, children }: {
@@ -34,13 +38,13 @@ export function CatalogGrowth({ days, locale, children }: {
   const index = Math.min(selection ?? last, last)
   const day = days[index]
   const changes = trendChange(day, days[index - 1])
-  const { keys, top, ticks, lines } = useMemo(() => plotModel(days, daily), [days, daily])
+  const { keys, scale, lines } = useMemo(() => plotModel(days, daily), [days, daily])
   const number = new Intl.NumberFormat(locale)
   const delta = new Intl.NumberFormat(locale, { signDisplay: 'exceptZero' })
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' })
   const short = new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric', timeZone: 'UTC' })
   const x = (i: number) => dayPosition(i, days.length) * 100 + '%'
-  const y = (value: number) => 100 * value / top + '%'
+  const y = (value: number) => 100 * scale.level(value) + '%'
   const selectedDate = date.format(new Date(day.date))
   const labels = {
     provedProblems: copy.growthProved, unprovedProblems: copy.growthPending, disprovedProblems: copy.growthDisproved,
@@ -71,7 +75,7 @@ export function CatalogGrowth({ days, locale, children }: {
       </div>
       <div className="growth-plot">
         <div className="growth-drawing" aria-hidden="true">
-          {ticks.map(tick => <span className="growth-grid" key={tick} style={{ bottom: y(tick) }}>
+          {scale.ticks.map(tick => <span className="growth-grid" key={tick} style={{ bottom: y(tick) }}>
             <span>{number.format(tick)}</span>
           </span>)}
           {daily ? <div className="growth-columns">
@@ -104,7 +108,7 @@ export function CatalogGrowth({ days, locale, children }: {
             <div key={position} className={position === last ? 'growth-tip' : 'growth-cursor'} style={{ left: x(position) }}>
               {trendKeys.map((key, i) => {
                 const point = days[position]
-                const ties = trendKeys.slice(i + 1).filter(other => Math.abs(point[other] - point[key]) / top < .02).length
+                const ties = trendKeys.slice(i + 1).filter(other => Math.abs(point[other] - point[key]) / scale.span < .02).length
                 const size = (position === last ? 7 : 10) + 6 * ties
                 return <i key={key} data-series={key} style={{ bottom: y(point[key]), width: size, height: size }} />
               })}

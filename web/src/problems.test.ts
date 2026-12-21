@@ -108,13 +108,32 @@ test('day changes compare actual states and distinguish unknown opening deltas f
   assert.deepEqual(trendChange(settled, opening), { provedProblems: 1, unprovedProblems: -1, disprovedProblems: 0 })
   assert.deepEqual(trendChange(settled, settled), { provedProblems: 0, unprovedProblems: 0, disprovedProblems: 0 })
   assert.equal(dayPosition(0, 1), .5)
-  assert.deepEqual(growthScale(0), { top: 1, ticks: [0, 1] })
-  assert.equal(growthPath([0], 1), 'M500 240')
+  const empty = growthScale(0, 0)
+  assert.deepEqual(empty.ticks, [0, 1])
+  assert.equal(growthPath([0], empty), 'M500 240')
+})
+
+test('trend counts share rounded integer ticks and retain their original heights above the lower tick', () => {
+  const scale = growthScale(267, 553)
+  assert.deepEqual(scale.ticks, [200, 300, 400, 500, 600])
+  const ys = growthPath([267, 269, 553], scale).split(' C').map(s => Number(s.split(' ').at(-1)))
+  assert.deepEqual(ys.map(y => Math.round(200 + (1 - y / 240) * 400)), [267, 269, 553])
+})
+
+test('flat, near-zero and wide ranges keep all samples within distinct integer ticks', () => {
+  for (const [low, high] of [[0, 0], [1, 553], [267, 267], [500, 500], [999, 1001], [0, 1234567]]) {
+    const { ticks } = growthScale(low, high)
+    assert.ok(ticks.length >= 2 && ticks.length <= 7)
+    assert.ok(ticks[0] >= 0 && ticks[0] <= low && ticks.at(-1)! >= high)
+    assert.equal(ticks[0] === 0, low <= 1)
+    const step = ticks[1] - ticks[0]
+    assert.ok(step > 0 && ticks.every((tick, i) => Number.isInteger(tick) && tick === ticks[0] + step * i))
+  }
 })
 
 test('the glow follows the existing curve and closes at the baseline between the end samples', () => {
   for (const values of [[0], [4, 4], [4, 7, 3, 0]]) {
-    const path = growthPath(values, 8)
+    const path = growthPath(values, growthScale(0, 8))
     assert.equal(growthAreaPath(path, values.length), path + ' V240 H' + 500 / values.length + 'Z')
   }
 })
@@ -128,10 +147,10 @@ test('only a persistently overlapping upper stroke exposes the color underneath'
 })
 
 test('the same linear scale preserves independent heights and confines the curve to each day interval', () => {
-  const { top, ticks } = growthScale(8)
-  assert.deepEqual(ticks, [0, 2, 4, 6, 8])
+  const scale = growthScale(0, 8)
+  assert.deepEqual(scale.ticks, [0, 2, 4, 6, 8])
   for (const values of [[8, 7], [2, 3], [1, 1], [0, 7, 8, 2, 2, 3, 0]]) {
-    const [move, ...segments] = growthPath(values, top).slice(1).split(' C')
+    const [move, ...segments] = growthPath(values, scale).slice(1).split(' C')
     const heights = values.map(value => 240 - value * 30)
     assert.equal(Number(move.split(' ')[1]), heights[0])
     assert.equal(segments.length, values.length - 1)
