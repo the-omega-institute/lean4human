@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { expectedSubjectHeader, orcidReward, submissionQuota } from './account.ts'
+import { decimalId, publicProofAuthor } from './leaderboard.ts'
 export const claimFields = ['roles', 'groups', 'permissions'] as const
 export type ClaimField = typeof claimFields[number]
 export type FieldConditions = Partial<Record<ClaimField, string[]>>
@@ -27,6 +28,42 @@ export type AccountRuleList = typeof accountRuleLists[number]
 
 export function sameMembers(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every(subject => right.includes(subject))
+}
+
+const officialSettings = z.object({
+  revision: z.number().int().nonnegative(),
+  officialIds: z.array(decimalId),
+  candidates: z.array(publicProofAuthor),
+}).refine(({ officialIds, candidates }) => {
+  const authors = new Set(candidates.map(author => author.githubId))
+  return authors.size === candidates.length && new Set(officialIds).size === officialIds.length
+})
+export type OfficialLeaderboardSettings = z.infer<typeof officialSettings>
+export type OfficialLeaderboardChange = Pick<OfficialLeaderboardSettings, 'revision' | 'officialIds'>
+
+export async function requestOfficialLeaderboardSettings(
+  subject: string, signal: AbortSignal, change?: OfficialLeaderboardChange, request: typeof fetch = fetch,
+): Promise<OfficialLeaderboardSettings> {
+  const response = await request('/api/v1/admin/leaderboard/settings', {
+    signal, credentials: 'same-origin', cache: 'no-store', method: change ? 'PUT' : 'GET',
+    headers: { Accept: 'application/json', ...expectedSubjectHeader(subject),
+      ...(change && { 'Content-Type': 'application/json' }) },
+    body: change && JSON.stringify({ revision: change.revision, officialIds: change.officialIds }),
+  })
+  if (!response.ok) {
+    if (response.status === 409) {
+      const data = await response.json().catch(() => null)
+      if (data?.error === 'leaderboard_settings_conflict') throw new Error('officialSettingsConflict')
+      if (data?.error === 'account_changed') throw new Error('accountChanged')
+    }
+    const status: Record<number, string> = { 400: 'invalidOfficialIds', 401: 'signInRequired', 403: 'denied' }
+    throw new Error(status[response.status] ?? 'officialSettingsUnavailable')
+  }
+  const parsed = officialSettings.safeParse(await response.json())
+  signal.throwIfAborted()
+  if (!parsed.success || (change && (parsed.data.revision <= change.revision ||
+    !sameMembers(parsed.data.officialIds, change.officialIds)))) throw new Error('officialSettingsUnavailable')
+  return parsed.data
 }
 
 export type PermissionAction = {

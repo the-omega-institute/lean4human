@@ -138,15 +138,17 @@
 
 ## 按被接纳的首解题数比较贡献者
 
+- 组织管理员可在后台按 GitHub 用户名（忽略大小写）或数字 ID 搜索全部公开首解作者，选择或移除官方账号。仅按已保存的稳定 ID 分组。拒绝重复、无效、新增非候选和过期版本，保留已撤题作者的移除入口。保存触发榜单刷新，清空恢复社区排名。按账号分组后，官方区 `officialEntries` 单列作品和署名，无名次。个人记录、全站命题账本、论文榜和机构榜保持原义。[本地验收 #1869](https://github.com/the-omega-institute/lean4human/issues/1869)
+
 `lean4human/proof-contributor-leaderboard`
 
 - 访客可以从中英文主导航打开贡献者排行榜。每道公开题给首个通过验证并合入题仓受保护 main 的证明或否证作者计一分，以 GitHub 数字 ID 归属。首证作者和有写权限的人可以继续提交数学更新；更新记入验证历史，同题的首解归属和分数保持固定。
 - 桌面并排展示两个榜，窄屏上下排列。每榜独立展示本类首解题数大于零的前 100 位贡献者，同一人可以同时入围。名次从 1 开始，按本类题数降序、GitHub 数字 ID 升序排列，显示用户名和本类题数。两个榜共用更新时间，各自显示空榜提示。题目详情链接首解的原 PR 和合入提交。[双榜路线图 #297](https://github.com/the-omega-institute/lean4human/issues/297)
-- 榜单仅按已发布题目的 5 类主 `SourceForm` 确定首解的 `HonorCategory`。「原文已证」（`proved-in-source`）归入原文已证榜，「猜想」（`conjecture`）和「开放问题」（`open-question`）归入猜想或开放问题榜。每题最多计入一榜一次。单独选「定义」（`definition`）或「其他」（`other`）的首解计入明确的其他形式。缺少主形式或并存多个主形式时计作待归类。补充描述标签不参与首解计分。v1 的 `uncategorized` 继续返回双榜以外的合计，新增子集计数及逐题标记供界面细分。读取缺少拆分信息的旧快照时展示合计。各榜分别从全部贡献者中取前 100 人。公开 v1 接口同时提供两个分类榜和原有总榜数据。下一次快照使用最新表述。[原文分类 #272](https://github.com/the-omega-institute/lean4human/issues/272)
+- 榜单仅按已发布题目的 5 类主 `SourceForm` 确定首解的 `HonorCategory`。「原文已证」（`proved-in-source`）归入原文已证榜，「猜想」（`conjecture`）和「开放问题」（`open-question`）归入猜想或开放问题榜。每题最多计入一榜一次。单独选「定义」（`definition`）或「其他」（`other`）的首解计入明确的其他形式。缺少主形式或并存多个主形式时计作待归类。补充描述标签不参与首解计分。v1 的 `uncategorized` 继续返回双榜以外的合计，新增子集计数及逐题标记供界面细分。读取缺少拆分信息的旧快照时展示合计。各榜分别从社区贡献者中取前 100 人。公开 v1 接口同时提供两个分类榜和原有总榜数据。下一次快照使用最新表述。[原文分类 #272](https://github.com/the-omega-institute/lean4human/issues/272)
 - 网站在服务启动时生成贡献榜快照。启用 Redis 时，已确认的首解和相关编辑触发跨副本更新。每个 UTC 十分钟窗口还会校准，无人访问时也会更新。页面打开后立即取榜，此后通过 `/api/v1/leaderboard/live` 接收成功发布的新快照，重连时取得当前值。显示最近成功快照的时间。刷新失败时保留上次榜单和时间，提示读者可以重试。成功读取零条记录时显示空榜。[路线图 #252](https://github.com/the-omega-institute/lean4human/issues/252)
 
 - 英文和中文分类榜的贡献者行可打开本分类的一道代表题，显示可读的本地化题名、已验证的证明或否证以及核验时间。从该作者在本类的题中按回执时间降序、题号升序挑选。旧快照缺少代表题时仍显示上榜人数与题数，访客在当前题页核对原 PR 和运行。[代表作 #503](https://github.com/the-omega-institute/lean4human/issues/503)
-- 同一份公开榜快照与 `/api/v1/leaderboard/live` 推送向后兼容地补充全站最近 3 条已验证首解焦点（`recentHighlights`）、截断前全站诚实总计（`totals`，含总铭刻发现者、已接纳首解、原文已证、开放问题及未分类首解，由 Verus 守恒证明），以及总榜每行的可选代表作（`entries[].representative`），使仅有未分类首解的发现者也可在荣耀殿堂被诚实呈现并直达作品。榜单页另通过匿名直读 `GET /api/v1/papers` 展示近期公开论文轮次，独立于贡献榜快照。[荣耀与故事路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521)
+- 同一份公开榜快照与 `/api/v1/leaderboard/live` 推送向后兼容地补充社区最近 3 条已验证首解焦点（`recentHighlights`）、截断前社区总计（`totals`，含总铭刻发现者、已接纳首解、原文已证、开放问题及未分类首解，由 Verus 守恒证明），以及总榜每行的可选代表作（`entries[].representative`），使仅有未分类首解的发现者也可在荣耀殿堂被诚实呈现并直达作品。榜单页另通过匿名直读 `GET /api/v1/papers` 展示近期公开论文轮次，独立于贡献榜快照。[荣耀与故事路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521)
 - 荣耀殿堂的总览和论文分区在浏览器确认登录后，单独从本人荣耀接口读取投稿、接纳、获采纳纠错、独立核验、成立异议和论文积分，可直达本人活动明细。会话重查、换号或退出时隐藏旧数据。个人读取失败不影响公开轮次和首解榜，个人统计不进入公开快照或推送。[论文参与与积分 #1280](https://github.com/the-omega-institute/lean4human/issues/1280)
 - 荣耀殿堂的[公开论文贡献榜 #1314](https://github.com/the-omega-institute/lean4human/issues/1314)通过匿名 `GET /api/v1/paper-contributors` 查询。默认按已采纳清单（`sort=accepted`），还可按已核定的四种知识关系总数（`edges`）或获采纳的公开纠错数（`corrections`）分别排名。仅展示本项大于零的贡献者，同分共享名次（1、1、3），按完整论文代号稳定排列。每页 20 条，`offset` 默认 0，按响应的 `nextOffset` 读取下一页，末页为 null。总人数和名次按当次全部合格记录计算。
 - `GET /api/v1/paper-contributors/{alias}` 按完整公开代号读取同口径的贡献总数及分页证据。整理可直达被采纳版，纠错可直达原评论和采纳版。缺少公开成果返回 404。胜出决定只计一次，已核验、建题中、已完成和建题暂停仍算采纳。站内关联和新题需要对应题号当前就绪，外部复用和推导按同版执行回执核定。原评论属于直接前版且两版均允许公开时，按原评论 ID 给提出者计一次。没有公开代号的历史记录、递归树节点、私人积分和盲审活动不入榜。两接口均为 `no-store`，公开资格变化在下一次读取生效。[设计和故障恢复](../docs/architecture.zh.md#paper-contributor-queries)

@@ -364,6 +364,7 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .merge(votes::routes())
         .merge(publishing::routes())
         .merge(papers::routes(app.paper_trees_paused))
+        .merge(leaderboard::routes())
         .route(
             "/api/v1/admin/backups/catalog",
             get(catalog_backup::download),

@@ -127,21 +127,23 @@ function CategoryBoards({ snapshot, locale, copy }: { snapshot: Leaderboard; loc
   </div>
 }
 
-// Every discoverer, including those whose only first solutions have no source-form category.
-function DiscovererLedger({ snapshot, locale, copy }: { snapshot: Leaderboard; locale: Locale; copy: Copy }) {
-  const entries = snapshot.entries ?? []
+// Both ledgers retain the author's work. Only community entries receive a rank.
+export function DiscovererLedger({ snapshot, locale, copy, official = false }: { snapshot: Leaderboard; locale: Locale; copy: Copy; official?: boolean }) {
+  const entries = official ? snapshot.officialEntries ?? [] : snapshot.entries ?? []
+  if (official && !entries.length) return null
   const number = new Intl.NumberFormat(locale)
-  const total = snapshot.totals?.discoverers
+  const total = official ? undefined : snapshot.totals?.discoverers
   const split = entries.every(entry => entry.otherSourceForms !== undefined)
-  return <section className="honors-ledger" aria-labelledby="honors-ledger-heading">
-    <h2 id="honors-ledger-heading"><ScrollText size={17} aria-hidden="true" />{copy.ledgerTitle}</h2>
-    <p className="honors-section-note">{copy.ledgerNote}</p>
+  const heading = official ? 'honors-official-heading' : 'honors-ledger-heading'
+  return <section className={'honors-ledger' + (official ? ' honors-official' : '')} aria-labelledby={heading}>
+    <h2 id={heading}><ScrollText size={17} aria-hidden="true" />{official ? copy.officialTitle : copy.ledgerTitle}</h2>
+    <p className="honors-section-note">{official ? copy.officialNote : copy.ledgerNote}</p>
     {total !== undefined && total > entries.length && <p className="honors-section-note">
       {copy.ledgerTruncated.replace('{shown}', number.format(entries.length)).replace('{total}', number.format(total))}
     </p>}
-    {entries.length === 0 ? <p className="leaderboard-empty">{copy.ledgerEmpty}</p> : <table aria-labelledby="honors-ledger-heading">
+    {entries.length === 0 ? <p className="leaderboard-empty">{copy.ledgerEmpty}</p> : <table aria-labelledby={heading}>
       <thead><tr>
-        <th scope="col">{copy.rank}</th>
+        {!official && <th scope="col">{copy.rank}</th>}
         <th scope="col">{copy.contributor}</th>
         <th scope="col" className="ledger-breakdown-col">{copy.ledgerFormalizations}</th>
         <th scope="col" className="ledger-breakdown-col">{copy.ledgerOpen}</th>
@@ -153,7 +155,7 @@ function DiscovererLedger({ snapshot, locale, copy }: { snapshot: Leaderboard; l
         const remainder = entry.acceptedSolutions - entry.formalizations - entry.openResolutions
         const outside = outsideBoardCounts({ uncategorized: remainder, otherSourceForms: split ? entry.otherSourceForms : undefined })
         return <tr key={entry.githubId}>
-          <td>{number.format(index + 1)}</td>
+          {!official && <td>{number.format(index + 1)}</td>}
           <th scope="row">
             <FirstAuthorLogin locale={locale} author={entry} />
             <span className="ledger-breakdown-inline">{[
@@ -281,6 +283,7 @@ export function LeaderboardPage({ locale, subject }: { locale: Locale; subject: 
         {highlights.length > 0 && <Spotlight highlights={highlights} locale={locale} copy={copy} />}
         {snapshot && <CategoryBoards snapshot={snapshot} locale={locale} copy={copy} />}
         {snapshot?.entries && <DiscovererLedger snapshot={snapshot} locale={locale} copy={copy} />}
+        {snapshot && <DiscovererLedger snapshot={snapshot} locale={locale} copy={copy} official />}
         {!snapshot && status === 'loading' && <p className="leaderboard-status" role="status">{copy.loading}</p>}
       </section>
       <section id="honors-pillar-papers" className="honors-pillar" aria-labelledby="honors-pillar-papers-title" hidden={pillar === 'nodes'}>
