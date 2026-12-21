@@ -2752,75 +2752,6 @@ async fn provision(a: &App, id: ObjectId, last_saved: Document) -> Result<Respon
 #[cfg(test)]
 mod evidence_tests {
     use super::*;
-
-    #[test]
-    fn frozen_target_requires_explicit_implication_scope() {
-        let mut frozen: Frozen = serde_json::from_value(json!({
-            "title":"Scope", "statement":"Scope", "source":"Article", "assumptions":"None",
-            "leanStatement":""
-        }))
-        .unwrap();
-        for (kind, path) in [
-            (LeanInputKind::Proposition, "/leanStatement"),
-            (LeanInputKind::File, "/changes/leanStatement"),
-        ] {
-            frozen.lean_input_kind = kind;
-            for (expression, ambiguous) in [
-                ("∀ p r : Nat, r < p → r = 0 ↔ r % p = 0", true),
-                ("∀ n : Nat, 0 < n -> n = n <-> True", true),
-                (
-                    "True → /- outer /- ↔ -/ , -/ (∃ x : Nat, x = 0) ↔ True",
-                    true,
-                ),
-                ("True → (True ↔ True)", false),
-                ("(True → True) ↔ True", false),
-                ("True → ∀ x : Nat, x = 0 ↔ 0 = x", false),
-                ("∀ f : Nat → Nat, f 1 = 1 ↔ 1 = f 1", false),
-                ("True → True -- ↔ False\n", false),
-                ("True → \"↔\" = \"↔\"", false),
-            ] {
-                frozen.lean_statement = match kind {
-                    LeanInputKind::Proposition => expression.into(),
-                    LeanInputKind::File => format!(
-                        "import Mathlib\n\ndef wishpool_target_prop : Prop :=\n  {expression}\n"
-                    ),
-                };
-                let result = validate_frozen_target(&frozen, path);
-                if ambiguous {
-                    let (status, Json(body)) = result.expect_err(expression);
-                    assert_eq!(status, StatusCode::BAD_REQUEST);
-                    assert_eq!(body["path"], path);
-                    assert_eq!(body["error"], "invalid_lean_target");
-                    assert!(body["diagnostic"].as_str().unwrap().contains("→ (P ↔ Q)"));
-                } else {
-                    result.unwrap_or_else(|e| panic!("{expression}: {e:?}"));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn frozen_target_scope_at_input_limit() {
-        let suffix = "True → True ↔ True";
-        let text = format!("{}{suffix}", " ".repeat(65536 - suffix.len()));
-        let chars: Vec<_> = text.chars().collect();
-        let start = std::time::Instant::now();
-        let offset = crate::publication_policy::ambiguous_target_scope(&chars).unwrap();
-        assert_eq!(chars[offset], '↔');
-        eprintln!(
-            "target scope scan, {} bytes: {:?}",
-            text.len(),
-            start.elapsed()
-        );
-        let nested: Vec<_> = format!("{}True{}", "(".repeat(32766), ")".repeat(32766))
-            .chars()
-            .collect();
-        assert_eq!(
-            crate::publication_policy::ambiguous_target_scope(&nested),
-            None
-        );
-    }
-
     #[test]
     fn academic_credit_rejects_tool_names_only_in_credit_fields() {
         for (value, path, correction) in [
@@ -3225,5 +3156,73 @@ mod evidence_tests {
         let corrected=checked(json!([{"citation":"Old proof","locator":"p. 1","role":"written-proof","contribution":null}]), &saved).unwrap();
         assert_eq!(corrected[0].role(), Some("written-proof"));
         assert!(corrected[0].contribution.is_none());
+    }
+
+    #[test]
+    fn frozen_target_requires_explicit_implication_scope() {
+        let mut frozen: Frozen = serde_json::from_value(json!({
+            "title":"Scope", "statement":"Scope", "source":"Article", "assumptions":"None",
+            "leanStatement":""
+        }))
+        .unwrap();
+        for (kind, path) in [
+            (LeanInputKind::Proposition, "/leanStatement"),
+            (LeanInputKind::File, "/changes/leanStatement"),
+        ] {
+            frozen.lean_input_kind = kind;
+            for (expression, ambiguous) in [
+                ("∀ p r : Nat, r < p → r = 0 ↔ r % p = 0", true),
+                ("∀ n : Nat, 0 < n -> n = n <-> True", true),
+                (
+                    "True → /- outer /- ↔ -/ , -/ (∃ x : Nat, x = 0) ↔ True",
+                    true,
+                ),
+                ("True → (True ↔ True)", false),
+                ("(True → True) ↔ True", false),
+                ("True → ∀ x : Nat, x = 0 ↔ 0 = x", false),
+                ("∀ f : Nat → Nat, f 1 = 1 ↔ 1 = f 1", false),
+                ("True → True -- ↔ False\n", false),
+                ("True → \"↔\" = \"↔\"", false),
+            ] {
+                frozen.lean_statement = match kind {
+                    LeanInputKind::Proposition => expression.into(),
+                    LeanInputKind::File => format!(
+                        "import Mathlib\n\ndef wishpool_target_prop : Prop :=\n  {expression}\n"
+                    ),
+                };
+                let result = validate_frozen_target(&frozen, path);
+                if ambiguous {
+                    let (status, Json(body)) = result.expect_err(expression);
+                    assert_eq!(status, StatusCode::BAD_REQUEST);
+                    assert_eq!(body["path"], path);
+                    assert_eq!(body["error"], "invalid_lean_target");
+                    assert!(body["diagnostic"].as_str().unwrap().contains("→ (P ↔ Q)"));
+                } else {
+                    result.unwrap_or_else(|e| panic!("{expression}: {e:?}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frozen_target_scope_at_input_limit() {
+        let suffix = "True → True ↔ True";
+        let text = format!("{}{suffix}", " ".repeat(65536 - suffix.len()));
+        let chars: Vec<_> = text.chars().collect();
+        let start = std::time::Instant::now();
+        let offset = crate::publication_policy::ambiguous_target_scope(&chars).unwrap();
+        assert_eq!(chars[offset], '↔');
+        eprintln!(
+            "target scope scan, {} bytes: {:?}",
+            text.len(),
+            start.elapsed()
+        );
+        let nested: Vec<_> = format!("{}True{}", "(".repeat(32766), ")".repeat(32766))
+            .chars()
+            .collect();
+        assert_eq!(
+            crate::publication_policy::ambiguous_target_scope(&nested),
+            None
+        );
     }
 }
