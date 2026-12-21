@@ -226,13 +226,71 @@ fn display_tree<'a>(
     Ok(())
 }
 
-// verus-boundary 26e185654b57135c1d3243435b186312480f12f06db2743e6a60e124cbb412ee Converts the typed publication or correction to its exact Serde wire shape before traversing its strings.
+// verus-boundary 41f2739843b2ae010f8ca60b0a20bf082745494bb676fe78087e278f5080b114 Tokenizes a byline at punctuation and numeric version boundaries for the verified tool_byline classifier.
+pub(crate) fn tool_author(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let mut words = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .peekable();
+    let mut first = true;
+    while let Some(word) = words.next() {
+        let next = words.peek().copied().unwrap_or_default();
+        let end = word
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(word.len());
+        if crate::repository_policy::tool_byline(
+            &word[..end],
+            next,
+            first && next.is_empty(),
+            end < word.len() || next.starts_with(|c: char| c.is_ascii_digit()),
+        ) {
+            return true;
+        }
+        first = false;
+    }
+    false
+}
+
+// verus-boundary 4b978cbe92d422e67f1788537bddb169350853d05928c053848d2cb47b79550f Maps structured author fields to JSON pointers and reports tool_byline violations independently of quotations, citations and disclosures.
+pub(crate) fn check_authorship(value: &Value, prefix: &str) -> std::result::Result<(), JsonError> {
+    let check = |names: &Value, path: &str| {
+        if let Some(index) = names.as_array().and_then(|a| {
+            a.iter()
+                .position(|name| name.as_str().is_some_and(tool_author))
+        }) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error":"invalid_academic_author","path":format!("{prefix}/{path}/{index}"),
+                    "diagnostic":"Credit only documented authors or proposers. Keep AI tools and models in agentDisclosure. Do not guess a replacement."
+                })),
+            ));
+        }
+        Ok(())
+    };
+    for field in ["targetRegistration", "attribution"] {
+        check(&value[field]["authors"], &format!("{field}/authors"))?;
+    }
+    if let Some(references) = value["references"].as_array() {
+        for (index, reference) in references.iter().enumerate() {
+            check(
+                &reference["origin"]["proposers"],
+                &format!("references/{index}/origin/proposers"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary 19d1e7d45629bb64a4106218894059da615846ebcfd43def0163c7d64b951bf1 Converts the typed publication or correction to its exact Serde wire shape before traversing its strings.
 fn display_fields(
     input: &impl Serialize,
     prefix: &str,
     correction: bool,
 ) -> std::result::Result<(), JsonError> {
     let value = serde_json::to_value(input).map_err(|_| BAD_DATA)?;
+    check_authorship(&value, prefix)?;
     display_tree(&value, &mut Vec::new(), prefix, correction)
 }
 
@@ -2678,6 +2736,63 @@ async fn provision(a: &App, id: ObjectId, last_saved: Document) -> Result<Respon
 #[cfg(test)]
 mod evidence_tests {
     use super::*;
+    #[test]
+    fn academic_credit_rejects_tool_names_only_in_credit_fields() {
+        for (value, path, correction) in [
+            (
+                json!({"targetRegistration":{"authors":["A. Lee", "Codex (GPT-6)"]}}),
+                "/targetRegistration/authors/1",
+                false,
+            ),
+            (
+                json!({"references":[{"origin":{"proposers":[" gPt-6.3-astra "]}}]}),
+                "/references/0/origin/proposers/0",
+                false,
+            ),
+            (
+                json!({"attribution":{"authors":["Claude Code"]}}),
+                "/attribution/authors/0",
+                true,
+            ),
+        ] {
+            let (status, error) = display_fields(&value, "/content", correction).unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(error["path"], format!("/content{path}"));
+            assert_eq!(error["error"], "invalid_academic_author");
+        }
+        let valid = json!({
+            "targetRegistration":{"authors":["Claude Shannon","Ai Weiwei","Gemini Observatory"]},
+            "references":[{"citation":"A study of ChatGPT","origin":{"sourceYear":2026}}],
+            "agentDisclosure":{"agents":[{"tool":"Codex","model":"GPT-6"}]}
+        });
+        display_fields(&valid, "", false).unwrap();
+    }
+
+    #[test]
+    fn academic_credit_keeps_historical_names_and_year_without_changing_evidence() {
+        let mut row = doc! {
+            "targetRegistration":{"authors":["A. Lee","Codex (GPT-6)","B. Chen"]},
+            "references":[{"citation":"Analysis of Codex", "origin":{"proposers":["ChatGPT"],"year":2026}}],
+        };
+        let original = row.clone();
+        let read = |row: &Document| json!(problems::projected_literature(row, "zh", None).unwrap());
+        let public = read(&row);
+        assert_eq!(public["originalAuthors"], json!(["A. Lee", "B. Chen"]));
+        assert_eq!(
+            public["origin"],
+            json!({"proposers":[],"year":2026,"referenceIndex":0})
+        );
+        assert_eq!(row, original);
+        row.insert("targetRegistration", doc! {"authors":["Codex"]});
+        row.insert(
+            "references",
+            vec![doc! {"citation":"source","origin":{"proposers":["GPT-6"]}}],
+        );
+        let public = read(&row);
+        assert!(public.get("originalAuthors").is_none());
+        assert!(public.get("origin").is_none());
+    }
+
     #[test]
     fn original_authors_do_not_invent_a_proposal_or_replace_a_reference() {
         let mut row = doc! {"targetRegistration": {"authors": ["Tong Niu", "B. Lee"]}};

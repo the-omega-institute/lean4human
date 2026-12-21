@@ -666,7 +666,7 @@ pub(crate) struct Literature {
 }
 
 impl Literature {
-    // verus-boundary d9f05541eec4f29da7da444693f001dd9e881f2deda322f7aff0977ed0d08bd3 Filter older literature labels using the shared plain-text scanner while preserving reference positions and evidence identities.
+    // verus-boundary 5407f2149267c6c105b1402819308ca17f9864ce6ec32683e1325a85c6b08978 Filter older literature labels using the shared plain-text scanner while preserving reference positions and evidence identities.
     pub(crate) fn public_text(&mut self) {
         self.roles
             .retain(|role| publishing::readable_plain(role).is_some());
@@ -678,6 +678,7 @@ impl Literature {
         for names in std::iter::once(&mut self.original_authors)
             .chain(self.origin.as_mut().map(|origin| &mut origin.proposers))
         {
+            names.retain(|name| !publishing::tool_author(name));
             if names
                 .iter()
                 .any(|name| publishing::readable_plain(name).is_none())
@@ -685,6 +686,13 @@ impl Literature {
                 names.clear();
             }
         }
+        self.origin = self.origin.take().filter(|origin| {
+            crate::repository_policy::reference_origin(
+                origin.proposers.len(),
+                origin.year,
+                origin.source_year,
+            )
+        });
         if let Some(claim) = &mut self.contribution {
             if publishing::readable_plain(&claim.explanation).is_none() {
                 claim.explanation.clear();

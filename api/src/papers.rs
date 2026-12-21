@@ -1577,7 +1577,7 @@ impl PaperReport {
     }
 }
 
-// verus-boundary 327f952276c6292625c50423581bf59c9a40793c82d17605684362d1236d9468 Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
+// verus-boundary 2cccefc082533af278a90ba2267099c21498971154c1df1609765c3f90f3a834 Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
 fn approves(
     findings_v1: bool,
     report: &PaperReport,
@@ -1626,6 +1626,11 @@ fn approves(
             && saved.kind == DispositionKind::Create
             && saved.kind == check.disposition.kind
         {
+            // Frozen material remains available for objections and replay.
+            if let Some(publication) = &saved.publication {
+                publishing::check_authorship(publication, "")
+                    .map_err(|_| invalid("invalid_academic_author"))?;
+            }
             publishing::paper_review::check(
                 row,
                 point,
@@ -1641,6 +1646,31 @@ fn approves(
         }
     }
     Ok(supports)
+}
+
+#[test]
+fn historical_tool_credit_is_reviewable_but_cannot_be_affirmed() {
+    let row = doc! {"points":[{"locator":"Section 3","disposition":{
+        "kind":"create","reason":"New","searchEvidence":"Checked",
+        "publication":{"targetRegistration":{"authors":["Codex (GPT-6)"]}}
+    }}]};
+    let mut report: PaperReport = serde_json::from_value(json!({
+        "assignmentId":"assignment","paperId":"paper","complete":true,"coverage":"Section 3",
+        "checks":[{"locator":"Section 3","faithful":true,"evidence":"Checked attribution",
+            "disposition":{"kind":"create","reason":"New","searchEvidence":"Checked"}}]
+    }))
+    .unwrap();
+    for protocol in [false, true] {
+        report.checks[0].faithful = true;
+        assert_eq!(
+            approves(protocol, &report, &row, "reviewer", true)
+                .unwrap_err()
+                .1,
+            "invalid_academic_author"
+        );
+        report.checks[0].faithful = false;
+        assert!(!approves(protocol, &report, &row, "reviewer", true).unwrap());
+    }
 }
 
 // verus-boundary b235c0f3f620266bfbde269784ab5422f7705146935cccb199c41c3590f42ec7 Reads each stored BSON point's disposition kind, propagates malformed evidence, and reports whether it names an uncertain point.
