@@ -54,14 +54,14 @@ button, a { touch-action: manipulation; }
     radial-gradient(ellipse 82vmax 21vmax at 50% 104%, transparent 98.4%, var(--sky-meridian) 99.2%, transparent 100%);
   pointer-events: none;
 }
-/* Ambient orrery behind the home and story mastheads (MathObservatory3D): a
+/* Ambient orrery behind the home, story and about mastheads (MathObservatory3D): a
    full-bleed band whose every edge melts into --bg. Under a classic scrollbar
    100vw overhangs the page by the scrollbar width; .site clips that overhang,
    so the page never scrolls sideways. On wide heroes the camera composes the
    orrery right of the text and the mask keeps the left dark; on stacked heroes
    the band drops into the flow below the text and the camera centres the
    orrery in it, so no text or action covers any part of it. */
-:is(.home-hero, .story-hero) { position: relative; isolation: isolate; }
+:is(.home-hero, .story-hero, .about-hero) { position: relative; isolation: isolate; }
 .hero-backdrop-3d {
   --backdrop-fade-x: linear-gradient(90deg, transparent, #000 8%, #000 90%, transparent);
   --backdrop-fade-y: linear-gradient(180deg, transparent, #000 8%, #000 84%, transparent);
@@ -78,8 +78,8 @@ button, a { touch-action: manipulation; }
    least two blur radii inside the halo's edge, where it covers 97% or more.
    The halo stops at the actions, which carry their own surfaces, so the
    orrery shows below them. */
-:is(.home-introduction, .story-hero-text) { position: relative; z-index: 2; }
-:is(.home-introduction, .story-hero-text)::before {
+:is(.home-introduction, .story-hero-text, .about-introduction) { position: relative; z-index: 2; }
+:is(.home-introduction, .story-hero-text, .about-introduction)::before {
   content: '';
   position: absolute;
   z-index: -1;
@@ -105,7 +105,7 @@ button, a { touch-action: manipulation; }
     height: clamp(248px, 68vw, 300px);
     margin: 4px calc(50% - 50vw) 0;
   }
-  :is(.home-introduction, .story-hero-text)::before { content: none; }
+  :is(.home-introduction, .story-hero-text, .about-introduction)::before { content: none; }
 }
 .site nyx-assistant {
   color-scheme: inherit;
@@ -173,6 +173,7 @@ button, a { touch-action: manipulation; }
 .footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 0 18px; }
 .footer a, .back-link { display: inline-flex; align-items: center; gap: 6px; }
 .footer a:hover, .back-link:hover { color: var(--text-accent); text-decoration: underline; }
+.footer a[aria-current="page"] { color: var(--text-accent); }
 .back-link { color: var(--muted); font-size: 13px; }
 .notice { color: var(--text-accent); }
 
@@ -272,6 +273,7 @@ button, a { touch-action: manipulation; }
 .problem-time { color: var(--muted); font-size: .8125rem; line-height: 1.45; }
 .account-proof-link:hover strong { color: var(--text-accent); text-decoration: underline; text-underline-offset: .18em; }
 @media (max-width: 40rem) {
+  .footer a { min-height: 44px; }
   .account-card { grid-template-columns: minmax(0, 1fr); }
   .account-identity { grid-template-columns: auto minmax(0, 1fr); }
   .account-identity > :is(button, a) { grid-column: 2; white-space: normal; }

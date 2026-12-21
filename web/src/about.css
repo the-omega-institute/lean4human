@@ -1,0 +1,47 @@
+.shell.about-page { padding-block: 0 48px; }
+.about-hero {
+  display: flex;
+  align-items: center;
+  min-height: 390px;
+  padding-block: 48px;
+}
+.about-introduction { width: min(38rem, 54%); }
+.about-introduction h1 {
+  font: 650 3rem/1.15 var(--heading-font);
+  text-wrap: balance;
+}
+.about-introduction p { margin-top: 16px; font-size: 1.1875rem; line-height: 1.6; text-wrap: pretty; }
+.about-introduction p + p { color: var(--muted); font-size: 1rem; line-height: 1.75; }
+.about-page h2 { font-size: 1.375rem; }
+.about-links { list-style: none; margin: 16px 0 0; padding: 0; border-top: 1px solid var(--gold-border); }
+.about-links li { border-bottom: 1px solid var(--line); }
+.about-links a {
+  scroll-margin-block: 7.5rem 5rem;
+  display: grid;
+  grid-template-columns: auto minmax(18rem, 30%) 1fr;
+  align-items: center;
+  gap: 6px 18px;
+  padding: 20px 10px;
+  color: var(--muted);
+  font-size: .9375rem;
+  line-height: 1.6;
+}
+.about-links strong { color: var(--fg); font-size: 1rem; font-weight: 600; }
+.about-links strong svg { vertical-align: text-bottom; color: var(--muted); }
+.about-links a > svg { color: var(--text-accent); }
+.about-links a:is(:hover, :focus-visible) { background: var(--gold-soft); color: var(--fg); }
+.about-links a:is(:hover, :focus-visible) strong { color: var(--text-accent); }
+.about-links a:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
+@media (max-width: 960px) {
+  .about-introduction h1 { font-size: 2rem; }
+  .about-links a { grid-template-columns: auto 1fr; column-gap: 12px; padding: 16px 0; }
+  .about-links span:not(.visually-hidden) { grid-column: 2; }
+}
+@media (max-width: 640px) {
+  .about-hero { flex-direction: column; padding-block: 20px 8px; min-height: 0; }
+  .about-hero .hero-backdrop-3d { height: 148px; }
+  .about-introduction { width: 100%; }
+  .about-introduction h1 { font-size: 1.8125rem; }
+  .about-introduction p { font-size: 1.0625rem; margin-top: 12px; }
+  .about-introduction p + p { font-size: .9375rem; line-height: 1.6; }
+}
