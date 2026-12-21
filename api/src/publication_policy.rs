@@ -3,6 +3,88 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// A comma opens a new binder body. A nested group has its own pending
+/// implication, so both explicit parenthesizations remain available.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (pending && (c == '↔' || (c == '<' && next == '-' && last == '>'))),
+))]
+fn ambiguous_iff(pending: bool, c: char, next: char, last: char) -> bool {
+    pending && (c == '↔' || (c == '<' && next == '-' && last == '>'))
+}
+
+/// Scan only the target body, after Mathesis has validated the declaration.
+/// Return the character offset of the first equivalence needing grouping.
+#[cfg_attr(verus_keep_ghost, verus_spec(found => ensures
+    found matches Some(i) ==> i < text.len() && (text[i as int] == '↔' ||
+        (text[i as int] == '<' && i + 2 < text.len() &&
+            text[i as int + 1] == '-' && text[i as int + 2] == '>')),
+    text.len() == 0 ==> found.is_none(),
+))]
+pub(crate) fn ambiguous_target_scope(text: &[char]) -> Option<usize> {
+    let mut groups = Vec::<bool>::new();
+    let mut pending = false;
+    let mut block = 0usize;
+    let mut line = false;
+    let mut quoted = false;
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i <= text.len(), block <= i,
+        decreases text.len() - i,
+    ))]
+    while i < text.len() {
+        let c = text[i];
+        let next = if text.len() - i >= 2 {
+            text[i + 1]
+        } else {
+            '\0'
+        };
+        let last = if text.len() - i >= 3 {
+            text[i + 2]
+        } else {
+            '\0'
+        };
+        if line {
+            line = c != '\n' && c != '\r';
+        } else if quoted {
+            if c == '\\' && text.len() - i >= 2 {
+                i += 1;
+            } else if c == '"' {
+                quoted = false;
+            }
+        } else if c == '/' && next == '-' {
+            block += 1;
+            i += 1;
+        } else if block > 0 {
+            if c == '-' && next == '/' {
+                block -= 1;
+                i += 1;
+            }
+        } else if c == '-' && next == '-' {
+            line = true;
+            i += 1;
+        } else if c == '"' {
+            quoted = true;
+        } else if c == '\'' && last == '\'' {
+            i += 2;
+        } else if matches!(c, '(' | '[' | '{' | '⟨' | '⦃') {
+            groups.push(pending);
+            pending = false;
+        } else if matches!(c, ')' | ']' | '}' | '⟩' | '⦄') {
+            pending = groups.pop().unwrap_or(false);
+        } else if c == ',' || (c == '=' && next == '>') || (c == ':' && next == '=') {
+            pending = false;
+        } else if ambiguous_iff(pending, c, next, last) {
+            return Some(i);
+        } else if c == '<' && next == '-' && last == '>' {
+            i += 2;
+        } else if c == '→' || (c == '-' && next == '>') {
+            pending = true;
+        }
+        i += 1;
+    }
+    None
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(total => ensures
     total.is_some() <==> create as int + local as int + external_edges as int + derived as int <= u64::MAX as int,
     total matches Some(value) ==> value as int == create as int + local as int + external_edges as int + derived as int,
