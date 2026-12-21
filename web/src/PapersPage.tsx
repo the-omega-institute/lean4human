@@ -61,13 +61,18 @@ function ReportForm({ endpoint, subject, copy, appeal, onSaved }: {
   </details>
 }
 
-function SubmissionBalance({ page, locale, copy }: { page: PaperListPage; locale: Locale; copy: Copy }) {
-  const { credits, pendingSlots, pendingLimit, creditBreakdown } = page
-  const available = pendingLimit - pendingSlots.length
-  return <section className="paper-submissions">
-    <h2>{copy.balance.replace('{available}', String(available)).replace('{limit}', String(pendingLimit))}</h2>
+export function SubmissionBalance({ page, locale }: { page: PaperListPage; locale: Locale }) {
+  const copy: Copy = catalogs[locale] ?? en
+  const { credits, pendingSlots, pendingLimit, creditBreakdown, submissionQuota } = page
+  const available = Math.max(0, pendingLimit - pendingSlots.length)
+  return <section className="paper-submissions submission-balance">
+    <h2>{copy.balance.replace('{available}', String(available))
+      .replace('{used}', String(pendingSlots.length)).replace('{limit}', String(pendingLimit))}</h2>
     {page.governance.restriction !== 'normal' && <p role="status">{copy[page.governance.restriction]}</p>}
-    {pendingLimit > 0 && available === 0 && <p role="status">{copy.slotsFull}</p>}
+    {pendingSlots.length > pendingLimit ? <p role="status">{copy.slotsOverLimit}</p>
+      : pendingLimit > 0 && available === 0 && <p role="status">{copy.slotsFull}</p>}
+    <p>{copy.slotRules.replace('{base}', String(submissionQuota.base))
+      .replace('{creditsPerSlot}', String(submissionQuota.creditsPerSlot)).replace('{cap}', String(submissionQuota.cap))}</p>
     {pendingSlots.length > 0 && <ul className="paper-list">{pendingSlots.map(slot => <li key={slot.id}>
       <a className="paper-record" href={paperHref(locale, { mine: true, id: slot.id })}>
         <BookOpenText className="paper-record-icon" aria-hidden="true" size={20} />
@@ -80,7 +85,6 @@ function SubmissionBalance({ page, locale, copy }: { page: PaperListPage; locale
         <ArrowUpRight size={18} aria-hidden="true" />
       </a>
     </li>)}</ul>}
-    <p>{copy.slotRules}</p>
     <h2>{copy.balanceCredits.replace('{credits}', String(credits))}</h2>
     <p>{copy.creditBreakdown.replace('{earned}', String(creditBreakdown.earned))
       .replace('{missed}', String(creditBreakdown.missed)).replace('{orcid}', String(creditBreakdown.orcid))}</p>
@@ -109,7 +113,7 @@ function PersonalList({ locale, subject, copy }: { locale: Locale; subject: stri
   function reloadFirstPage() { setCursor(''); setRetry(value => value + 1) }
   return <section aria-label={copy.mine}>
     {page && <>
-      <SubmissionBalance page={page} locale={locale} copy={copy} />
+      <SubmissionBalance page={page} locale={locale} />
       {page.governance.cases.map(item => <details key={item.id}><summary>{copy.caseTitle} · {copy[item.restriction]}</summary>
         <p>{copy.caseRound} <code>{item.paperId}</code></p>
         <p>{item.reason}</p><blockquote>{item.evidence}</blockquote>
@@ -118,7 +122,7 @@ function PersonalList({ locale, subject, copy }: { locale: Locale; subject: stri
           subject={subject} copy={copy} appeal onSaved={reloadFirstPage} />}
       </details>)}
     </>}
-    {page?.papers.length === 0 && <p>{copy.empty}</p>}
+    {page?.papers.length === 0 && page.pendingSlots.length === 0 && <p>{copy.empty}</p>}
     {page && (['authorAction', 'awaiting', 'pastRounds'] as const).map(group => {
       const rows = page.papers.filter(row => submissionGroup(row.status) === group)
       return rows.length > 0 && <section className="paper-submissions" key={group}>

@@ -177,16 +177,34 @@ async fn with_reward(a: &App, key: &str, earned: i64, missed: i64) -> Result<Cre
     })
 }
 
-// verus-boundary 8409952dd52ed1e5e6cd622ac3fa78fe4d6cf77a4b41960d2d15865b7390c1ba Reads current governance standing and forwards it with the account's credits to limit_for.
-pub(in crate::papers) async fn submission_limit(a: &App, key: &str, credits: i64) -> Result<i32> {
-    limit_for(&restriction(a, key).await?, credits)
+// verus-boundary f8c0f719db3f726aecbee20b7e695cc7f9dfd78f8870646f32eddfd128cb840c Reads current governance standing and forwards it with the account's credits to limit_for.
+pub(in crate::papers) async fn submission_limit(
+    a: &App,
+    key: &str,
+    credits: i64,
+    quota: settings::SubmissionQuota,
+) -> Result<i32> {
+    limit_for(&restriction(a, key).await?, credits, quota)
 }
 
-// verus-boundary 6404a54a82aa729fd42628b3ca7b3f8aea86306d9db0c03b8a89bb888d878564 Decodes the stored standing and forwards the account credits to the verified submission_limit decision.
-pub(in crate::papers) fn limit_for(restriction: &str, credits: i64) -> Result<i32> {
+// verus-boundary 29c8a34f2694a6818e4eaf0df488937039dccc38df1aa1cf868d1c3b12dcfe5b Reads the account's current governance restriction and decodes the banned standing independently of submission settings.
+pub(in crate::papers) async fn participation_banned(a: &App, key: &str) -> Result<bool> {
+    let standing = stored_standing(&restriction(a, key).await?).ok_or(DATA)?;
+    Ok(matches!(standing, policy::Standing::Banned))
+}
+
+// verus-boundary 19530ac6b0407f2bf80a1d0814b652d675cffcf0aad7bbdf93c6e52527a14de9 Decodes the stored standing and forwards the account credits to the verified submission_limit decision.
+pub(in crate::papers) fn limit_for(
+    restriction: &str,
+    credits: i64,
+    quota: settings::SubmissionQuota,
+) -> Result<i32> {
     Ok(policy::submission_limit(
         stored_standing(restriction).ok_or(DATA)?,
         credits,
+        quota.base,
+        quota.credits_per_slot,
+        quota.cap,
     ))
 }
 

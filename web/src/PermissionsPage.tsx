@@ -4,7 +4,7 @@ import { ArrowLeft, BookOpen, RefreshCw, Save } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { accountRuleLists, claimFields, conditionBranches, parsePaperSetting, requestClaimOptions, requestPaperSettings, requestPermissions, sameMembers, siteClaimValues, validClaimValue, validServiceAccountSubject } from './permissions'
+import { accountRuleLists, claimFields, conditionBranches, parsePaperSetting, quotaFields, requestClaimOptions, requestPaperSettings, requestPermissions, sameMembers, siteClaimValues, validClaimValue, validServiceAccountSubject } from './permissions'
 import type { AccountRuleList, ClaimField, ClaimOptions, FieldConditions, PaperSettingChange, PaperSettings, PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
 import type { BrowserAccount } from './useBrowserAccount'
 import './permissions.css'
@@ -334,40 +334,91 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
   </form>
 }
 
+type Quota = PaperSettings['submissionQuota']
+type QuotaDraft = Record<keyof Quota, string>
+
+export function SubmissionQuotaForm({ stored, draft, copy, busy, edit, save, children }: {
+  stored: Quota; draft?: QuotaDraft; copy: Copy; busy: boolean
+  edit: (next: QuotaDraft) => void; save: (quota: Quota) => void; children?: React.ReactNode
+}) {
+  const inputs = draft ?? {
+    base: String(stored.base), creditsPerSlot: String(stored.creditsPerSlot), cap: String(stored.cap),
+  }
+  const base = parsePaperSetting('base', inputs.base)
+  const creditsPerSlot = parsePaperSetting('creditsPerSlot', inputs.creditsPerSlot)
+  const cap = parsePaperSetting('cap', inputs.cap)
+  const values = { base, creditsPerSlot, cap }
+  const invalid = quotaFields.some(key => values[key] === null)
+  const inconsistent = base !== null && cap !== null && base > cap
+  const changed = quotaFields.some(key => values[key] !== stored[key])
+  const disabled = busy || invalid || inconsistent || !changed
+  return <form className="submission-quota" aria-labelledby="quota-title" onSubmit={event => {
+    event.preventDefault()
+    if (!disabled && base !== null && creditsPerSlot !== null && cap !== null) save({ base, creditsPerSlot, cap })
+  }}>
+    <div className="quota-description">
+      <h3 id="quota-title">{copy.quotaTitle}</h3>
+      <p id="quota-scope">{copy.quotaScope}</p>
+    </div>
+    {quotaFields.map(key => {
+      const error = values[key] === null ? 'quota-invalid' : inconsistent && key !== 'creditsPerSlot' ? 'quota-order' : ''
+      return <div key={key} className="quota-input">
+        <label htmlFor={'quota-' + key}>{copy['quotaLabel.' + key]}</label>
+        <input id={'quota-' + key} type="number" inputMode="numeric" required min={1} step={1} max={2147483647}
+          aria-invalid={Boolean(error)} aria-describedby={error || 'quota-scope'} disabled={busy} value={inputs[key]}
+          onChange={event => edit({ ...inputs, [key]: event.target.value })} />
+      </div>
+    })}
+    <button className="secondary-button" type="submit" disabled={disabled}>
+      <Save size={15} aria-hidden="true" />{copy.quotaSave}
+    </button>
+    {invalid && <p id="quota-invalid" role="alert">{copy.thresholdInvalid}</p>}
+    {inconsistent && <p id="quota-order" role="alert">{copy.quotaOrder}</p>}
+    {changed && <p>{copy.quotaCurrent.replace('{base}', String(stored.base))
+      .replace('{creditsPerSlot}', String(stored.creditsPerSlot)).replace('{cap}', String(stored.cap))}</p>}
+    {children}
+  </form>
+}
+
 function PaperSettingsEditor({ subject, copy }: { subject: string; copy: Copy }) {
   const [stored, setStored] = useState<PaperSettings | null>(null)
-  const [drafts, setDrafts] = useState<Partial<Record<keyof PaperSettings, string>>>({})
-  const [feedback, setFeedback] = useState<'busy' | keyof PaperSettings | 'error' | ''>('')
+  const [drafts, setDrafts] = useState<{ approvalThreshold?: string; orcidReward?: string; submissionQuota?: QuotaDraft }>({})
+  const [feedback, setFeedback] = useState<'busy' | keyof PaperSettings | ''>('')
+  const [failed, setFailed] = useState<keyof PaperSettings | 'load' | null>(null)
   const current = useRef<AbortController | null>(null)
   const synchronize = useCallback(async (change?: PaperSettingChange) => {
     current.current?.abort()
     const request = new AbortController()
     current.current = request
     setFeedback('busy')
+    setFailed(null)
     try {
       const confirmed = await requestPaperSettings(subject, request.signal, change)
       if (request.signal.aborted) return
       setStored(confirmed)
-      // Keep unsaved edits to the other field when the server returns both.
+      // A settings response includes every field, but only one draft was submitted.
       if (change) setDrafts(previous => ({ ...previous, [change.field]: undefined }))
       setFeedback(change?.field ?? '')
     } catch {
-      if (!request.signal.aborted) { setStored(null); setFeedback('error') }
+      if (!request.signal.aborted) { setFeedback(''); setFailed(change?.field ?? 'load') }
     }
   }, [subject])
   useEffect(() => {
     void synchronize()
     return () => current.current?.abort()
   }, [synchronize])
-  return <section className="permission-panel review-settings" aria-labelledby="paper-setting">
+  const failure = <>
+    <p role="alert">{failed === 'load' ? copy.paperSettingsUnavailable : copy.paperSettingSaveFailed}</p>
+    <button className="secondary-button" type="button" onClick={() => void synchronize()}>
+      <RefreshCw size={15} aria-hidden="true" />{copy.paperSettingsReload}
+    </button>
+  </>
+  return <section className="permission-panel review-settings" aria-labelledby="paper-setting" aria-busy={feedback === 'busy'}>
     <h2 id="paper-setting">{copy.paperSettings}</h2>
-    {feedback === 'error' ? <>
-      <p role="alert">{copy.paperSettingsUnavailable}</p>
-      <button className="secondary-button" type="button" onClick={() => void synchronize()}>
-        <RefreshCw size={15} aria-hidden="true" />{copy.paperSettingsReload}
-      </button>
-    </> : !stored ? <p role="status">{copy.loadingPaperSettings}</p> :
-      (['approvalThreshold', 'orcidReward'] as const).map(field => {
+    {failed === 'load' && failure}
+    {!stored && !failed && <p role="status">{copy.loadingPaperSettings}</p>}
+    {stored && <>
+      {(['approvalThreshold', 'orcidReward'] as const).map(field => {
         const prefix = field === 'approvalThreshold' ? 'threshold' : 'orcidReward'
         const draft = drafts[field] ?? String(stored[field])
         const value = parsePaperSetting(field, draft)
@@ -394,8 +445,19 @@ function PaperSettingsEditor({ subject, copy }: { subject: string; copy: Copy })
           </button>
           {value === null && <p role="alert">{copy[prefix + 'Invalid']}</p>}
           {feedback === field && <p role="status">{copy[prefix + 'Saved'].replace('{count}', String(stored[field]))}</p>}
+          {failed === field && failure}
         </form>
       })}
+      <SubmissionQuotaForm stored={stored.submissionQuota} draft={drafts.submissionQuota} copy={copy} busy={feedback === 'busy'}
+        edit={submissionQuota => {
+          setDrafts(previous => ({ ...previous, submissionQuota }))
+          setFeedback('')
+        }}
+        save={value => void synchronize({ field: 'submissionQuota', value })}>
+        {feedback === 'submissionQuota' && <p role="status">{copy.quotaSaved}</p>}
+        {failed === 'submissionQuota' && failure}
+      </SubmissionQuotaForm>
+    </>}
   </section>
 }
 

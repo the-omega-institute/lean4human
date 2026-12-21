@@ -193,7 +193,7 @@ function LiveLedger({ locale }: { locale: Locale }) {
       <h2 id="ledger-proof-heading">{copy.liveTitle}</h2>
       <p>{copy.liveIntro}</p>
     </header>
-    <LedgerTelemetry locale={locale} />
+    <LedgerTelemetry locale={locale} showGrowth />
     <LedgerPlates locale={locale} />
     <LedgerPaperRounds locale={locale} />
   </section>
