@@ -75,6 +75,7 @@ struct Subscriptions {
 #[serde(rename_all = "camelCase")]
 struct Session {
     alias: String,
+    client_version: Option<String>,
     tasks: Vec<String>,
     state: String,
     reason: String,
@@ -91,7 +92,7 @@ fn stamp(seconds: Option<i64>) -> Option<String> {
         .ok()
 }
 
-// verus-boundary 0684125a51c245d78feb67d587b115e2a04116248adb3455ee70938873cd6817 Convert the redacted Redis projection to global counts and research_intake before applying the requested page.
+// verus-boundary 7aa733d06163f8582c886a0c9bd9c6475524775e653ab37a21406bce016b1548 Convert the redacted Redis projection to global counts and research_intake before applying the requested page.
 fn sessions(
     mut rows: Vec<observation::Row>,
     filters: &Filters,
@@ -136,6 +137,7 @@ fn sessions(
         .take(DISPATCH_PAGE_SIZE as usize)
         .map(|r| Session {
             alias: r.alias,
+            client_version: r.client_version,
             tasks: r.tasks,
             state: r.state,
             reason: r.reason,
@@ -309,6 +311,7 @@ mod tests {
         let rows = (0..25)
             .rev()
             .map(|i| observation::Row {
+                client_version: Some("0.10.3".into()),
                 alias: format!("anon-{i:02}"),
                 tasks: if i == 0 {
                     vec!["review".into()]
@@ -375,6 +378,7 @@ mod tests {
                 .into_iter()
                 .take(count)
                 .map(|state| observation::Row {
+                    client_version: None,
                     alias: "anon".into(),
                     tasks: vec!["proof".into()],
                     state: state.into(),

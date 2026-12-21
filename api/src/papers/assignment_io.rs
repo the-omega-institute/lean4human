@@ -316,8 +316,21 @@ fn candidate_filter(account: &str) -> Document {
 }
 
 // Reading a notification must never claim an invitation or settle a late ticket.
-// verus-boundary 57dc24b15067b9904abc1d0dfa0c5ea19f1431090844be9c75f7822097fb9915 Apply the seat predicate to a read-only MongoDB projection of live tickets at the same observation time.
-pub(crate) async fn review_hints(app: &App, account: &str) -> Result<Vec<(String, String)>> {
+// verus-boundary 942b9c2f8b12394dbf1114517b5b4d2340be4c6355c39a63441492fda7f62be5 Translate tree_access into the MongoDB filter shared by the wake-up snapshot and the per-account hint query.
+pub(crate) fn review_pool(app: &App, trees: bool) -> Document {
+    let mut filter = doc! {"status":{"$in":REVIEWABLE.to_vec()}};
+    if !crate::publication_policy::paper_tree::tree_access(app.paper_trees_paused, trees) {
+        filter.insert("treeScope", doc! {"$exists":false});
+    }
+    filter
+}
+
+// verus-boundary 668b888068e1bc070660b2827169c62859025b98e5afc108f08baf51b2633dd2 Apply the seat predicate to a read-only MongoDB projection of live tickets at the same observation time.
+pub(crate) async fn review_hints(
+    app: &App,
+    account: &str,
+    trees: bool,
+) -> Result<Vec<(String, String)>> {
     match check_reviewer(app, account).await {
         Ok(()) => (),
         Err(ApiError(StatusCode::FORBIDDEN, _)) => return Ok(Vec::new()),
@@ -331,7 +344,7 @@ pub(crate) async fn review_hints(app: &App, account: &str) -> Result<Vec<(String
     }
     let mut rows = rounds
         .aggregate([
-            doc! {"$match":{"status":{"$in":REVIEWABLE.to_vec()},"treeScope":{"$exists":false}}},
+            doc! {"$match":review_pool(app, trees)},
             doc! {"$set":{"tickets":{"$filter":{"input":{"$ifNull":["$tickets",[]]},
                 "as":"t","cond":{"$gt":["$$t.expiresAt",now]}}}}},
             doc! {"$match":candidate_filter(account)},

@@ -24,10 +24,12 @@
 
 ## 消息和状态
 
-首条命令为 subscribe，version 为 2，session 必须与凭证绑定一致。客户端核对 ready 中的版本、会话、请求号和订阅集合后才接受投递。tasks 是非空、无重复的类别数组。再次订阅沿用连接原有的 session 和 family。以下是一次接收和确认，两端按行展示，在线路中每个对象独占一帧。
+首条命令为 subscribe，version 为 2，session 必须与凭证绑定一致。客户端核对 ready 中的版本、会话、请求号和订阅集合后才接受投递。tasks 是非空、无重复的类别数组。再次订阅沿用连接原有的 session 和 family。
+
+每次订阅可带 `clientVersion`，值为实际客户端版本的三个点分十进制整数（各为 u32，无前导零）。旧端省略时按普通核验处理。自 0.10.3 起，启用树稿时，订阅 review 也会收到树形节点的提示，正式领取使用 `POST /api/v1/papers/review-task?trees=true` 并按所领节点的 reviewDigest 提交报告。自报版本仅决定推荐范围，管理员可在订阅记录中查看。ready、历史投递、正式票据和回避条件不变。以下是一次接收和确认，两端按行展示，在线路中每个对象独占一帧。
 
 ```jsonl
-{"type":"subscribe","version":2,"requestId":"s1","tasks":["discovery"],"session":"a7722d32-4d43-4691-aaf0-df3f18ba124f","family":"qwen"}
+{"type":"subscribe","version":2,"clientVersion":"0.10.3","requestId":"s1","tasks":["discovery"],"session":"a7722d32-4d43-4691-aaf0-df3f18ba124f","family":"qwen"}
 {"type":"ready","version":2,"session":"a7722d32-4d43-4691-aaf0-df3f18ba124f","requestId":"s1","tasks":["discovery"]}
 {"type":"offer","delivery":{"deliveryId":"19aace74-e34c-417e-905b-f3c480778d58","state":"offered","expiresAt":1797165900,"candidate":{"task":"discovery","id":"20800","event_id":"discovery:20800"}}}
 {"type":"received","requestId":"r1","deliveryId":"19aace74-e34c-417e-905b-f3c480778d58"}
@@ -45,7 +47,7 @@
 
 | 客户端 type | 除 requestId 外的输入 | 成功结果 |
 | --- | --- | --- |
-| subscribe | version、session、family、tasks | ready 后主动投递当前工作，或仅发 `{"type":"idle"}`。有新候选时再推送 |
+| subscribe | version、session、family、tasks，可选 clientVersion | ready 后主动投递当前工作，或仅发 `{"type":"idle"}`。有新候选时再推送 |
 | status | 无 | receipt 携当前投递或 null，无副作用 |
 | next | 无 | receipt 携当前投递、刚分配的投递或 null |
 | received | deliveryId | offered 变为 received |

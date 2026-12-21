@@ -20,13 +20,23 @@ struct Command {
     action: String,
     request_id: String,
     version: Option<u32>,
+    client_version: Option<String>,
     session: Option<String>,
     family: Option<String>,
     tasks: Option<Vec<String>>,
     delivery_id: Option<String>,
 }
 
-// verus-boundary 6ab4d8c0c410258a56d3e2f0c580dce81bb98fb5f534f17b4012cbc41076ef38 Decode the bounded v2 JSON command, UUID and request fields.
+// verus-boundary 89e974f088d7ec64d812d67206d3f70fcf051f64e876087d766e9381403c7e38 Decode a canonical numeric release triple and forward it to watcher_reviews_trees.
+fn watcher_trees(version: &str) -> Option<bool> {
+    let mut parts = version.split('.');
+    let mut number = || parts.next()?.parse::<u32>().ok();
+    let (major, minor, patch) = (number()?, number()?, number()?);
+    (format!("{major}.{minor}.{patch}") == version)
+        .then(|| crate::publication_policy::paper_tree::watcher_reviews_trees(major, minor, patch))
+}
+
+// verus-boundary 5aefaad80ab97056d3aba7692ade5eccb0e11d5a82b4bf89233a21e56db90c76 Decode the bounded v2 JSON command, UUID and request fields.
 fn parse(text: &str) -> Result<Command, &'static str> {
     let cmd: Command = serde_json::from_str(text).map_err(|_| "invalid_request")?;
     if cmd.request_id.is_empty()
@@ -51,12 +61,17 @@ fn parse(text: &str) -> Result<Command, &'static str> {
                 .all(|(i, t)| TASKS.contains(&t.as_str()) && !tasks[..i].contains(t))
             || cmd.session.is_none()
             || cmd.family.is_none()
+            || cmd
+                .client_version
+                .as_deref()
+                .is_some_and(|v| watcher_trees(v).is_none())
             || cmd.delivery_id.is_some()
         {
             return Err("invalid_request");
         }
     } else {
         if cmd.version.is_some()
+            || cmd.client_version.is_some()
             || cmd.session.is_some()
             || cmd.family.is_some()
             || cmd.tasks.is_some()
@@ -76,12 +91,13 @@ fn parse(text: &str) -> Result<Command, &'static str> {
 
 type Outcome<T> = Result<T, &'static str>;
 
-// verus-boundary 6c5dca02f70dfe61e533782f7e12ad694442ab05a4779dd4aa1c42d7d60d9f3e Map the MongoDB review hints and shared JSON rows to per-account event identifiers for the ledger.
+// verus-boundary 90c41b5bef05c28f3fe4722275041357257955bdf7d28ce8cb78ee2b5818f420 Map the MongoDB review hints and shared JSON rows to per-account event identifiers for the ledger.
 async fn choices(
     app: &App,
     account: &str,
     tasks: &[String],
     snapshot: &Value,
+    trees: bool,
 ) -> Outcome<Vec<Candidate>> {
     if snapshot["type"] != "research" {
         return Err("unavailable");
@@ -90,7 +106,7 @@ async fn choices(
     for task in tasks {
         match task.as_str() {
             "review" if snapshot["papers"].as_array().is_some_and(|r| !r.is_empty()) => {
-                for (id, status) in crate::papers::assignment_io::review_hints(app, account)
+                for (id, status) in crate::papers::assignment_io::review_hints(app, account, trees)
                     .await
                     .map_err(|_| "unavailable")?
                 {
@@ -153,11 +169,22 @@ impl Session {
             .await;
     }
 
-    // verus-boundary 0c009aa6f381ae2b053ba75db124a1d2bd86d50c2956ad2a8402298d1e1eb9b0 Forward current filtered candidates and verified binding to the durable offer coordinator.
+    // verus-boundary ccad3b322666e34469c6ad9f72464b41c9a5206b4e8ea142dc4484f53c8e7536 Forward current filtered candidates and verified binding to the durable offer coordinator.
     async fn next(&mut self) -> Outcome<Option<Delivery>> {
         let account = &self.identity.account;
         let items = if let Some(frame) = &self.snapshot {
-            choices(&self.app, account, &self.tasks, frame).await?
+            choices(
+                &self.app,
+                account,
+                &self.tasks,
+                frame,
+                self.tracker
+                    .client_version
+                    .as_deref()
+                    .and_then(watcher_trees)
+                    .unwrap_or(false),
+            )
+            .await?
         } else {
             return Err("unavailable");
         };
@@ -185,7 +212,7 @@ impl Session {
         }
     }
 
-    // verus-boundary 1f9faeaae22f27e166919b8544c5fa5eee780e52e1a503854d495f284a8efdf6 Route v2 commands to the MongoDB ledger and encode subscription and status receipts.
+    // verus-boundary 45e20b596384f5b0d01e2517e1b4d7142497f562f3a2ec238286f7be7f7c95bf Route v2 commands to the MongoDB ledger and encode subscription and status receipts.
     async fn command(&mut self, c: Command) -> Outcome<(Value, bool)> {
         let id = c.request_id;
         let action = c.action;
@@ -218,6 +245,7 @@ impl Session {
             .await?;
             self.pending = current;
             self.tasks = tasks;
+            self.tracker.client_version = c.client_version;
             self.tracker.reason = "unknown";
             return Ok((
                 json!({"type":"ready","requestId":id,"version":2,"session":session,"tasks":self.tasks}),
@@ -605,6 +633,81 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
+    async fn tree_review_candidates_respect_client_scope_and_pause() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        use mongodb::bson::doc;
+        let (mut env, db) = mongo_fixture().await;
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let rounds = db.collection::<mongodb::bson::Document>("papers");
+        let ordinary = doc! {"owner":"author","status":"pending","approvalThreshold":3,
+        "votes":[],"tickets":[],"reviewAuthors":["coauthor"]};
+        let mut tree = ordinary.clone();
+        tree.insert("treeScope", doc! {"node":"root"});
+        rounds
+            .insert_many((0..12).map(|i| {
+                let mut row = tree.clone();
+                row.insert("owner", format!("author-{i}"));
+                row
+            }))
+            .await
+            .unwrap();
+        let tasks = ["review".to_owned()];
+        let (frame, _) = research_snapshot(&app).await.unwrap();
+        assert_eq!(frame["papers"].as_array().unwrap().len(), 12);
+        for (reviewer, trees, expected) in [
+            ("author-0", true, 11),
+            ("coauthor", true, 0),
+            ("old", false, 0),
+            ("new", true, 12),
+        ] {
+            assert_eq!(
+                choices(&app, reviewer, &tasks, &frame, trees)
+                    .await
+                    .unwrap()
+                    .len(),
+                expected
+            );
+        }
+        rounds.insert_one(ordinary).await.unwrap();
+        let (frame, _) = research_snapshot(&app).await.unwrap();
+        let start = std::time::Instant::now();
+        let readers = (0..8).map(|i| format!("reviewer-{i}")).collect::<Vec<_>>();
+        let results = futures_util::future::join_all(
+            readers
+                .iter()
+                .enumerate()
+                .map(|(i, name)| choices(&app, name, &tasks, &frame, i % 2 == 0)),
+        )
+        .await;
+        let elapsed = start.elapsed();
+        eprintln!("13 rounds, 8 concurrent hint readers: {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5));
+        for (i, result) in results.into_iter().enumerate() {
+            assert_eq!(result.unwrap().len(), if i % 2 == 0 { 13 } else { 1 });
+        }
+        assert_eq!(
+            rounds
+                .count_documents(doc! {"tickets.0":{"$exists":true}})
+                .await
+                .unwrap(),
+            0
+        );
+        env.insert("PAPER_TREES_DISABLED".into(), "1".into());
+        let paused = crate::Application::new(defaults(), &env).await.unwrap();
+        let (frame, _) = research_snapshot(&paused).await.unwrap();
+        assert_eq!(frame["papers"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            choices(&paused, "new", &tasks, &frame, true)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
     async fn proof_dispatch_reaches_older_candidates_before_going_idle() {
         use crate::auth::tests::{defaults, mongo_fixture};
         use mongodb::bson::doc;
@@ -634,7 +737,9 @@ mod tests {
         let route = ledger::test_route("reader");
         let tasks = ["proof".to_owned()];
         let (frame, _) = crate::live::research_snapshot(&app).await.unwrap();
-        let pool = choices(&app, &route.account, &tasks, &frame).await.unwrap();
+        let pool = choices(&app, &route.account, &tasks, &frame, false)
+            .await
+            .unwrap();
         for i in (1..=51).rev() {
             let work = ledger::offer(&app, &route.account, &pool)
                 .await
@@ -663,7 +768,9 @@ mod tests {
             .await
             .unwrap();
         let (frame, _) = crate::live::research_snapshot(&app).await.unwrap();
-        let pool = choices(&app, &route.account, &tasks, &frame).await.unwrap();
+        let pool = choices(&app, &route.account, &tasks, &frame, false)
+            .await
+            .unwrap();
         assert_eq!(pool.len(), 128);
         assert_eq!(pool[127].id, problem(2));
         db.drop().await.unwrap();
@@ -694,9 +801,25 @@ mod tests {
 
     #[test]
     fn subscription_is_scoped_and_unique() {
+        for (version, expected) in [
+            ("0.10.2", false),
+            ("0.9.99", false),
+            ("0.10.3", true),
+            ("0.11.0", true),
+            ("1.0.0", true),
+        ] {
+            assert_eq!(watcher_trees(version), Some(expected));
+        }
         let mut input = json!({"type":"subscribe","version":2,"requestId":"r1","tasks":["proof"],"session":Uuid::new_v4(),"family":"undisclosed"});
         assert!(parse(&input.to_string()).is_ok());
+        input["clientVersion"] = json!("0.10.3");
+        assert!(parse(&input.to_string()).is_ok());
+        assert!(parse(r#"{"type":"next","requestId":"x","clientVersion":"0.10.3"}"#).is_err());
         for (field, value) in [
+            ("clientVersion", json!("0.10")),
+            ("clientVersion", json!("0.10.3 ")),
+            ("clientVersion", json!("0.010.3")),
+            ("clientVersion", json!("0.10.3.0")),
             ("requestId", json!("../")),
             ("tasks", json!(["proof", "proof"])),
             ("tasks", json!([])),
