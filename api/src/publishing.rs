@@ -2238,9 +2238,24 @@ fn publication(
     Ok((slug, publication))
 }
 
-// verus-boundary bff7ef9ac29d2877e0b8b745f063bed52a2575c39726cfbd0cfb7177ff406758 Runs the pinned Mathesis validator on the bytes destined for GitHub and returns its diagnostic at the caller's field.
+// verus-boundary 48f0a5200c79a3b2915ad564553193a010feee22f94c509bfa0499722d523da6 Maps Mathesis diagnostics and the verified target scope offset to the caller's JSON field.
 fn validate_frozen_target(frozen: &Frozen, path: &str) -> std::result::Result<(), JsonError> {
-    if let Err(diagnostic) = mathesis_verifier::validate_target(&provisioning::lean_file(frozen)) {
+    let file = provisioning::lean_file(frozen);
+    if let Err(diagnostic) = mathesis_verifier::validate_target(&file) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid_lean_target", "path": path, "diagnostic": diagnostic})),
+        ));
+    }
+    let (_, body) = file
+        .split_once("def wishpool_target_prop : Prop :=")
+        .ok_or(BAD_DATA)?;
+    if let Some(offset) =
+        crate::publication_policy::ambiguous_target_scope(&body.chars().collect::<Vec<_>>())
+    {
+        let diagnostic = format!(
+            "Ambiguous implication before equivalence at target body offset {offset}. Use h → (P ↔ Q) or (h → P) ↔ Q."
+        );
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "invalid_lean_target", "path": path, "diagnostic": diagnostic})),
@@ -2263,7 +2278,7 @@ fn checked_publication(
     Ok(result)
 }
 
-// verus-boundary 41abd730f0960b18357c4dc7c1a49f306946c9b9614ba38aa2554ebcec6b637b Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
+// verus-boundary 36c108705f83f864b52f3c23888dfea84bf4e2c51ccf08a01f201416b12d090e Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
 async fn publish_content(
     State(a): State<App>,
     h: HeaderMap,
@@ -2317,6 +2332,7 @@ async fn publish_content(
                             | "formula_in_problem_title"
                             | "formula_in_plain_text"
                             | "machine_provenance_in_reference"
+                            | "invalid_lean_target"
                     )
                 ) =>
         {
@@ -2736,6 +2752,75 @@ async fn provision(a: &App, id: ObjectId, last_saved: Document) -> Result<Respon
 #[cfg(test)]
 mod evidence_tests {
     use super::*;
+
+    #[test]
+    fn frozen_target_requires_explicit_implication_scope() {
+        let mut frozen: Frozen = serde_json::from_value(json!({
+            "title":"Scope", "statement":"Scope", "source":"Article", "assumptions":"None",
+            "leanStatement":""
+        }))
+        .unwrap();
+        for (kind, path) in [
+            (LeanInputKind::Proposition, "/leanStatement"),
+            (LeanInputKind::File, "/changes/leanStatement"),
+        ] {
+            frozen.lean_input_kind = kind;
+            for (expression, ambiguous) in [
+                ("∀ p r : Nat, r < p → r = 0 ↔ r % p = 0", true),
+                ("∀ n : Nat, 0 < n -> n = n <-> True", true),
+                (
+                    "True → /- outer /- ↔ -/ , -/ (∃ x : Nat, x = 0) ↔ True",
+                    true,
+                ),
+                ("True → (True ↔ True)", false),
+                ("(True → True) ↔ True", false),
+                ("True → ∀ x : Nat, x = 0 ↔ 0 = x", false),
+                ("∀ f : Nat → Nat, f 1 = 1 ↔ 1 = f 1", false),
+                ("True → True -- ↔ False\n", false),
+                ("True → \"↔\" = \"↔\"", false),
+            ] {
+                frozen.lean_statement = match kind {
+                    LeanInputKind::Proposition => expression.into(),
+                    LeanInputKind::File => format!(
+                        "import Mathlib\n\ndef wishpool_target_prop : Prop :=\n  {expression}\n"
+                    ),
+                };
+                let result = validate_frozen_target(&frozen, path);
+                if ambiguous {
+                    let (status, Json(body)) = result.expect_err(expression);
+                    assert_eq!(status, StatusCode::BAD_REQUEST);
+                    assert_eq!(body["path"], path);
+                    assert_eq!(body["error"], "invalid_lean_target");
+                    assert!(body["diagnostic"].as_str().unwrap().contains("→ (P ↔ Q)"));
+                } else {
+                    result.unwrap_or_else(|e| panic!("{expression}: {e:?}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frozen_target_scope_at_input_limit() {
+        let suffix = "True → True ↔ True";
+        let text = format!("{}{suffix}", " ".repeat(65536 - suffix.len()));
+        let chars: Vec<_> = text.chars().collect();
+        let start = std::time::Instant::now();
+        let offset = crate::publication_policy::ambiguous_target_scope(&chars).unwrap();
+        assert_eq!(chars[offset], '↔');
+        eprintln!(
+            "target scope scan, {} bytes: {:?}",
+            text.len(),
+            start.elapsed()
+        );
+        let nested: Vec<_> = format!("{}True{}", "(".repeat(32766), ")".repeat(32766))
+            .chars()
+            .collect();
+        assert_eq!(
+            crate::publication_policy::ambiguous_target_scope(&nested),
+            None
+        );
+    }
+
     #[test]
     fn academic_credit_rejects_tool_names_only_in_credit_fields() {
         for (value, path, correction) in [

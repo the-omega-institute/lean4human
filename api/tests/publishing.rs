@@ -2715,6 +2715,13 @@ async fn admin_publication(scenario: PublicationPath) {
         headers
     };
     let initial_draft = if replay_pinned_read {
+        let mut invalid = content.clone();
+        invalid["leanStatement"] = json!("∀ r p : Nat, r < p → r = 0 ↔ r % p = 0");
+        let error = expect(&app, M::POST, direct_path, &direct_headers(), invalid, 400).await;
+        assert_eq!(error["error"], "invalid_lean_target");
+        assert_eq!(error["path"], "/leanStatement");
+        assert!(error["diagnostic"].as_str().unwrap().contains("→ (P ↔ Q)"));
+        assert_eq!(github_state.lock().await.generate_calls, 0);
         let failed = expect(
             &app,
             M::POST,
@@ -3292,6 +3299,13 @@ async fn admin_publication(scenario: PublicationPath) {
                 assert_eq!(result["error"], "invalid_lean_target");
                 assert_eq!(result["path"], "/changes/leanStatement");
                 assert!(!result["diagnostic"].as_str().unwrap().is_empty());
+                let mut ambiguous = request.clone();
+                ambiguous["changes"]["leanStatement"] = json!(
+                    "import Mathlib\n\ndef wishpool_target_prop : Prop := True → True ↔ True\n"
+                );
+                let error = expect(&restarted, M::POST, &correction_path, &h, ambiguous, 400).await;
+                assert_eq!(error["path"], "/changes/leanStatement");
+                assert!(error["diagnostic"].as_str().unwrap().contains("→ (P ↔ Q)"));
                 for input in [" \r\n\t".to_owned(), "é".repeat(32_769)] {
                     let mut invalid = request.clone();
                     invalid["changes"]["leanStatement"] = json!(input);
