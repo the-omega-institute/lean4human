@@ -385,7 +385,8 @@
       "title": "Localize the website and repository guides",
       "behavior": "Default first visits to English, support Simplified Chinese, encode the selected locale in the URL and remember it in the browser.",
       "acceptance": [
-        "Home, catalog, story, public contributor profiles, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
+        "Home, catalog, story, About us, public contributor profiles, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
+        "The shared footer opens /{locale}/about. Visitors can reload or share this public introduction to Lean4Human and follow links to ChronoAI, the trureturing atlas, books and live observatory, and The Omega Institute on GitHub. The introduction works without contacting those sites.",
         "Default development collaboration and repository agent replies to Simplified Chinese. After setup, AGENTS.md and CLAUDE.md open the Simplified Chinese guide, which links to the English edition. Adding a language requires a registry entry and translated resources without application logic changes.",
         "The website serves the home page, catalog, problem details, story, public contributor profiles and account at shareable locale-prefixed paths. The story uses /{locale}/story and profiles use /{locale}/contributors/{githubId}. Direct loads, reloads and browser history preserve the destination. Existing catalog and account hash bookmarks open their canonical paths. Removed page URLs return to the catalog in the selected language."
       ]

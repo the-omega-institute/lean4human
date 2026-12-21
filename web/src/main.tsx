@@ -14,6 +14,7 @@ import { PaperContributorPage } from './PaperContributors'
 import { ContributorPage } from './ContributorPage'
 import { HomePage } from './HomePage'
 import { StoryPage } from './StoryPage'
+import { AboutPage, liveHref } from './AboutPage'
 import { BrandMark } from './BrandMark'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { useAccountShell } from './useAccountShell'
@@ -91,7 +92,7 @@ function Application() {
   }, [title, base?.name])
 
   useEffect(() => {
-    if (previousDestination.current !== destination && (page === 'leaderboard' || atOrganizations || page === 'story' || profile) && !location.hash) {
+    if (previousDestination.current !== destination && (page === 'leaderboard' || atOrganizations || page === 'story' || page === 'about' || profile) && !location.hash) {
       document.getElementById(page + '-heading')?.focus({ preventScroll: true })
     }
     previousDestination.current = destination
@@ -159,7 +160,7 @@ function Application() {
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
         <a aria-current={atOrganizations ? 'page' : undefined} href={pageHref(locale, 'research-organizations')}>{organizations.nav}</a>
         <a aria-current={page === 'story' ? 'page' : undefined} href={pageHref(locale, 'story')}>{t.story}</a>
-        {page === 'home' && <a href="https://live.trureturing.org/" target="_blank" rel="noreferrer">
+        {page === 'home' && <a href={liveHref} target="_blank" rel="noreferrer">
           {t.civilization} <ArrowUpRight size={12} aria-hidden="true" />
         </a>}
       </nav>
@@ -178,12 +179,14 @@ function Application() {
       : page === 'paper-contributor' ? <PaperContributorPage key={contributorId} locale={locale} alias={contributorId ?? ''} />
       : page === 'contributor' ? <ContributorPage key={JSON.stringify([contributorId, locale])} locale={locale} contributorId={contributorId} />
       : page === 'story' ? <StoryPage locale={locale} />
+      : page === 'about' ? <AboutPage locale={locale} />
       : shell.content}
     <footer className="footer">
       <p className="footer-brand">
         <BrandMark size={20} className="footer-mark" /><span>Lean4Human</span><small>{t.tagline}</small>
       </p>
       <nav className="footer-links" aria-label={t.footerNav}>
+        <a aria-current={page === 'about' ? 'page' : undefined} href={pageHref(locale, 'about')}>{t.about}</a>
         <a href={pageHref(locale, 'story')}>{t.story}</a>
         <a href={pageHref(locale, 'problems')}>{t.problems}</a>
         <a href={pageHref(locale, 'papers')}>{t.papers}</a>

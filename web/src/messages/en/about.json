@@ -1,0 +1,17 @@
+{
+  "title": "About Lean4Human",
+  "intro": "We’re a community of researchers and developers who use Lean to verify mathematics and physics.",
+  "process": "We turn claims from papers into precise statements, check them against the source and look for proofs or counterexamples. The Lean kernel checks each proof.",
+  "projects": "Related projects",
+  "newTab": "Opens in a new tab",
+  "atlas": "trureturing Mathematical Atlas",
+  "atlasDescription": "Trace a theorem back to the definitions and earlier results its proof uses.",
+  "books": "trureturing Books",
+  "booksDescription": "Read monographs that distinguish Lean-verified results, written proofs and open problems.",
+  "live": "TRURETURING // LIVE",
+  "liveDescription": "Follow research and Lean verification as they unfold in a 3D observatory.",
+  "chrono": "ChronoAI",
+  "chronoDescription": "See how researchers work with AI agents to produce results others can verify.",
+  "github": "The Omega Institute on GitHub",
+  "githubDescription": "Explore the code and discussions behind Lean4Human, trureturing and other projects."
+}
