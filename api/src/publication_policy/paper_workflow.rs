@@ -379,6 +379,14 @@ pub(crate) fn queue_action(
     }
 }
 
+/// Widen an empty ordinary search once, only for a waiting tree-capable caller.
+#[cfg_attr(verus_keep_ghost, verus_spec(retry => ensures
+    retry == (!searched_trees && tree_waiter),
+))]
+pub(crate) fn retry_with_trees(searched_trees: bool, tree_waiter: bool) -> bool {
+    !searched_trees && tree_waiter
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (!(previous && same_owner))))]
 pub(crate) fn takeover_owner(previous: bool, same_owner: bool) -> bool {
     !previous || !same_owner
