@@ -22,7 +22,7 @@ export const researchPresenceSchema = z.object({
   subject: z.string(), observedAt: time, online: count, page: z.int().positive(), pageSize: z.literal(20),
   rows: z.array(z.object({
     session: z.uuidv4().lowercase(), accountRef: z.base64url().length(16), displayName: z.string().nullish(),
-    state: z.enum(['working', 'waiting']), renewedAt: time,
+    state: z.enum(['working', 'waiting']), renewedAt: time, clientVersion: z.string().nullish(),
   })),
 }).refine(({ page, pageSize, online, rows }) =>
   rows.length === Math.min(pageSize, Math.max(0, online - (page - 1) * pageSize))
@@ -88,7 +88,7 @@ export const researchSchema = z.object({
     stateCounts: z.record(state, count).optional(),
     waitingReasons: z.partialRecord(reason, count).optional(),
     rows: z.array(z.object({
-      alias: z.string(), tasks: z.array(task), state, reason,
+      alias: z.string(), clientVersion: z.string().nullish(), tasks: z.array(task), state, reason,
       heartbeatAt: time.nullable(), decidedAt: time.nullable(), expiresAt: time.nullable(), task: task.nullable(),
     })),
   }).nullable(),

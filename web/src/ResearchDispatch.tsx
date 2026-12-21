@@ -182,6 +182,7 @@ function Sessions({ data, units, filters, onFilter, loading }: Filters & { data:
         const age = row.heartbeatAt === null ? null : Math.max(0, Math.floor((Date.parse(observedAt) - Date.parse(row.heartbeatAt)) / 1000))
         return <li key={row.alias}>
           <div><strong>{row.alias}</strong>
+            <small>{copy.clientVersion} {row.clientVersion ?? copy.notReported}</small>
             <small>{copy.subscribed} {row.tasks.map(task => copy[task]).join(' / ') || copy.unknown}</small></div>
           <div><b className={'research-' + row.state}>{copy[row.state]}</b> {row.task && copy[row.task]}
             <small>{copy['reason_' + row.reason]}</small></div>

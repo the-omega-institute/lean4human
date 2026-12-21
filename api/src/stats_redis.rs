@@ -58,6 +58,8 @@ pub(crate) enum ResearchLease {
     Release,
 }
 
+pub(crate) type OnlineResearchSession = (String, String, bool, i64, Option<String>, Option<String>);
+
 pub(crate) struct ResearchOwner {
     route: String,
     generation: String,
@@ -176,6 +178,8 @@ for _, id in ipairs(ids) do
         end
     end
     table.insert(rows, type(name) == 'string' and name or false)
+    local version = redis.pcall('GET', ARGV[7] .. owner)
+    table.insert(rows, type(version) == 'string' and version or false)
 end
 return {now, online, rows}
 "#;
@@ -520,14 +524,13 @@ impl SiteRedis {
         })
     }
 
-    // verus-boundary 932e0da71c85950f80fabb72d1d9916f56e7d68443b00e1fe7ea299611c58577 Sample a Redis-clock page with optional names and validate canonical session identifiers.
+    // verus-boundary 226bf538412ac0943a644561e52688045c301759fa73946c16f2fcc48ee6d0c0 Sample a Redis-clock page with optional names and client versions and validate canonical session identifiers.
     pub(crate) async fn admin_research_presence(
         &self,
         offset: usize,
         limit: usize,
-    ) -> RedisResult<(i64, u64, Vec<(String, String, bool, i64, Option<String>)>)> {
-        type Sample = (i64, u64, Vec<(String, String, bool, i64, Option<String>)>);
-        let sample: Sample = self
+    ) -> RedisResult<(i64, u64, Vec<OnlineResearchSession>)> {
+        let sample: (i64, u64, Vec<OnlineResearchSession>) = self
             .execute_as(
                 "presence",
                 redis::cmd("EVAL_RO")
@@ -541,10 +544,11 @@ impl SiteRedis {
                     .arg(RESEARCH_TTL_MS)
                     .arg(self.dispatch_key("active-name", ""))
                     .arg(self.dispatch_key("active-account", ""))
-                    .arg(self.dispatch_key("account-name", "")),
+                    .arg(self.dispatch_key("account-name", ""))
+                    .arg(self.dispatch_key("active-version", "")),
             )
             .await?;
-        for (session, _, _, _, _) in &sample.2 {
+        for (session, ..) in &sample.2 {
             let id = Uuid::parse_str(session).map_err(|_| invalid_reply())?;
             if id.get_version_num() != 4
                 || id.get_variant() != uuid::Variant::RFC4122
@@ -938,6 +942,7 @@ mod tests {
                 first.account_ref.clone(),
                 true,
                 expires - 60_000,
+                None,
                 None
             )
         );
@@ -999,7 +1004,7 @@ mod tests {
         let (_, count, last) = b.admin_research_presence(20, 20).await.unwrap();
         assert_eq!((count, last.len()), (21, 1));
         rows.extend(last);
-        for ((session, account, working, _, _), (_, owner)) in rows.iter().zip(&leases) {
+        for ((session, account, working, ..), (_, owner)) in rows.iter().zip(&leases) {
             assert_eq!(session, &owner.session.to_string());
             assert_eq!(account, &owner.account_ref);
             assert!(!working);
