@@ -21,7 +21,7 @@ opentelemetry-otlp = { version = "=0.33.1", default-features = false, features =
 tracing-opentelemetry = { version = "=0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 casbin = { version = "3.0.0", default-features = false, features = ["runtime-tokio"] }
-chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.5.1" }
+chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.7.0" }
 axum = "0.8"
 base64 = "0.23"
 bson = { version = "3", features = ["serde_json-1"] }
