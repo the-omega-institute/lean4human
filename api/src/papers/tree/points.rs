@@ -55,7 +55,7 @@ pub(super) async fn leaf(
     Ok(points)
 }
 
-// verus-boundary 89aa0d37a21052e1134e80908781a4d1357d3d7cdf5ea146341da26a89a1d913 Parses each point and passes text, form, evidence and edge facts to the existing publication validators.
+// verus-boundary a8ea006cc3e028f1561c8208708035c79cb00ff2ec44e25b550e1fe306df208d Parses each point and passes text, form, evidence and edge facts to the existing publication validators.
 fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
     let err = |field: &str, hint: &str| inventory_error(&format!("{path}/{field}"), hint);
     if !policy::point_size(point.to_string().len()) {
@@ -133,6 +133,9 @@ fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
                 return Err(err(field, "Provide up to 512 distinct Point keys."));
             }
         }
+    }
+    if let Some(publication) = point.get("publication") {
+        publishing::check_authorship(publication, &format!("{path}/publication"))?;
     }
     relations::validate_evidence(point, path)
 }
@@ -337,6 +340,23 @@ mod tests {
         p["key"] = json!(format!("p{key}"));
         p["locator"] = json!(format!("Q1({key})"));
         p
+    }
+
+    #[test]
+    fn tool_credit_rejects_only_the_affected_tree_point() {
+        let mut rows = Vec::new();
+        let mut point = sample(1);
+        point["disposition"] = json!("create");
+        point["publication"] = json!({"targetRegistration":{"authors":["Codex (GPT-6)"]}});
+        point["proposal"] = json!({});
+        let receipts = apply_batch("root", &mut rows, vec![sample(0), point], 0);
+        assert_eq!(receipts[0]["status"], "saved");
+        assert_eq!(receipts[1]["status"], "rejected");
+        assert_eq!(
+            receipts[1]["path"],
+            "/points/1/publication/targetRegistration/authors/0"
+        );
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]

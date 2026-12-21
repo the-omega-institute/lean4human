@@ -1219,7 +1219,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "proposers": {"type":"array","maxItems":128,"items":{"type":"string","minLength":1,"maxLength":320},"description":"Names in source order. Each name is limited to 320 UTF-8 bytes."},
+          "proposers": {"type":"array","maxItems":128,"items":{"type":"string","minLength":1,"maxLength":320},"description":"Documented proposers in source order. Omit unsupported names. Keep AI tools and models in agentDisclosure. Each name is limited to 320 UTF-8 bytes."},
           "year": {"type":"integer","minimum":1,"maximum":9999,"description":"Documented year the proposition was posed."},
           "sourceYear": {"type":"integer","minimum":1,"maximum":9999,"description":"Year of the cited work. May be recorded alone. Display this as the source year when the proposal year is unknown."}
         },
@@ -1303,7 +1303,7 @@
         "description": "Drafts may omit fields. Publication requires all fields. The publisher supplies the original authors, precise location, prior attribution and the value of formalizing the statement in both languages. Use plain text for authors, locator, prior credit and both value fields. Registration freezes these values along with the Lean code.",
         "properties": {
           "kind": {"type":"string","enum":["open-question","written-result"]},
-          "authors": {"type":"array","maxItems":128,"items":{"type":"string","maxLength":30000}},
+          "authors": {"type":"array","maxItems":128,"items":{"type":"string","maxLength":30000},"description":"Only documented original authors. A tool or model byline is invalid_academic_author. Preserve agentDisclosure. If no author is established, keep the draft pending without inventing credit."},
           "locator": {"type":"string","maxLength":30000},
           "priorCredit": {"type":"string","maxLength":30000},
           "value": {"type":"object","properties":{"en":{"type":"string","maxLength":30000},"zh":{"type":"string","maxLength":30000}},"additionalProperties":false}

@@ -4,6 +4,8 @@
   "onlineSessions": "在线会话 {count} 个",
   "onlineAgentPages": "在线科研 Agent 分页",
   "agentSession": "会话 ID",
+  "clientVersion": "客户端版本",
+  "notReported": "未上报",
   "nyxName": "NyxID 名称",
   "noDisplayName": "暂无可显示名称",
   "shareNameHint": "如愿共享姓名，用户可填写 NyxID 显示名称，在有权编辑的 Lean4Human 目录连接上开启姓名共享，然后让 Agent 重新连接。",

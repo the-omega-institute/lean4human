@@ -123,6 +123,53 @@ async fn accepted_review_is_preferred_after_existing_tickets_and_can_fall_back()
     db.drop().await.unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn mixed_claims_keep_tree_access_in_both_orders() {
+    let (env, db) = crate::auth::tests::mongo_fixture().await;
+    let app = Application::new(crate::auth::tests::defaults(), &env)
+        .await
+        .unwrap();
+    let rounds = app.store.db.collection::<Document>("papers");
+    let round = ObjectId::new();
+    rounds.insert_one(doc!{"_id":round,"title":"Tree","owner":"writer",
+        "pointCount":0,"points":[],"sourceUrl":"https://example.org/paper","sourceSha256":"a".repeat(64),
+        "status":"pending","decisionSlot":"test","approvalThreshold":1,"reviewAuthors":["writer"],
+        "treeScope":{"node":"root","reviewDigest":"b".repeat(64)}}).await.unwrap();
+    assert_eq!(claim(&app, "plain").await.unwrap(), json!({"paper":null}));
+    let node = app.paper_dispatch.node.get().unwrap();
+    let owner = find_owner(&directory(&app)).await.unwrap().unwrap();
+    for (account, first) in [("plain", false), ("trees", true)] {
+        // Queue both messages on this single-thread runtime before the actor runs.
+        let started = Instant::now();
+        let (a, b, duplicate) = tokio::join!(biased;
+            node.send(&owner, account, first),
+            node.send(&owner, account, !first),
+            node.send(&owner, account, false)
+        );
+        eprintln!("tree first={first}, three claims: {:?}", started.elapsed());
+        let ticket = if first { a.unwrap() } else { b.unwrap() };
+        assert_eq!(ticket["paper"]["id"], round.to_hex());
+        assert!(ticket["assignmentId"].is_string());
+        assert_eq!(duplicate.unwrap(), ticket);
+        assert_eq!(claim(&app, account).await.unwrap(), json!({"paper":null}));
+        assert_eq!(
+            claim_with_options(&app, account, true).await.unwrap(),
+            ticket
+        );
+    }
+    let (plain, trees) = tokio::join!(biased;
+        node.send(&owner, "full", false),
+        node.send(&owner, "full", true)
+    );
+    assert_eq!(plain.unwrap(), json!({"paper":null}));
+    assert_eq!(trees.unwrap(), json!({"paper":null}));
+    let row = rounds.find_one(doc! {"_id":round}).await.unwrap().unwrap();
+    assert_eq!(row.get_array("tickets").unwrap().len(), 2);
+    app.paper_dispatch.shutdown(&app).await.unwrap();
+    db.drop().await.unwrap();
+}
+
 /// Kameo owns one swarm per OS process. Use a child copy of this Rust test
 /// executable for each API instance, with a separate test database for each run.
 fn peer_process(database: String) {
