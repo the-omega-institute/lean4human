@@ -238,6 +238,7 @@ impl ContributorSource {
         .map_err(|_| BAD_DATA)?
     }
 
+    // verus-boundary cb20cad16bc421ab1059d68f19fd96b79eb832212969a510266b27d33c070e8b Stream only opted-out IDs from the MongoDB preference collection for snapshot construction.
     async fn opted_out(store: &store::Store) -> Result<HashSet<String>> {
         let mut cursor = store
             .durable_collection(PARTICIPATION)
@@ -252,7 +253,7 @@ impl ContributorSource {
         Ok(ids)
     }
 
-    // verus-boundary e8b1a040a5a516498b64b2d4c831c702691e9293a95add523ce2dae92a6ab946 Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
+    // verus-boundary d672fae647cd690fd8a318dd07a45594c2e3092cd8d6e2355d2fe18df39ecaca Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
     async fn compute(store: &store::Store, at: DateTime) -> Result<Arc<Leaderboard>> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?;
         let ((rows, selection), opted_out) = tokio::try_join!(Self::inputs(store), async {
@@ -347,7 +348,7 @@ async fn settings(store: &store::Store) -> Result<OfficialLeaderboardSettings> {
     security(("BrowserSession" = [])),
     responses((status = 200, body = OfficialLeaderboardSettings, description = "Official GitHub accounts displayed independently of community ranking preferences."))
 )]
-// verus-boundary b73e8e22dc80ebdaea76f0e95b14893eeeace3ca92e788b5ed714ff52f387cff Authenticate the browser administrator, bind the expected subject and load the MongoDB editor view.
+// verus-boundary 41f4e0e601049f3f1c905992519465c01a4a5de2130c84433f1db37c9395f55a Authenticate the browser administrator, bind the expected subject and load the MongoDB editor view.
 pub(super) async fn read_settings(
     State(app): State<App>,
     h: HeaderMap,
@@ -365,7 +366,7 @@ pub(super) async fn read_settings(
     request_body = OfficialLeaderboardUpdate,
     responses((status = 200, body = OfficialLeaderboardSettings, description = "Saved official accounts and requested a leaderboard refresh."), (status=400, description="Invalid or duplicate account"), (status=409, description="Account or settings changed"))
 )]
-// verus-boundary 41fb26aa0cb03e9032dba1ce44aae4b16f6380695ceabcd2d6ee49e14e57c931 Bind the browser administrator, apply current_revision, selectable_author and next_revision, then persist with MongoDB CAS and notify the stats feed.
+// verus-boundary 55cd5213eed97b5c8d72d64b75b21bebd1fea80db1aa0c36fce07159757e2d44 Bind the browser administrator, apply current_revision, selectable_author and next_revision, then persist with MongoDB CAS and notify the stats feed.
 pub(super) async fn update_settings(
     State(app): State<App>,
     h: HeaderMap,
@@ -402,6 +403,7 @@ pub(super) async fn update_settings(
     Ok(Json(current))
 }
 
+// verus-boundary d45fd3213baee083f5b5a7ee6044a00a1fa95e1b7dc2e492a5d41d09502da11e Apply MongoDB insert or revision CAS and notify the Redis or Kameo honors feed after confirmation.
 async fn save_revision(
     app: &App,
     collection: &str,
@@ -435,6 +437,7 @@ async fn save_revision(
     Ok(())
 }
 
+// verus-boundary f93e8d83f0b38dbacc0ea5bbd53c228c23930a6a4e4899eb9f93dc3102b42d4a Check the verified browser session and MongoDB binding, project BSON and apply current_revision and next_revision before saving.
 async fn participation(
     app: &App,
     h: &HeaderMap,
@@ -487,6 +490,7 @@ async fn participation(
     security(("BrowserSession" = [])),
     responses((status = 200, body = Participation, description = "Participation for the bound GitHub account"),
         (status = 401, description = "Browser sign-in required"), (status = 409, description = "Missing or changed account binding")))]
+// verus-boundary 8f6a46efe3d665d0ff321a015c20a7db22ff5c34ed1027c857d7b2656b41bdde Return the private Axum browser read with Cache-Control no-store.
 pub(super) async fn read_participation(State(app): State<App>, h: HeaderMap) -> impl IntoResponse {
     (
         [(axum::http::header::CACHE_CONTROL, "no-store")],
@@ -499,6 +503,7 @@ pub(super) async fn read_participation(State(app): State<App>, h: HeaderMap) -> 
     responses((status = 200, body = Participation, description = "Saved preference and requested a leaderboard refresh"),
         (status = 401, description = "Browser sign-in required"), (status = 403, description = "Origin mismatch"),
         (status = 409, description = "Account, binding or version changed")))]
+// verus-boundary d74cb541d50c15f55f534b3bf34528f64c6f22469ee97e5e69379624b44a620b Deserialize the Axum preference request and apply the private response cache policy.
 pub(super) async fn update_participation(
     State(app): State<App>,
     h: HeaderMap,
@@ -510,7 +515,7 @@ pub(super) async fn update_participation(
     )
 }
 
-// verus-boundary 056d852fcc3b9de6737dacd78885e36ca86531c8b3a6ae670043e4cd78203049 Register the browser settings endpoint on the Axum router.
+// verus-boundary 99496af323c9e0219ec8c3cbbc10f68c8ef640bff117045362bdf9177c71ed0a Register the browser settings endpoint on the Axum router.
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -588,7 +593,7 @@ struct AuthorRanking {
     open_resolution: Option<RepresentativeSolution>,
 }
 
-// verus-boundary d51e991926d6d98d61aebf541c02da57d98e56c308e8579288641e03e1defa12 Projects BSON receipts into rankings using verified ordering, representative selection and checked author and global totals, returning the leaderboard data error on overflow.
+// verus-boundary 5f9b4cff7242a5aeb38e2d75d6057e0c1f161adfab2ee9de0a8737fcfdfe7da3 Project proof receipts into both views using community_author on personal opt-outs and a separate official ID lookup before truncation.
 fn rank(
     mut rows: Vec<proofs::CatalogRow>,
     official_ids: &HashSet<String>,
