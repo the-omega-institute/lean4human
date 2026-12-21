@@ -40,29 +40,42 @@ const ISSUE: &str = r#"
 redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[3])
 redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3])
 -- A missing claim is neutral. A verified clear also fences tickets still in flight.
-if ARGV[5] == '1' then
-    redis.pcall('SET', KEYS[4], ARGV[2], 'EX', ARGV[3])
-    if ARGV[4] == '' then
-        redis.pcall('DEL', KEYS[5])
-    else
-        redis.pcall('SET', KEYS[3], ARGV[4], 'EX', ARGV[3])
-    end
+if ARGV[5] ~= '1' then return {'skipped', 'unchanged'} end
+local writer = redis.pcall('SET', KEYS[4], ARGV[2], 'EX', ARGV[3])
+local fence = 'stored'
+if writer.err then
+    -- An older ticket must not republish a name after a failed writer update.
+    local revoked = redis.pcall('DEL', KEYS[4])
+    fence = type(revoked) == 'number' and 'write_error_revoked' or 'write_error'
 end
-return 1
+if ARGV[4] == '' then
+    local cleared = redis.pcall('DEL', KEYS[5])
+    return {fence, type(cleared) == 'number' and 'cleared' or 'clear_error'}
+end
+local saved = redis.pcall('SET', KEYS[3], ARGV[4], 'EX', ARGV[3])
+return {fence, saved.err and 'write_error' or 'stored'}
 "#;
 const REDEEM: &str = r#"
-if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
+if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('GET', KEYS[2]) ~= ARGV[2] then return nil end
 redis.call('DEL', KEYS[1], KEYS[2])
 redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[4])
 -- Only the winning socket receives this ticket's optional verified name.
 local name = redis.pcall('GETDEL', KEYS[7])
+local ticket_read, binding, shared = 'hit', 'stored', 'skipped'
 if type(name) == 'string' then
-    redis.pcall('SET', KEYS[8], name, 'EX', ARGV[4])
-    if redis.pcall('GET', KEYS[9]) == ARGV[2] then
-        redis.pcall('SET', KEYS[10], name, 'EX', ARGV[4])
+    local active = redis.pcall('SET', KEYS[8], name, 'EX', ARGV[4])
+    if active.err then binding = 'write_error' end
+    local writer = redis.pcall('GET', KEYS[9])
+    if writer == ARGV[2] then
+        local saved = redis.pcall('SET', KEYS[10], name, 'EX', ARGV[4])
+        shared = saved.err and 'write_error' or 'stored'
+    else
+        shared = type(writer) == 'table' and 'writer_read_error' or 'fenced'
     end
 else
-    redis.pcall('SET', KEYS[11], ARGV[6], 'EX', ARGV[4])
+    ticket_read = type(name) == 'table' and 'read_error' or 'missing'
+    local link = redis.pcall('SET', KEYS[11], ARGV[6], 'EX', ARGV[4])
+    binding = link.err and 'link_write_error' or 'fallback_linked'
 end
 -- Invalidate the old observation before the new socket can subscribe.
 -- A broken monitoring key must not invalidate the credential exchange.
@@ -70,7 +83,7 @@ local route = ARGV[5]
 redis.pcall('HDEL', KEYS[4], route)
 redis.pcall('ZREM', KEYS[5], route)
 redis.pcall('ZREM', KEYS[6], route)
-return 1
+return {ticket_read, binding, shared}
 "#;
 const RELEASE: &str = r#"
 redis.pcall('DEL', KEYS[2], KEYS[3])
@@ -78,7 +91,7 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) 
 return 0
 "#;
 
-// verus-boundary 46b7410fc4654a40e86e1f55f9cffb40c3f628fac447201e72c7314ab14645ef Encode the verified name update and dispatch the account-scoped ticket script.
+// verus-boundary 8b556f26ba7c2c3947070975480d4cabc43280c5713510267ae4716b13e27a9c Issue the scoped ticket and log only the two fixed writer and update outcomes from the Redis script.
 async fn issue(
     redis: &SiteRedis,
     account: &str,
@@ -88,8 +101,8 @@ async fn issue(
     let ticket = Uuid::new_v4().to_string();
     let digest = auth::sha256(&ticket);
     let target = format!("{account}:{session}");
-    redis
-        .execute_as::<()>(
+    let (writer, action) = redis
+        .execute_as::<(String, String)>(
             "session",
             redis::cmd("EVAL")
                 .arg(ISSUE)
@@ -107,6 +120,7 @@ async fn issue(
         )
         .await
         .map_err(|_| UNAVAILABLE)?;
+    summer::tracing::info!(event = "research_name_issue", writer, action);
     Ok(ticket)
 }
 
@@ -170,7 +184,7 @@ fn bearer(headers: &HeaderMap) -> Result<&str> {
     Ok(token)
 }
 
-// verus-boundary ba2f9d5e7c556dca9ac7839229652eac415fc0a100bb6956c8d442f8b4615601 Redeem a one-use ticket and bind scoped Redis keys to the winning socket generation.
+// verus-boundary 3a77d74bd7ea060d4d93db32807f98e8b7bfd460d8c5b5bcb61f385ce963bee6 Bind the winning generation and report only the Redis script’s fixed outcomes for the optional name.
 async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
     let digest = auth::sha256(ticket);
     let key = redis.dispatch_key("ticket", &digest);
@@ -191,8 +205,8 @@ async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
     bytes.copy_from_slice(&hash.as_ref()[..16]);
     let presence_id = uuid::Builder::from_random_bytes(bytes).into_uuid();
     let generation = Uuid::new_v4().to_string();
-    let won = redis
-        .execute_as::<bool>(
+    let (ticket_read, binding, shared) = redis
+        .execute_as::<Option<(String, String, String)>>(
             "session",
             redis::cmd("EVAL")
                 .arg(REDEEM)
@@ -214,10 +228,9 @@ async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
                 .arg(account),
         )
         .await
-        .map_err(|_| UNAVAILABLE)?;
-    if !won {
-        return Err(BAD_TICKET);
-    }
+        .map_err(|_| UNAVAILABLE)?
+        .ok_or(BAD_TICKET)?;
+    summer::tracing::info!(event = "research_name_redeem", ticket_read, binding, shared);
     Ok(Binding {
         account: account.to_owned(),
         session,
@@ -640,6 +653,133 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_REDIS_URL"]
+    async fn name_diagnostics_distinguish_optional_failures_without_exposing_credentials() {
+        use serde_json::json;
+        let url = std::env::var("TEST_REDIS_URL").unwrap();
+        let ca = std::env::var("TEST_REDIS_CA_FILE").ok();
+        let redis = SiteRedis::new(&url, &Uuid::new_v4().to_string(), ca.as_deref()).unwrap();
+        let account = auth::account_key("issuer", "private-subject");
+        let session = Uuid::new_v4();
+        let ((), records) = crate::logging::tests::capture(async {
+            let ticket = issue(&redis, &account, session, Some("private-name"))
+                .await
+                .unwrap();
+            let key = redis.dispatch_key("ticket-name", &auth::sha256(&ticket));
+            redis
+                .execute::<()>(redis::cmd("DEL").arg(&key))
+                .await
+                .unwrap();
+            redis
+                .execute::<()>(redis::cmd("HSET").arg(key).arg("private").arg("value"))
+                .await
+                .unwrap();
+            let bound = redeem(&redis, &ticket).await.unwrap();
+            assert_eq!(bound.valid().await, Some(true));
+            assert!(redeem(&redis, &ticket).await.is_err());
+            let ticket = issue(&redis, &account, session, None).await.unwrap();
+            redeem(&redis, &ticket).await.unwrap();
+            let named = issue(&redis, &account, session, Some("private-name"))
+                .await
+                .unwrap();
+            let clear = issue(&redis, &account, Uuid::new_v4(), Some(""))
+                .await
+                .unwrap();
+            redeem(&redis, &named).await.unwrap();
+            redeem(&redis, &clear).await.unwrap();
+            let last = issue(&redis, &account, session, Some("private-name"))
+                .await
+                .unwrap();
+            redeem(&redis, &last).await.unwrap();
+        })
+        .await;
+        let fields: Vec<_> = records
+            .iter()
+            .map(|r| &r["fields"])
+            .filter(|f| f["event"] == "research_name_issue" || f["event"] == "research_name_redeem")
+            .collect();
+        let issued = |writer: &str, action: &str| {
+            json!({
+                "event":"research_name_issue","writer":writer,"action":action
+            })
+        };
+        let redeemed = |ticket_read: &str, binding: &str, shared: &str| {
+            json!({
+                "event":"research_name_redeem","ticket_read":ticket_read,"binding":binding,"shared":shared
+            })
+        };
+        assert_eq!(
+            json!(fields),
+            json!([
+                issued("stored", "stored"),
+                redeemed("read_error", "fallback_linked", "skipped"),
+                issued("skipped", "unchanged"),
+                redeemed("missing", "fallback_linked", "skipped"),
+                issued("stored", "stored"),
+                issued("stored", "cleared"),
+                redeemed("hit", "stored", "fenced"),
+                redeemed("missing", "fallback_linked", "skipped"),
+                issued("stored", "stored"),
+                redeemed("hit", "stored", "stored")
+            ])
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn concurrent_ticket_replays_emit_one_private_name_result_per_winner() {
+        use std::time::Instant;
+        let url = std::env::var("TEST_REDIS_URL").unwrap();
+        let ca = std::env::var("TEST_REDIS_CA_FILE").ok();
+        let site = SiteRedis::new(&url, &Uuid::new_v4().to_string(), ca.as_deref()).unwrap();
+        let redis = &site;
+        let session = Uuid::new_v4();
+        let started = Instant::now();
+        let ((), records) = crate::logging::tests::capture(async {
+            for _ in 0..8 {
+                futures_util::future::join_all((0..32).map(|i| async move {
+                    let name = format!("private-name-{i}");
+                    let account = auth::account_key("issuer", &name);
+                    let ticket = issue(redis, &account, session, Some(&name)).await.unwrap();
+                    let (x, y) = tokio::join!(redeem(redis, &ticket), redeem(redis, &ticket));
+                    let winner = match (x, y) {
+                        (Ok(winner), Err(err)) | (Err(err), Ok(winner))
+                            if err.0 == StatusCode::UNAUTHORIZED =>
+                        {
+                            winner
+                        }
+                        _ => panic!("expected one winning binding and one rejected replay"),
+                    };
+                    assert_eq!(winner.account, account);
+                    let key = redis.dispatch_key("active-name", &winner.generation);
+                    assert_eq!(
+                        redis
+                            .execute::<String>(redis::cmd("GET").arg(key))
+                            .await
+                            .unwrap(),
+                        name
+                    );
+                }))
+                .await;
+            }
+        })
+        .await;
+        let elapsed = started.elapsed();
+        for event in ["research_name_issue", "research_name_redeem"] {
+            let events: Vec<_> = records
+                .iter()
+                .filter(|v| v["fields"]["event"] == event)
+                .collect();
+            assert_eq!(events.len(), 256);
+            let json = serde_json::to_string(&events).unwrap();
+            assert!(!json.contains("private-name-"));
+            assert!(!json.contains(&session.to_string()));
+            eprintln!("{event} 256 events, {} JSON bytes", json.len());
+        }
+        eprintln!("8 batches of 32 ticket races plus readback: {elapsed:?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
     async fn research_names_follow_verified_accounts_across_live_sessions() {
         use crate::stats_redis::{ResearchLease, ResearchOwner};
         let url = std::env::var("TEST_REDIS_URL").unwrap();
@@ -750,6 +890,38 @@ mod tests {
         redeem(&b, &delayed).await.unwrap();
         assert_eq!(name(&b, session).await, None);
         assert_eq!(name(&b, bob.session).await.as_deref(), Some("New"));
+        // Model denial of just the writer SET without requiring ACL privileges.
+        let late = issue(&b, &alice, Uuid::new_v4(), Some("Late"))
+            .await
+            .unwrap();
+        let denied = r#"
+local driver = redis
+local redis = {call = driver.call, pcall = function(command, key, ...)
+    if command == 'SET' and key == KEYS[4] then return {err = 'test denial'} end
+    return driver.pcall(command, key, ...)
+end}
+"#;
+        let result = a
+            .execute::<(String, String)>(
+                redis::cmd("EVAL")
+                    .arg(format!("{denied}{ISSUE}"))
+                    .arg(5)
+                    .arg(a.dispatch_key("ticket", "test"))
+                    .arg(a.dispatch_key("pending", "test"))
+                    .arg(a.dispatch_key("ticket-name", "test"))
+                    .arg(a.dispatch_key("name-writer", &alice))
+                    .arg(&key)
+                    .arg("target")
+                    .arg("test")
+                    .arg(TICKET_SECONDS)
+                    .arg("")
+                    .arg(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result, ("write_error_revoked".into(), "cleared".into()));
+        redeem(&b, &late).await.unwrap();
+        assert_eq!(name(&a, session).await, None);
         a.execute::<()>(redis::cmd("HSET").arg(&key).arg("bad").arg("type"))
             .await
             .unwrap();
