@@ -37,6 +37,14 @@ pub(crate) struct Row {
 const RECORD: &str = r#"
 local account, owner, payload, delivery, expiry, mode = unpack(ARGV)
 if redis.call('GET', KEYS[4]) ~= owner then return 0 end
+-- Presence is indexed by connection generation, not the public session UUID.
+-- Keep the roster value no longer than the authenticated connection.
+local ttl = redis.call('PTTL', KEYS[4])
+if ARGV[7] ~= '' and ttl > 0 then
+    redis.call('SET', KEYS[5], ARGV[7], 'PX', ttl)
+else
+    redis.call('DEL', KEYS[5])
+end
 local clock = redis.call('TIME')
 local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
 local previous = redis.call('HGET', KEYS[1], account)
@@ -110,7 +118,7 @@ impl Tracker {
         }
     }
 
-    // verus-boundary aa6df28e68295cdf27dee4065d2b7b694532edaa513e32fcfc5cf0de8e051e54 Serialize a bounded observation and submit it to the session owner-conditional Lua operation with a timeout.
+    // verus-boundary 8dead72452d2e0561e648996adadffdf3725066a062ac286c2e6d145bc44dd8b Serialize a bounded observation and submit it to the session owner-conditional Lua operation with a timeout.
     pub(super) async fn write(
         &self,
         identity: &Binding,
@@ -148,15 +156,17 @@ impl Tracker {
         let mut command = redis::cmd("EVAL");
         command
             .arg(RECORD)
-            .arg(4)
+            .arg(5)
             .arg(&keys(redis)[..])
             .arg(redis.dispatch_key("active", &identity.route))
+            .arg(redis.dispatch_key("active-version", &identity.generation))
             .arg(&identity.route)
             .arg(&identity.generation)
             .arg(payload)
             .arg(pending.map_or("", |d| d.delivery_id.as_str()))
             .arg(row.expires_at.unwrap_or_default())
-            .arg(mode);
+            .arg(mode)
+            .arg(self.client_version.as_deref().unwrap_or_default());
         let _ = tokio::time::timeout(
             Duration::from_millis(250),
             redis.execute_as::<bool>("session", &mut command),

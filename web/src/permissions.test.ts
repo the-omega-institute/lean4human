@@ -632,8 +632,8 @@ test('online research roster renders missing names, distinct aliases and a singl
     locale, page: 2, onPage: () => {}, sample: { data, loading, retry: () => {} },
   }))
   const rows = [
-    { ...onlineSession, displayName: null },
-    { ...onlineSession, accountRef: '0123456789abcdef', displayName: '\u200b' },
+    { ...onlineSession, displayName: null, clientVersion: '0.10.3' },
+    { ...onlineSession, accountRef: '0123456789abcdef', displayName: '\u200b', clientVersion: '0.9.4' },
     { ...onlineSession, accountRef: 'fedcba9876543210', displayName: '  René 李  ' },
   ]
   const data = researchPresenceSchema.parse({ ...onlinePage, online: 23, rows })
@@ -652,6 +652,8 @@ test('online research roster renders missing names, distinct aliases and a singl
     rows.forEach((row, index) => {
       assert.ok(items[index].includes(row.accountRef))
       assert.ok(items[index].includes(row.session))
+      assert.ok(items[index].includes(row.clientVersion ?? (locale === 'zh' ? '未上报' : 'Not reported')))
+      assert.ok(items[index].includes(locale === 'zh' ? '客户端版本' : 'Client version'))
       assert.equal(items[index].includes(missing), index < 2)
     })
     assert.match(items[2], /<details><summary>.*René 李/)
@@ -777,7 +779,7 @@ test('claim replies preserve concurrent calls, mixed versions and ticket expiry 
   }
 })
 
-test('research monitoring separates anonymous self-reports, subscriptions, accepted offers and formal tickets', async () => {
+test('research monitoring separates anonymous self-reports, subscriptions, accepted offers and formal tickets', async t => {
   const observedAt = '2026-12-13T15:16:14Z'
   const path = researchPath({ page: 2, task: 'review', state: 'waiting' })
   assert.equal(path, '/api/v1/admin/research/dispatch?page=2&task=review&state=waiting')
@@ -788,7 +790,7 @@ test('research monitoring separates anonymous self-reports, subscriptions, accep
     subject, observedAt, page: 2, pageSize: 1, redispatchEnabled: true,
     presence: { online: 4, working: 3, waiting: 1, observedAt },
     subscriptions: { observedAt, online: 2, lost: 0, total: 2, rows: [
-      { alias: 'test', tasks: ['review'], state: 'waiting', reason: 'no_candidates',
+      { alias: 'test', clientVersion: '0.10.3', tasks: ['review'], state: 'waiting', reason: 'no_candidates',
         heartbeatAt: observedAt, decidedAt: observedAt, expiresAt: null, task: null },
     ] },
     candidates: { review: 0, proof: 50, revision: 3, discovery: 1 },
@@ -805,6 +807,16 @@ test('research monitoring separates anonymous self-reports, subscriptions, accep
     },
   }
   assert.deepEqual(await readAccountSample(path, researchSchema, subject, signal, async () => Response.json(sample)), sample)
+  const vite = await renderServer(t)
+  const { ResearchDispatch } = await vite.ssrLoadModule('/src/ResearchDispatch.tsx')
+  for (const clientVersion of ['0.10.3', null, undefined]) {
+    const rows = [{ ...sample.subscriptions.rows[0], clientVersion }]
+    const data = researchSchema.parse({ ...sample, subscriptions: { ...sample.subscriptions, rows } })
+    const html = renderToStaticMarkup(createElement(ResearchDispatch, {
+      data, locale: 'zh', filters: { page: 2, task: 'review', state: 'waiting' }, onFilter: () => {},
+    }))
+    assert.ok(html.includes(clientVersion ?? '未上报'))
+  }
   const stateCounts = { waiting: 2, offered: 0, received: 0, accepted: 0, lost: 1, unknown: 1 }
   const lastEventAt = {
     offered: '2026-12-13T16:01:00+01:00', received: observedAt, accepted: observedAt,
