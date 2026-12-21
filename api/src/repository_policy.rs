@@ -922,6 +922,49 @@ pub(crate) fn subject_name(size: usize, limit: usize, controls: bool) -> bool {
     size > 0 && size <= limit && !controls
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(equal => ensures
+    equal == (word.spec_bytes() == label.spec_bytes()),
+))]
+fn credit_word(word: &str, label: &str) -> bool {
+    matches!(
+        compare_text(word.as_bytes(), label.as_bytes()),
+        std::cmp::Ordering::Equal
+    )
+}
+
+/// Exact words, not substrings. Ambiguous names need a product or version
+/// marker in multi-word bylines (e.g. Claude Code versus Claude Shannon).
+#[cfg_attr(verus_keep_ghost, verus_spec(block => ensures block == (
+    word.spec_bytes() == "codex".spec_bytes() || word.spec_bytes() == "chatgpt".spec_bytes()
+    || word.spec_bytes() == "gpt".spec_bytes() || word.spec_bytes() == "copilot".spec_bytes()
+    || word.spec_bytes() == "deepseek".spec_bytes()
+    || (word.spec_bytes() == "claude".spec_bytes() && (single || version
+        || next.spec_bytes() == "code".spec_bytes() || next.spec_bytes() == "opus".spec_bytes()
+        || next.spec_bytes() == "sonnet".spec_bytes() || next.spec_bytes() == "haiku".spec_bytes()))
+    || (word.spec_bytes() == "gemini".spec_bytes() && (single || version
+        || next.spec_bytes() == "pro".spec_bytes() || next.spec_bytes() == "flash".spec_bytes()))
+    || ((word.spec_bytes() == "grok".spec_bytes() || word.spec_bytes() == "qwen".spec_bytes()
+        || word.spec_bytes() == "llama".spec_bytes()) && (single || version))
+)))]
+pub(crate) fn tool_byline(word: &str, next: &str, single: bool, version: bool) -> bool {
+    credit_word(word, "codex")
+        || credit_word(word, "chatgpt")
+        || credit_word(word, "gpt")
+        || credit_word(word, "copilot")
+        || credit_word(word, "deepseek")
+        || (credit_word(word, "claude")
+            && (single
+                || version
+                || credit_word(next, "code")
+                || credit_word(next, "opus")
+                || credit_word(next, "sonnet")
+                || credit_word(next, "haiku")))
+        || (credit_word(word, "gemini")
+            && (single || version || credit_word(next, "pro") || credit_word(next, "flash")))
+        || ((credit_word(word, "grok") || credit_word(word, "qwen") || credit_word(word, "llama"))
+            && (single || version))
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (authors <= 128 && (authors > 0 || year.is_some() || source_year.is_some())
         && (year matches Some(y) ==> 1 <= y <= 9999)

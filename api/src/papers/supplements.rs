@@ -383,7 +383,7 @@ pub(crate) fn orcid(raw: &str) -> Option<String> {
         .then_some(formatted)
 }
 
-// verus-boundary f50f8abf2853f2b6c09ff9f5758be30035482bd38b4c4fbb431a356a9e78b41c Maps metadata, date parser results, tag keys and URL evidence to text, term, date, chronology and ORCID rules with JSON pointers.
+// verus-boundary 2c9965ee14ce0fc38e3e799f6d3196641edb2b19cf604baeee4a4bbe230ac566 Maps metadata, date parser results, tag keys and URL evidence to text, term, date, chronology and ORCID rules with JSON pointers.
 fn validate(data: &mut PaperMetadata) -> std::result::Result<(), &'static str> {
     data.doi = data
         .doi
@@ -432,7 +432,7 @@ fn validate(data: &mut PaperMetadata) -> std::result::Result<(), &'static str> {
         return Err("/metadata/evidenceUrl");
     }
     for a in &mut data.authors {
-        if !checked_text(&a.name, 512) {
+        if !checked_text(&a.name, 512) || crate::publishing::tool_author(&a.name) {
             return Err("/metadata/authors");
         }
         if let Some(raw) = &mut a.orcid {
@@ -618,7 +618,7 @@ async fn grants(
     Ok(allowed)
 }
 
-// verus-boundary 5637688726fd82e4e9ce48c83bce3ac96decc20ded8b874ced31c593005ad362 Joins immutable coordinates against grants, projects only publish-approved metadata and applies display_doi.
+// verus-boundary 271f33fb9e712abdc52b0a68da13b6fac6517b3581f4c0a61b983525c01ec424 Joins immutable coordinates against grants, projects only publish-approved metadata and applies display_doi.
 pub(super) async fn visible(app: &App, work_ids: &[String]) -> Result<Vec<Value>> {
     if work_ids.is_empty() {
         return Ok(Vec::new());
@@ -646,6 +646,8 @@ pub(super) async fn visible(app: &App, work_ids: &[String]) -> Result<Vec<Value>
                 trees.push(tree.clone());
             }
             if let Some(m) = &mut r.metadata {
+                m.authors
+                    .retain(|a| !crate::publishing::tool_author(&a.name));
                 if !policy::display_doi(
                     r.doi_registered,
                     m.doi.as_deref() == row.get_str("doi").ok(),
@@ -1309,6 +1311,10 @@ mod tests {
         );
         for (value, path) in [
             (json!({"doi":"10.123/short"}), "/metadata/doi"),
+            (
+                json!({"authors":[{"name":"Codex (GPT-6)"}]}),
+                "/metadata/authors",
+            ),
             (
                 json!({"doi":"https://example.org/10.1234/name"}),
                 "/metadata/doi",
