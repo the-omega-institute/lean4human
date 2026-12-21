@@ -94,6 +94,10 @@ export async function requestSession(
   return { ...provider, enabled: true, user: { subject: data.user.subject, name: data.user.name } }
 }
 
+export const submissionQuota = z.strictObject({
+  base: z.int32().positive(), creditsPerSlot: z.int32().positive(), cap: z.int32().positive(),
+}).refine(({ base, cap }) => base <= cap)
+
 export const orcidReward = z.int32().nonnegative()
 const orcidAccount = z.object({
   enabled: z.boolean(),

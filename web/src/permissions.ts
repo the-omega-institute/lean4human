@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { expectedSubjectHeader, orcidReward } from './account.ts'
+import { expectedSubjectHeader, orcidReward, submissionQuota } from './account.ts'
 export const claimFields = ['roles', 'groups', 'permissions'] as const
 export type ClaimField = typeof claimFields[number]
 export type FieldConditions = Partial<Record<ClaimField, string[]>>
@@ -193,15 +193,21 @@ export function siteClaimValues(actions: PermissionAction[], field: ClaimField, 
   return [...saved].sort()
 }
 
-const paperSettings = z.object({ approvalThreshold: z.int32().positive(), orcidReward })
+const scalarSettings = { approvalThreshold: z.int32().positive(), orcidReward }
+const paperSettings = z.object({ ...scalarSettings, submissionQuota })
+const paperInputs = { ...scalarSettings, ...submissionQuota.shape }
 export type PaperSettings = z.infer<typeof paperSettings>
-export type PaperSettingChange = { field: keyof PaperSettings; value: number }
+export type PaperSettingChange =
+  | { field: keyof typeof scalarSettings; value: number }
+  | { field: 'submissionQuota'; value: PaperSettings['submissionQuota'] }
 
-export function parsePaperSetting(field: keyof PaperSettings, draft: string) {
+export function parsePaperSetting(field: keyof typeof paperInputs, draft: string) {
   if (!/^[0-9]+$/.test(draft)) return null
-  const result = paperSettings.shape[field].safeParse(Number(draft))
+  const result = paperInputs[field].safeParse(Number(draft))
   return result.success ? result.data : null
 }
+
+export const quotaFields = ['base', 'creditsPerSlot', 'cap'] as const
 
 export async function requestPaperSettings(subject: string, signal: AbortSignal, change?: PaperSettingChange, request: typeof fetch = fetch) {
   const update = change && { [change.field]: paperSettings.shape[change.field].parse(change.value) }
@@ -213,6 +219,8 @@ export async function requestPaperSettings(subject: string, signal: AbortSignal,
   })
   if (!response.ok) throw new Error('paperSettingsUnavailable')
   const confirmed = paperSettings.parse(await response.json())
-  if (change && confirmed[change.field] !== change.value) throw new Error('paperSettingsUnavailable')
+  if (change?.field === 'submissionQuota') {
+    if (quotaFields.some(key => confirmed.submissionQuota[key] !== change.value[key])) throw new Error('paperSettingsUnavailable')
+  } else if (change && confirmed[change.field] !== change.value) throw new Error('paperSettingsUnavailable')
   return confirmed
 }

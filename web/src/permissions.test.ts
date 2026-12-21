@@ -263,14 +263,16 @@ test('an administrator can use an exact identifier outside the available and sav
 test('paper settings accept whole i32 values and allow zero only for an ORCID reward', () => {
   assert.equal(parsePaperSetting('orcidReward', '0'), 0)
   assert.equal(parsePaperSetting('approvalThreshold', '0'), null)
-  for (const field of ['approvalThreshold', 'orcidReward'] as const) {
+  for (const field of ['approvalThreshold', 'orcidReward', 'base', 'creditsPerSlot', 'cap'] as const) {
+    if (field !== 'orcidReward') assert.equal(parsePaperSetting(field, '0'), null)
     for (const raw of ['', ' ', '-1', '1.5', '1e2', '0x10', '2147483648']) assert.equal(parsePaperSetting(field, raw), null)
     for (const raw of ['1', '100', '2147483647']) assert.equal(parsePaperSetting(field, raw), Number(raw))
   }
 })
 
-test('paper settings read both values together and PUT only the selected field', async () => {
-  const initial = { approvalThreshold: 3, orcidReward: 100 }
+const initial = { approvalThreshold: 3, orcidReward: 100, submissionQuota: { base: 1, creditsPerSlot: 3, cap: 20 } }
+
+test('paper settings read all values together and PUT only the selected field or complete quota', async () => {
   assert.deepEqual(await requestPaperSettings(subject, signal, undefined, async (url, init) => {
     assert.equal(url, '/api/v1/admin/papers/settings')
     assert.equal(init?.method, 'GET')
@@ -279,13 +281,16 @@ test('paper settings read both values together and PUT only the selected field',
     assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
     return Response.json(initial)
   }), initial)
-  for (const change of [{ field: 'approvalThreshold', value: 4 }, { field: 'orcidReward', value: 0 }] as const) {
-    const confirmed = { approvalThreshold: 4, orcidReward: 0 }
+  const submissionQuota = { base: 2, creditsPerSlot: 5, cap: 2 }
+  for (const change of [{ field: 'approvalThreshold', value: 4 }, { field: 'orcidReward', value: 0 },
+    { field: 'submissionQuota', value: submissionQuota }] as const) {
+    const confirmed = { ...initial, [change.field]: change.value }
     assert.deepEqual(await requestPaperSettings(subject, signal, change, async (url, init) => {
       assert.equal(url, '/api/v1/admin/papers/settings')
       assert.equal(init?.method, 'PUT')
       assert.equal(init?.credentials, 'same-origin')
       assert.equal(init?.signal, signal)
+      assert.equal(new Headers(init?.headers).get('Content-Type'), 'application/json')
       assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
       assert.deepEqual(JSON.parse(String(init?.body)), { [change.field]: change.value })
       return Response.json(confirmed)
@@ -294,11 +299,38 @@ test('paper settings read both values together and PUT only the selected field',
   }
 })
 
+test('invalid quotas never leave the browser and invalid settings never become the next draft', async () => {
+  const quota = initial.submissionQuota
+  for (const value of [undefined, null, { base: 1, cap: 3 }, { ...quota, other: 0 }, { ...quota, base: 0 }, { ...quota, base: 21 },
+    { ...quota, creditsPerSlot: 0 }, { ...quota, creditsPerSlot: 1.5 }, { ...quota, cap: 2147483648 }]) {
+    let sent = false
+    await assert.rejects(requestPaperSettings(subject, signal, { field: 'submissionQuota', value }, async () => {
+      sent = true
+      return Response.json(initial)
+    }))
+    assert.equal(sent, false)
+    await assert.rejects(requestPaperSettings(subject, signal, undefined, async () => Response.json({ ...initial, submissionQuota: value })))
+  }
+})
+
+test('an administrator never sees a success for a different quota or an unsuccessful write', async () => {
+  const change = { field: 'submissionQuota', value: { base: 3, creditsPerSlot: 4, cap: 10 } } as const
+  for (const mismatch of [{ base: 2 }, { creditsPerSlot: 5 }, { cap: 9 }]) {
+    await assert.rejects(requestPaperSettings(subject, signal, change, async () =>
+      Response.json({ ...initial, submissionQuota: { ...change.value, ...mismatch } })), /paperSettingsUnavailable/)
+  }
+  for (const status of [400, 401, 403, 409, 503]) {
+    await assert.rejects(requestPaperSettings(subject, signal, change, async () =>
+      new Response(null, { status })), /paperSettingsUnavailable/)
+  }
+})
+
 test('missing, invalid or unconfirmed settings are never reported as saved', async () => {
   for (const data of [{ approvalThreshold: 3 }, { approvalThreshold: null, orcidReward: 100 },
     { approvalThreshold: 0, orcidReward: 100 }, { approvalThreshold: 1, orcidReward: -1 },
     { approvalThreshold: 1, orcidReward: 2147483648 }]) {
-    await assert.rejects(requestPaperSettings(subject, signal, undefined, async () => Response.json(data)))
+    await assert.rejects(requestPaperSettings(subject, signal, undefined, async () =>
+      Response.json({ ...data, submissionQuota: initial.submissionQuota })))
   }
   for (const status of [403, 409, 503]) {
     await assert.rejects(requestPaperSettings(subject, signal, { field: 'orcidReward', value: 0 }, async () => new Response(null, { status })))
@@ -388,13 +420,45 @@ test('online research names keep repeated sessions of one account together and f
     async () => Response.json(data)), /accountChanged/)
 })
 
-test('online research roster renders missing names, distinct aliases and a single sharing hint per page', async t => {
+async function renderServer(t: test.TestContext) {
   const vite = await createServer({
     root: dirname(import.meta.dirname), configFile: false, envDir: false,
     server: { middlewareMode: true, watch: null, ws: false },
     optimizeDeps: { noDiscovery: true },
   })
   t.after(() => vite.close())
+  return vite
+}
+
+test('the quota form marks invalid inputs, blocks incomplete edits and accepts equal base and cap', async t => {
+  const vite = await renderServer(t)
+  const { SubmissionQuotaForm } = await vite.ssrLoadModule('/src/PermissionsPage.tsx')
+  const { messages } = await vite.ssrLoadModule('/src/messages.ts')
+  const draft = { base: '5', creditsPerSlot: '6', cap: '5' }
+  for (const locale of ['en', 'zh']) {
+    const render = (values = draft, busy = false) => renderToStaticMarkup(createElement(SubmissionQuotaForm, {
+      stored: initial.submissionQuota, draft: values, copy: messages(locale, 'permissions'), busy,
+    }))
+    const valid = render()
+    assert.equal(valid.match(/type="number"/g)?.length, 3)
+    assert.doesNotMatch(valid, /disabled|role="alert"/)
+    assert.match(render(draft, true), /<button[^>]*disabled/)
+    for (const [values, invalid] of [
+      [{ ...draft, creditsPerSlot: '' }, 1], [{ ...draft, base: '6' }, 2],
+    ] as const) {
+      const html = render(values)
+      assert.match(html, /<button[^>]*disabled/)
+      const errorId = html.match(/<p[^>]*role="alert"[^>]*>/)?.[0].match(/id="([^"]+)"/)?.[1]
+      assert.ok(errorId)
+      const fields = html.match(/<input[^>]*aria-invalid="true"[^>]*>/g) ?? []
+      assert.equal(fields.length, invalid)
+      for (const field of fields) assert.match(field, new RegExp('aria-describedby="[^"]*' + errorId))
+    }
+  }
+})
+
+test('online research roster renders missing names, distinct aliases and a single sharing hint per page', async t => {
+  const vite = await renderServer(t)
   const { OnlineAgentsPanel } = await vite.ssrLoadModule('/src/AdminPapersPage.tsx')
   const render = (locale: string, data?: unknown, loading = false) => renderToStaticMarkup(createElement(OnlineAgentsPanel, {
     locale, page: 2, onPage: () => {}, sample: { data, loading, retry: () => {} },
