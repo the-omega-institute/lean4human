@@ -50,6 +50,7 @@ const STAGING_TEMPLATE_CHECKER: &str = "f415a814c3444d318fe37245d6995e954c6a7799
 const SIGNED_INPUT_CHECKER: &str = "84009d86218d9cbd7ae39fa138402d8f2b212e07";
 const GENERATED_PROOF_CHECKER: &str = "4b61356bc65d05ed90cee2f342db5cae1e8c2381";
 pub(crate) const COMPILER_CHECKER: &str = "1380b21ebd6fb5b4bdfead5e585487f932178f23";
+pub(crate) const SERIALIZED_PUBLISHER: &str = "e00cd8ee1f5e13d0de610dca7e7de06a5d282368";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -66,7 +67,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 22] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 23] = [
     PaperPolicy {
         checker: CHECKER,
         supports_site_review: false,
@@ -280,10 +281,20 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 22] = [
     PaperPolicy {
         checker: COMPILER_CHECKER,
         supports_site_review: true,
-        migration: None,
+        migration: Some(Checker::Compiler),
         receipt_upload_step: 18,
         proof_digest: "d513e242254a972b59c7eb6eddfc80de0442e020f8c3eadc6815972a9adb476b",
         publish_digest: "bc90762d10687e6490d2f9bf8823764af26fd44e2bb9b082296cc65d0e13b6fe",
+        allow_solution_updates: true,
+        resolve_upstream: true,
+    },
+    PaperPolicy {
+        checker: SERIALIZED_PUBLISHER,
+        supports_site_review: true,
+        migration: Some(Checker::SerializedPublisher),
+        receipt_upload_step: 18,
+        proof_digest: "2c6e7e85189b927e99e433a76accc15f1ded837a7aa1fc20a8d14831890cf5b9",
+        publish_digest: "1edb97ca86edb58d2a37f95408bf18c03664dfc788de9f321d21e5c35c035431",
         allow_solution_updates: true,
         resolve_upstream: true,
     },
@@ -2705,6 +2716,7 @@ mod tests {
             (super::SIGNED_INPUT_CHECKER, true),
             (super::GENERATED_PROOF_CHECKER, true),
             (super::COMPILER_CHECKER, true),
+            (super::SERIALIZED_PUBLISHER, true),
             ("unknown", false),
         ] {
             assert_eq!(
