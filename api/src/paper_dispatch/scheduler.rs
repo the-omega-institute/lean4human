@@ -67,6 +67,7 @@ struct Reservation {
 
 struct Pending {
     trees: bool,
+    tree_waiter: bool,
     replies: Vec<ReplySender<Answer>>,
     reservation: Option<Reservation>,
     uncertain: bool,
@@ -195,7 +196,7 @@ impl Message<ReadLoad> for AssignmentActor {
 #[remote_message]
 impl Message<Assign> for AssignmentActor {
     type Reply = DelegatedReply<Answer>;
-    // verus-boundary e0a47fcc5bf47fda47d8ff66fcbac395960f89d9f78ed5a2dac04bbfb36ad658 Applies queue_action to the current waiter and reservation facts, then queues, joins or rejects the Kameo request.
+    // verus-boundary 43da0f7ddca36d6b6ca36966aa36e21044d12a5423fc232047e808590fd379a9 Applies queue_action to retain each caller's requested scope while reconciling account reservations.
     async fn handle(
         &mut self,
         request: Assign,
@@ -224,13 +225,16 @@ impl Message<Assign> for AssignmentActor {
                 return delegated;
             }
             QueueAction::Join | QueueAction::Reconcile => {
-                pending
-                    .expect("registered pending request")
-                    .replies
-                    .push(reply);
+                let pending = pending.expect("registered pending request");
+                pending.replies.push(reply);
                 if matches!(action, QueueAction::Join) {
+                    pending.tree_waiter |= trees;
                     return delegated;
                 }
+                // The previous waiters received Unavailable. Retain the reservation,
+                // but use the new caller's scope if reconciliation finds a conflict.
+                pending.trees = trees;
+                pending.tree_waiter = false;
                 if let Some((_, timer)) = self.expiry.remove(&account) {
                     timer.abort();
                 }
@@ -240,6 +244,7 @@ impl Message<Assign> for AssignmentActor {
                     account.clone(),
                     Pending {
                         trees,
+                        tree_waiter: false,
                         replies: vec![reply],
                         reservation: None,
                         uncertain: false,
@@ -358,12 +363,18 @@ impl AssignmentActor {
         send(p.replies, value);
     }
 
-    // verus-boundary e7d2faef2211420d7d91ddbde31d27b0dd45c151872755caa6dda66a4a77d1c2 Decodes the storage inspection, uses proven can_reserve against the actor's outstanding reservations, and queues the next MongoDB attempt.
+    // verus-boundary 8f552523815224b0ef3c2165b3d933d6512e315c347443eb75ce19c3ffa8fdd2 Applies retry_with_trees to an empty inspection and can_reserve to MongoDB candidates before queuing work.
     fn inspected(&mut self, account: String, inspection: Inspection) {
         let candidates = match inspection {
             Inspection::Existing(value) => return self.finish(&account, Ok(value)),
             Inspection::Candidates(candidates) if candidates.is_empty() => {
-                return self.finish(&account, Ok(serde_json::json!({"paper":null})))
+                let pending = self.pending.get_mut(&account).unwrap();
+                if workflow::retry_with_trees(pending.trees, pending.tree_waiter) {
+                    pending.trees = true;
+                    self.queue.push_back(account);
+                    return;
+                }
+                return self.finish(&account, Ok(serde_json::json!({"paper":null})));
             }
             Inspection::Candidates(candidates) => candidates,
         };
