@@ -279,6 +279,9 @@ test('only the community ledger shows ranks and the official section requires en
     assert.ok(separate.includes('/contributors/99') && separate.includes('Lin') && !separate.includes('/contributors/17'))
     assert.ok(separate.includes(locale === 'zh' ? '首个解答' : 'A first solution'))
     assert.equal(render(true, []), '')
+    const both = full.entries!
+    assert.match(render(false, both), /<tbody><tr><td>1<\/td>.*\/contributors\/17/)
+    assert.match(render(true, both), /<tbody><tr><th scope="row">.*\/contributors\/17/)
   }
 })
 

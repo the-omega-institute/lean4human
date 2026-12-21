@@ -201,6 +201,75 @@ export async function requestGitHubAccount(
   return { ...status, identity: { githubId, login } }
 }
 
+const leaderboardParticipation = z.object({
+  githubId: decimalId, participating: z.boolean(), revision: z.number().int().nonnegative(),
+})
+export type LeaderboardParticipation = z.infer<typeof leaderboardParticipation>
+
+export async function requestLeaderboardParticipation(
+  subject: string, githubId: string, signal: AbortSignal,
+  change?: Pick<LeaderboardParticipation, 'participating' | 'revision'>, request: typeof fetch = fetch,
+): Promise<LeaderboardParticipation> {
+  const response = await request('/api/v1/account/leaderboard', {
+    method: change ? 'PUT' : 'GET', signal, credentials: 'same-origin', mode: 'same-origin', cache: 'no-store',
+    headers: { Accept: 'application/json', ...expectedSubjectHeader(subject),
+      ...(change && { 'Content-Type': 'application/json' }) },
+    body: change && JSON.stringify({ githubId, participating: change.participating, revision: change.revision }),
+  })
+  if (!response.ok) {
+    if (response.status === 401) throw new Error('signedOut')
+    if (response.status === 409) {
+      const reason = (await response.json().catch(() => null))?.error
+      if (reason === 'github_binding_changed' || reason === 'account_changed' ||
+        reason === 'leaderboard_settings_conflict') throw new Error(reason)
+    }
+    throw new Error('unavailable')
+  }
+  const confirmed = leaderboardParticipation.parse(await response.json())
+  signal.throwIfAborted()
+  if (confirmed.githubId !== githubId) throw new Error('github_binding_changed')
+  if (change && (confirmed.revision !== change.revision + 1 ||
+    confirmed.participating !== change.participating)) throw new Error('unconfirmed')
+  return confirmed
+}
+
+export type RankingState = 'loading' | 'rankingSessionChanged' | 'rankingBindingChanged'
+  | 'rankingReadError' | 'rankingSaveError' | 'rankingConflict'
+  | { phase: 'ready' | 'saving' | 'saved'; value: LeaderboardParticipation }
+
+// One editor lives for one verified session and binding. A failed PUT may have
+// reached the server, so only a new read can supply the next writable version.
+export function leaderboardEditor(
+  subject: string, githubId: string, signal: AbortSignal, publish: (state: RankingState) => void,
+  request: typeof fetch = fetch,
+) {
+  let confirmed: LeaderboardParticipation | undefined
+  let pending = false
+  async function synchronize(previous?: LeaderboardParticipation) {
+    if (pending || signal.aborted) return
+    pending = true
+    confirmed = undefined
+    publish(previous ? { phase: 'saving', value: previous } : 'loading')
+    try {
+      const change = previous && { participating: !previous.participating, revision: previous.revision }
+      const value = await requestLeaderboardParticipation(subject, githubId, signal, change, request)
+      if (signal.aborted) return
+      confirmed = value
+      publish({ phase: previous ? 'saved' : 'ready', value })
+    } catch (cause) {
+      if (signal.aborted) return
+      const code = cause instanceof Error ? cause.message : ''
+      if (code === 'signedOut' || code === 'account_changed') publish('rankingSessionChanged')
+      else if (code === 'github_binding_changed') publish('rankingBindingChanged')
+      else if (code === 'leaderboard_settings_conflict') publish('rankingConflict')
+      else publish(previous ? 'rankingSaveError' : 'rankingReadError')
+    } finally {
+      pending = false
+    }
+  }
+  return { reload: () => synchronize(), toggle: () => confirmed && synchronize(confirmed) }
+}
+
 export type ProofContribution = {
   problemId: string
   problemTitle: string
