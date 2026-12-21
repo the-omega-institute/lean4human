@@ -142,7 +142,12 @@ if limit < 1 or limit > 20 then return redis.error_reply('invalid presence page'
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local online = redis.call('ZCOUNT', KEYS[1], '(' .. now, '+inf')
-if offset >= online then return {now, online, {}} end
+local rows = {}
+local active, fallback, no_mapping, cache_miss, read_error = 0, 0, 0, 0, 0
+local function page()
+    return {{now, online, rows}, {active, fallback, no_mapping + cache_miss, read_error, no_mapping, cache_miss}}
+end
+if offset >= online then return page() end
 local ids
 if redis.call('ZCARD', KEYS[1]) == online and redis.call('ZCARD', KEYS[3]) == online then
     ids = redis.call('ZRANGE', KEYS[3], offset, offset + limit - 1)
@@ -153,7 +158,6 @@ else
     table.sort(ids)
     ids = {unpack(ids, offset + 1, math.min(offset + limit, online))}
 end
-local rows = {}
 local prefix = string.sub(KEYS[1], 1, -string.len('online') - 1)
 for _, id in ipairs(ids) do
     local key = prefix .. id
@@ -171,17 +175,33 @@ for _, id in ipairs(ids) do
     table.insert(rows, tonumber(state))
     table.insert(rows, expires - ttl)
     local name = redis.pcall('GET', ARGV[4] .. owner)
-    if not name then
+    -- GET misses are false. A pcall error is a table and must not trigger fallback.
+    if type(name) == 'string' then
+        active = active + 1
+    elseif not name then
         local account = redis.pcall('GET', ARGV[5] .. owner)
-        if type(account) == 'string' and #account == 43 and string.match(account, '^[%w_-]+$') then
+        if not account then
+            no_mapping = no_mapping + 1
+        elseif type(account) == 'string' and #account == 43 and string.match(account, '^[%w_-]+$') then
             name = redis.pcall('GET', ARGV[6] .. account)
+            if type(name) == 'string' then
+                fallback = fallback + 1
+            elseif not name then
+                cache_miss = cache_miss + 1
+            else
+                read_error = read_error + 1
+            end
+        else
+            read_error = read_error + 1
         end
+    else
+        read_error = read_error + 1
     end
     table.insert(rows, type(name) == 'string' and name or false)
     local version = redis.pcall('GET', ARGV[7] .. owner)
     table.insert(rows, type(version) == 'string' and version or false)
 end
-return {now, online, rows}
+return page()
 "#;
 
 // Numbers of online and working sessions are current. Model families use the
@@ -524,13 +544,15 @@ impl SiteRedis {
         })
     }
 
-    // verus-boundary 226bf538412ac0943a644561e52688045c301759fa73946c16f2fcc48ee6d0c0 Sample a Redis-clock page with optional names and client versions and validate canonical session identifiers.
+    // verus-boundary aff8df6722833ce46bb10a11fc03551665a51df47877e096c2d1112dc5dff908 Decode a Redis-clock page and its Lua name counters, validate session identifiers and log only the aggregate outcome.
     pub(crate) async fn admin_research_presence(
         &self,
         offset: usize,
         limit: usize,
     ) -> RedisResult<(i64, u64, Vec<OnlineResearchSession>)> {
-        let sample: (i64, u64, Vec<OnlineResearchSession>) = self
+        type Page = (i64, u64, Vec<OnlineResearchSession>);
+        type Counts = (u64, u64, u64, u64, u64, u64);
+        let result = self
             .execute_as(
                 "presence",
                 redis::cmd("EVAL_RO")
@@ -547,16 +569,35 @@ impl SiteRedis {
                     .arg(self.dispatch_key("account-name", ""))
                     .arg(self.dispatch_key("active-version", "")),
             )
-            .await?;
-        for (session, ..) in &sample.2 {
-            let id = Uuid::parse_str(session).map_err(|_| invalid_reply())?;
-            if id.get_version_num() != 4
-                || id.get_variant() != uuid::Variant::RFC4122
-                || id.to_string() != *session
-            {
-                return Err(invalid_reply());
-            }
-        }
+            .await
+            .and_then(|(sample, counts): (Page, Counts)| {
+                for (session, ..) in &sample.2 {
+                    let id = Uuid::parse_str(session).map_err(|_| invalid_reply())?;
+                    if id.get_version_num() != 4
+                        || id.get_variant() != uuid::Variant::RFC4122
+                        || id.to_string() != *session
+                    {
+                        return Err(invalid_reply());
+                    }
+                }
+                Ok((sample, counts))
+            });
+        // The JSON formatter also includes the current span for parentless events.
+        let _scope = summer::tracing::warn_span!(parent: None, "roster").entered();
+        let (sample, (active, fallback, missing, read_error, no_mapping, cache_miss)) = result
+            .inspect_err(|_| {
+                summer::tracing::warn!(event = "research_name_roster", outcome = "read_failed");
+            })?;
+        summer::tracing::info!(
+            event = "research_name_roster",
+            outcome = "ok",
+            active,
+            fallback,
+            missing,
+            read_error,
+            no_mapping,
+            cache_miss
+        );
         Ok(sample)
     }
 
@@ -1001,8 +1042,18 @@ mod tests {
             .research_lease(*id, first, Renew, true, "gpt")
             .await
             .unwrap());
-        let (_, count, last) = b.admin_research_presence(20, 20).await.unwrap();
+        let (result, logs) =
+            crate::logging::tests::capture(b.admin_research_presence(20, 20)).await;
+        let (_, count, last) = result.unwrap();
         assert_eq!((count, last.len()), (21, 1));
+        assert_eq!(logs.len(), 1);
+        let totals = &logs[0]["fields"];
+        let classified: u64 = ["active", "fallback", "missing", "read_error"]
+            .iter()
+            .map(|key| totals[*key].as_u64().unwrap())
+            .sum();
+        assert_eq!(classified, last.len() as u64);
+        assert_eq!(totals["no_mapping"], 1);
         rows.extend(last);
         for ((session, account, working, ..), (_, owner)) in rows.iter().zip(&leases) {
             assert_eq!(session, &owner.session.to_string());
@@ -1025,6 +1076,111 @@ mod tests {
         let (_, count, remaining) = b.admin_research_presence(0, 20).await.unwrap();
         assert_eq!(count, 20);
         assert_eq!(remaining, rows[1..]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn research_name_roster_logs_only_page_counts_and_distinguishes_failures() {
+        use crate::logging::tests::capture;
+        use serde_json::json;
+        let (a, b) = replicas();
+        let mut expected = Vec::new();
+        for case in [
+            "active",
+            "fallback",
+            "unmapped",
+            "cold",
+            "bad-active",
+            "bad-map",
+            "bad-cache",
+            "invalid",
+        ] {
+            let account = crate::auth::account_key("issuer", case);
+            let owner = activate(&a, &account, Uuid::new_v4()).await;
+            assert!(a
+                .research_lease(
+                    Uuid::new_v4(),
+                    &owner,
+                    ResearchLease::Register,
+                    false,
+                    "gpt"
+                )
+                .await
+                .unwrap());
+            let active = a.dispatch_key("active-name", &owner.generation);
+            let mapping = a.dispatch_key("active-account", &owner.generation);
+            let cache = a.dispatch_key("account-name", &account);
+            if matches!(case, "fallback" | "cold" | "bad-cache") {
+                a.execute::<()>(redis::cmd("SET").arg(&mapping).arg(&account))
+                    .await
+                    .unwrap();
+            }
+            let name = match case {
+                "active" | "fallback" => {
+                    let key = if case == "active" { active } else { cache };
+                    a.execute::<()>(redis::cmd("SET").arg(key).arg("private"))
+                        .await
+                        .unwrap();
+                    Some("private")
+                }
+                "unmapped" | "cold" => None,
+                "invalid" => {
+                    a.execute::<()>(redis::cmd("SET").arg(mapping).arg("invalid"))
+                        .await
+                        .unwrap();
+                    None
+                }
+                _ => {
+                    let key = match case {
+                        "bad-active" => active,
+                        "bad-map" => mapping,
+                        _ => cache,
+                    };
+                    a.execute::<()>(redis::cmd("HSET").arg(key).arg("bad").arg("type"))
+                        .await
+                        .unwrap();
+                    None
+                }
+            };
+            expected.push((owner.account_ref, name));
+        }
+        let (result, logs) = capture(async {
+            use summer::tracing::Instrument;
+            b.admin_research_presence(0, 20)
+                .instrument(summer::tracing::info_span!(
+                    "request",
+                    request_id = "sensitive"
+                ))
+                .await
+        })
+        .await;
+        let (_, total, rows) = result.unwrap();
+        assert_eq!((total, rows.len()), (8, 8));
+        for (account, name) in expected {
+            assert_eq!(
+                rows.iter()
+                    .find(|row| row.1 == account)
+                    .unwrap()
+                    .4
+                    .as_deref(),
+                name
+            );
+        }
+        assert_eq!(logs.len(), 1);
+        assert!(!logs[0].to_string().contains("sensitive"));
+        assert_eq!(
+            logs[0]["fields"],
+            json!({"event":"research_name_roster","outcome":"ok",
+            "active":1,"fallback":1,"missing":2,"read_error":4,"no_mapping":1,"cache_miss":1})
+        );
+        let (empty, logs) = capture(b.admin_research_presence(20, 20)).await;
+        assert!(empty.unwrap().2.is_empty());
+        assert_eq!(logs.len(), 1);
+        assert_eq!(
+            logs[0]["fields"],
+            json!({"event":"research_name_roster","outcome":"ok",
+            "active":0,"fallback":0,"missing":0,"read_error":0,"no_mapping":0,"cache_miss":0})
+        );
     }
 
     #[tokio::test]
@@ -1053,7 +1209,13 @@ mod tests {
         a.execute::<()>(redis::cmd("HSET").arg(&key).arg("unexpected").arg("type"))
             .await
             .unwrap();
-        assert!(b.admin_research_presence(0, 20).await.is_err());
+        let (failed, logs) = crate::logging::tests::capture(b.admin_research_presence(0, 20)).await;
+        assert!(failed.is_err());
+        assert_eq!(logs.len(), 1);
+        assert_eq!(
+            logs[0]["fields"],
+            serde_json::json!({"event":"research_name_roster","outcome":"read_failed"})
+        );
         assert!(write(Renew).await.is_err());
         a.execute::<()>(redis::cmd("DEL").arg(&key)).await.unwrap();
         assert!(write(Renew).await.unwrap());
