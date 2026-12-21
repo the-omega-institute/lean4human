@@ -6,6 +6,18 @@ export const limit = 1_048_576
 export const treeId = z.string().regex(/^[a-f0-9]{24}$/)
 const key = z.string().regex(/^[A-Za-z0-9_-]{1,96}$/)
 const revision = z.number().int().positive()
+export const reviewReceipt = z.object({ id: treeId, treeScope: z.object({ public: z.boolean().optional() }) })
+
+export async function readReviewReceipt(subject: string, tree: string, revision: number, node: string, signal: AbortSignal) {
+  const path = base + '/' + tree + '/reviews?revision=' + revision + '&node=' + encodeURIComponent(node)
+  try {
+    return reviewReceipt.parse(await paperRequest(path, subject, { signal }))
+  } catch (error) {
+    if (error instanceof Error && 'status' in error && error.status === 404 && error.message === 'not_found') return null
+    throw error
+  }
+}
+
 const receipt = z.object({ treeId, revision, requestId: z.uuid() })
 const section = z.object({ key, title: z.string(), children: z.array(key), pages: z.tuple([z.number(), z.number()]).nullish() })
 const source = z.object({

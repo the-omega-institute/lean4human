@@ -10,7 +10,7 @@ import { PaperLocationEditor } from './PaperLocationEditor'
 import { PaperPdf } from './PaperPdf'
 import {
   base, descendants, forms, heads, limit, manuscriptEdits, moveSection, outlineOf, pdfDigest, pendingRequest, pointBatches, readChapter,
-  recover, rememberRequest, requestBytes, resolveResults, snapshot, treeId,
+  readReviewReceipt, recover, rememberRequest, requestBytes, resolveResults, reviewReceipt, snapshot,
   type Batch, type Outline, type Point, type Section, type Snapshot, type TreeWrite,
 } from './paperTree'
 import './paperEditor.css'
@@ -535,7 +535,6 @@ function Editor({ locale, subject, copy, route }: Props) {
   </section>
 }
 
-const reviewReceipt = z.object({ id: treeId, treeScope: z.object({ public: z.boolean().optional() }) })
 function Review({ version, node, subject, copy, locale }: Pick<Props, 'subject' | 'copy' | 'locale'> & {
   version: Snapshot; node: string
 }) {
@@ -550,15 +549,11 @@ function Review({ version, node, subject, copy, locale }: Pick<Props, 'subject' 
   useEffect(() => {
     const controller = new AbortController()
     setError('')
-    paperRequest(url + '?revision=' + revision + '&node=' + node, subject, { signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) setRound(reviewReceipt.parse(data)) })
-      .catch(err => {
-        if (controller.signal.aborted) return
-        if (err?.status === 404) setRound(null)
-        else setError('draftReviewUnavailable')
-      })
+    readReviewReceipt(subject, version.treeId, revision, node, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setRound(data) })
+      .catch(() => { if (!controller.signal.aborted) setError('draftReviewUnavailable') })
     return () => controller.abort()
-  }, [url, revision, node, subject, retry])
+  }, [version.treeId, revision, node, subject, retry])
   async function submit() {
     setBusy(true)
     setError('')
@@ -572,12 +567,15 @@ function Review({ version, node, subject, copy, locale }: Pick<Props, 'subject' 
         setRound(reviewReceipt.parse(result))
       }
     } catch (err) {
-      setError((err as { status?: number }).status ? diagnostic(copy, err) : copy.draftLost)
+      const status = (err as { status?: number }).status
+      if (!round) setRound(undefined)
+      setError(!status || status >= 500 ? copy.draftLost : diagnostic(copy, err))
     } finally { setBusy(false) }
   }
   return <section className="draft-save">
     {round === undefined && !error && <p role="status">{copy.loading}</p>}
     {round === null && <>
+      {retry > 0 && <p role="status">{copy.draftNoReceipt}</p>}
       <p>{copy.draftReviewHint}</p>
       {node === 'root' && <label className="draft-license"><input type="checkbox" checked={publish}
         onChange={e => setPublish(e.target.checked)} />{copy.draftPublish}</label>}
@@ -589,7 +587,8 @@ function Review({ version, node, subject, copy, locale }: Pick<Props, 'subject' 
         <button disabled={busy} onClick={submit}>{copy.draftWithdraw}</button>}
     </>}
     {error && <p role="alert">{Object.hasOwn(copy, error) ? copy[error] : error}{' '}
-      <button onClick={() => setRetry(retry + 1)}>{copy.retry}</button></p>}
+      <a href={paperHref(locale, { mine: true })}>{copy.mine}</a>{' '}
+      <button onClick={() => { setRound(undefined); setRetry(retry + 1) }}>{copy.draftCheckReceipt}</button></p>}
   </section>
 }
 

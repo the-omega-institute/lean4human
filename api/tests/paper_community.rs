@@ -3934,6 +3934,11 @@ async fn orcid_credit_opens_the_second_slot_for_both_submission_modes() {
     let node = json!({"revision":1,"node":"root"});
     assert_eq!(personal_balance(&app, who).await, (2, 1));
     expect(&app, M::POST, &path, &user, node.clone(), 429).await;
+    let lookup = format!("{path}?revision=1&node=root");
+    expect(&app, M::GET, &lookup, &user, Value::Null, 404).await;
+    let mine = expect(&app, M::GET, MINE, &user, Value::Null, 200).await;
+    assert_eq!(mine["pendingSlots"].as_array().unwrap().len(), 1);
+    assert_eq!(mine["pendingSlots"][0]["id"], mine["papers"][0]["id"]);
     expect(&app, M::POST, PAPERS, &user, inventory('b'), 429).await;
     app.store
         .durable_collection("settings")
@@ -3959,8 +3964,79 @@ async fn orcid_credit_opens_the_second_slot_for_both_submission_modes() {
     let second = create(&app, who, 'b').await;
     let withdraw = format!("{PAPERS}/{}/withdraw", second["id"].as_str().unwrap());
     expect(&app, M::POST, &withdraw, &user, Value::Null, 200).await;
-    expect(&app, M::POST, &path, &user, node, 200).await;
+    let receipt = expect(&app, M::POST, &path, &user, node, 200).await;
+    let restored = expect(&app, M::GET, &lookup, &user, Value::Null, 200).await;
+    assert_eq!(restored["id"], receipt["id"]);
+    let mine = expect(&app, M::GET, MINE, &user, Value::Null, 200).await;
+    assert_eq!(
+        mine["creditBreakdown"],
+        json!({"earned":2,"missed":0,"orcid":1})
+    );
+    assert_eq!(mine["pendingSlots"][1]["id"], receipt["id"]);
     expect(&app, M::POST, PAPERS, &user, inventory('c'), 429).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn personal_slots_follow_the_admission_range_and_redact_reviewers_across_pages() {
+    let (app, _server) = fixture().await;
+    let who = "slot-owner";
+    let key = auth::account_key("https://issuer.test", who);
+    let user = browser(&app, who, None);
+    let rounds = app.store.durable_collection("papers");
+    let first = create(&app, who, 'a').await;
+    let id = ObjectId::parse_str(first["id"].as_str().unwrap()).unwrap();
+    let later = DateTime::from_millis(DateTime::now().timestamp_millis() + 600_000);
+    rounds.update_one(doc! {"_id":id},doc! {"$set":{
+        "tickets":[{"account":"previous","claimed":true,"expiresAt":DateTime::from_millis(1)},
+                   {"account":"invited","claimed":false,"expiresAt":later}],
+        "reviewTimeouts":{&key:1_i64}
+    }}).await.unwrap();
+    let path = format!("{MINE}?before={id}");
+    let old = expect(&app, M::GET, &path, &user, Value::Null, 200).await;
+    assert_eq!(old["papers"], json!([]));
+    assert_eq!(old["credits"], -1);
+    assert_eq!(
+        old["creditBreakdown"],
+        json!({"earned":0,"missed":1,"orcid":0})
+    );
+    assert_eq!(
+        old["pendingSlots"],
+        json!([{"id":first["id"],"title":first["title"],
+        "status":"pending","approvals":0,"approvalThreshold":first["approvalThreshold"],
+        "claimed":false,"deciding":false}])
+    );
+    rounds
+        .update_one(
+            doc! {"_id":id},
+            doc! {"$set":{"status":"adjudicating",
+            "tickets":[{"account":"private","claimed":true,"id":"secret","expiresAt":later}]}},
+        )
+        .await
+        .unwrap();
+    let live = expect(&app, M::GET, MINE, &user, Value::Null, 200).await;
+    assert_eq!(live["pendingSlots"][0]["claimed"], true);
+    assert_eq!(live["pendingSlots"][0]["status"], "adjudicating");
+    assert!(!live.to_string().contains("secret"));
+    assert!(!live.to_string().contains("private"));
+    let other = expect(
+        &app,
+        M::GET,
+        MINE,
+        &browser(&app, "other", None),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(other["pendingSlots"], json!([]));
+    rounds
+        .update_one(doc! {"_id":id}, doc! {"$set":{"slot":1}})
+        .await
+        .unwrap();
+    let free = expect(&app, M::GET, MINE, &user, Value::Null, 200).await;
+    assert_eq!(free["pendingSlots"], json!([]));
+    create(&app, who, 'b').await;
     app.store.db.drop().await.unwrap();
 }
 
