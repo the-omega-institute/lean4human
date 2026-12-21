@@ -895,6 +895,7 @@ fn topic_source_uses_attempt_and_workflow_path_independent_of_pr_head_link() {
 
 #[test]
 fn fork_precheck_upgrade_preserves_the_admitted_topic() {
+    let publisher = crate::provisioning::SERIALIZED_PUBLISHER;
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
     let registration = registration();
     let attempt = attempt(&registration);
@@ -919,6 +920,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         (DIAGNOSTICS_CHECKER, SHARED_IMAGE_CHECKER),
         (SHARED_IMAGE_CHECKER, SIX_HOUR_PROOF_CHECKER),
         (RECEIPT_INDEX_CHECKER, SIX_HOUR_PROOF_CHECKER),
+        (crate::provisioning::COMPILER_CHECKER, publisher),
     ];
     for (base, next) in upgrades {
         let mut original = fixture["registry"].clone();
@@ -951,6 +953,8 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
             DIAGNOSTICS_CHECKER,
             SHARED_IMAGE_CHECKER,
             SIX_HOUR_PROOF_CHECKER,
+            crate::provisioning::COMPILER_CHECKER,
+            publisher,
         ] {
             if !upgrades.contains(&(base, wrong)) {
                 let mut other = candidate.clone();
@@ -1156,6 +1160,24 @@ fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
 
 #[test]
 fn fork_precheck_upgrade_follows_the_verified_topic_history() {
+    let compiled = crate::provisioning::COMPILER_CHECKER;
+    let publisher = crate::provisioning::SERIALIZED_PUBLISHER;
+    let template = doc! {"checkerRevision": compiled, "nextCheckerRevision": compiled, "bookTemplateRevision": "a".repeat(40)};
+    assert_eq!(next_policy_upgrade(None, &template), Ok(compiled));
+    let upgraded = doc! {"checkerRevision":compiled,"nextCheckerRevision":publisher};
+    assert_eq!(
+        next_policy_upgrade(Some(compiled), &upgraded),
+        Ok(publisher)
+    );
+    assert_eq!(next_policy_upgrade(None, &upgraded), Ok(publisher));
+    assert_eq!(
+        next_policy_upgrade(Some(publisher), &upgraded),
+        Err(OWNER_UNVERIFIED)
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(publisher), &template),
+        Err(OWNER_UNVERIFIED)
+    );
     let receipt_index = doc! {"checkerRevision": RECEIPT_INDEX_CHECKER, "nextCheckerRevision": SIX_HOUR_PROOF_CHECKER};
     assert_eq!(
         next_policy_upgrade(None, &receipt_index),

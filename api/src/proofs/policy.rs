@@ -562,6 +562,8 @@ pub enum Checker {
     Diagnostics,
     SharedImage,
     SixHourProof,
+    Compiler,
+    SerializedPublisher,
     Unknown,
 }
 
@@ -573,7 +575,8 @@ pub enum Checker {
         || (checker matches Checker::ModuleCache) || (checker matches Checker::OriginalEvent)
         || (checker matches Checker::Publication) || (checker matches Checker::ReleaseCache)
         || (checker matches Checker::ReceiptIndex) || (checker matches Checker::IndexCoverage) || (checker matches Checker::Diagnostics)
-        || (checker matches Checker::SharedImage) || (checker matches Checker::SixHourProof)),
+        || (checker matches Checker::SharedImage) || (checker matches Checker::SixHourProof)
+        || (checker matches Checker::Compiler)),
 ))]
 pub fn upgrade_base(checker: Checker) -> bool {
     matches!(
@@ -593,6 +596,7 @@ pub fn upgrade_base(checker: Checker) -> bool {
             | Checker::Diagnostics
             | Checker::SharedImage
             | Checker::SixHourProof
+            | Checker::Compiler
     )
 }
 
@@ -611,6 +615,8 @@ pub fn upgrade_base(checker: Checker) -> bool {
         (result matches Some(Checker::Diagnostics)) <==> (prior.is_none() || prior matches Some(Checker::IndexCoverage)) && (base matches Checker::IndexCoverage) && (next matches Some(Checker::Diagnostics)),
         (result matches Some(Checker::SharedImage)) <==> (prior.is_none() || prior matches Some(Checker::Diagnostics)) && (base matches Checker::Diagnostics) && (next matches Some(Checker::SharedImage)),
         (result matches Some(Checker::SixHourProof)) <==> (next matches Some(Checker::SixHourProof)) && (((prior.is_none() || prior matches Some(Checker::SharedImage)) && (base matches Checker::SharedImage)) || (prior.is_none() && (base matches Checker::ReceiptIndex))),
+        (result matches Some(Checker::SerializedPublisher)) <==> (prior.is_none() || prior matches Some(Checker::Compiler)) && (base matches Checker::Compiler) && (next matches Some(Checker::SerializedPublisher)),
+        !(result matches Some(Checker::Compiler)),
         !(result matches Some(Checker::ReceiptIndex)),
         !(result matches Some(Checker::Publication)),
         !(result matches Some(Checker::Unknown)),
@@ -638,6 +644,9 @@ pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -
         (None | Some(Diagnostics), Diagnostics, Some(SharedImage)) => Some(SharedImage),
         (None | Some(SharedImage), SharedImage, Some(SixHourProof))
         | (None, ReceiptIndex, Some(SixHourProof)) => Some(SixHourProof),
+        (None | Some(Checker::Compiler), Checker::Compiler, Some(Checker::SerializedPublisher)) => {
+            Some(Checker::SerializedPublisher)
+        }
         _ => None,
     }
 }
@@ -1146,7 +1155,8 @@ pub fn maintenance_source(registered: bool, migration: bool, requested: bool) ->
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == ((checker == Checker::OriginalEvent || checker == Checker::Publication || checker == Checker::SixHourProof)
+    allowed == ((checker == Checker::OriginalEvent || checker == Checker::Publication || checker == Checker::SixHourProof
+        || checker == Checker::Compiler || checker == Checker::SerializedPublisher)
         && release_valid && next_matches && prior_matches)
 ))]
 pub fn managed_template_receipt(
@@ -1155,7 +1165,13 @@ pub fn managed_template_receipt(
     next_matches: bool,
     prior_matches: bool,
 ) -> bool {
-    managed_template_checker(checker) && release_valid && next_matches && prior_matches
+    // Explicit template requests were verified against the official tree.
+    // Reading their receipts does not opt these revisions into legacy overlays.
+    (managed_template_checker(checker)
+        || matches!(checker, Checker::Compiler | Checker::SerializedPublisher))
+        && release_valid
+        && next_matches
+        && prior_matches
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(accept => ensures
