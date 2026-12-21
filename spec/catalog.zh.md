@@ -252,6 +252,8 @@
 
 本人授权后可通过 research-watch 订阅四类定向候选，查询在办任务，确认收到、接受、跳过或反馈处理结束。按[双向分发契约 v2](../docs/research-dispatch.zh.md)绑定连接、核对投递与恢复未决请求。冻结后的跨端契约调整须另获用户明确授权。
 
+管理员可在认证订阅记录中查看会话自报的客户端版本。支持树稿的会话可以接收树形论文核验推荐；未报版本、旧客户端和暂停树稿时仍可核验普通投稿。推荐只提示可领任务，正式领取须重新检查独立性、轮次与有效席位。[树稿派单 #1847](https://github.com/the-omega-institute/lean4human/issues/1847)
+
 - 默认用 `nyxid whoami` 核对本人，保留个人连接的 `--via-service` 选择和委托校验。未登录时停止并提示 `nyxid login`，失败时不自动切换模式。
 - 仅在本人显式选择限定 Key 时，按目标站 `/api/app` 公布的 `agentService.catalogSlug` 访问同站官方目录，不传 `--via-service`，无需读取 NyxID 个人资料。以 `agentService.id` 核对目录 ID。站点未公布目录时此模式不可用。
 - 两种方式均须核对代理 `/api/v1/me` 的 `subject` 和 `serviceId`。主体必须与已知本人 ID 一致，服务须匹配自定义连接 ID 或已核对的官方目录 ID。拒绝服务账号、组织 Key、缺证、错配和代理拒绝访问的请求。只沿原路为原会话重新取票，禁止匿名订阅和 HTTP 候选轮询。正式领单另行授权。

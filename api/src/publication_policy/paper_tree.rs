@@ -10,6 +10,13 @@ pub(crate) fn tree_access(paused: bool, requested: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (major > 0 || minor > 10 || (minor == 10 && patch >= 3)),
+))]
+pub(crate) fn watcher_reviews_trees(major: u32, minor: u32, patch: u32) -> bool {
+    major > 0 || minor > 10 || (minor == 10 && patch >= 3)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (0 < size && size <= 100000000 && revision > 0 && authorized && valid_digest),
 ))]
 pub(crate) fn pdf_upload(size: u64, revision: i64, authorized: bool, valid_digest: bool) -> bool {
