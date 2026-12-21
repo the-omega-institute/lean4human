@@ -190,6 +190,7 @@ impl SnapshotSource for ContributorSource {
 }
 
 impl ContributorSource {
+    // verus-boundary f9e7f343955dc8d34e9c09dcdd58c0da71d60fe6ab070fd802267b7096ace006 Read and deserialize the MongoDB settings document, rejecting invalid persisted IDs through proofs::decimal.
     async fn selection(store: &store::Store) -> Result<OfficialLeaderboardUpdate> {
         let saved = store
             .durable_collection("settings")
@@ -207,6 +208,7 @@ impl ContributorSource {
         Ok(selection)
     }
 
+    // verus-boundary bcebad312e286d2d2564771c1125a374bb6db800c69173273337994fb8a82dbe Read the current MongoDB honors projection or project the catalog from its source collections.
     async fn rows(store: &store::Store) -> Result<Vec<proofs::CatalogRow>> {
         let stamp = honors_projection::stamp(store).await.ok().flatten();
         match store.honors_projection.read(store, None, stamp).await {
@@ -215,6 +217,7 @@ impl ContributorSource {
         }
     }
 
+    // verus-boundary ec314d1dfddb2c0a4c9e2ccde33ac135e6517acdf30229c78ada4eb274306893 Run the MongoDB catalog and settings reads under one Tokio deadline.
     async fn inputs(
         store: &store::Store,
     ) -> Result<(Vec<proofs::CatalogRow>, OfficialLeaderboardUpdate)> {
@@ -225,7 +228,7 @@ impl ContributorSource {
         .map_err(|_| BAD_DATA)?
     }
 
-    // verus-boundary 406f9d2c46b1ee8122b1462986002727e52962617c89e4d212c117369a6ca28a Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
+    // verus-boundary e8b1a040a5a516498b64b2d4c831c702691e9293a95add523ce2dae92a6ab946 Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
     async fn compute(store: &store::Store, at: DateTime) -> Result<Arc<Leaderboard>> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?;
         let (rows, selection) = Self::inputs(store).await?;
@@ -264,6 +267,7 @@ pub(super) async fn apply_shared(app: &App, bytes: &[u8]) -> Result<()> {
         .map_err(|_| BAD_DATA)
 }
 
+// verus-boundary 328f8679d35dc981f3a5bb895e4e22f576ccf13dac76fceb47084362df77c131 Supply decimal parsing and HashSet membership observations to selectable_author and map rejection to HTTP 400.
 fn validate_selection(ids: &[String], known: &HashSet<&str>) -> Result<()> {
     let mut unique = HashSet::new();
     for id in ids {
@@ -278,6 +282,7 @@ fn validate_selection(ids: &[String], known: &HashSet<&str>) -> Result<()> {
     Ok(())
 }
 
+// verus-boundary b67c805cb7801fc19dd5c659c17d78042f39bdceb9491064731539f939d88cf2 Decode public author projections and serialize the latest recorded login per ID using receipt login_order.
 async fn settings(store: &store::Store) -> Result<OfficialLeaderboardSettings> {
     let (rows, selection) = ContributorSource::inputs(store).await?;
     let mut latest: HashMap<&str, &proofs::ProjectionReceipt> = HashMap::new();
@@ -314,6 +319,7 @@ async fn settings(store: &store::Store) -> Result<OfficialLeaderboardSettings> {
     security(("BrowserSession" = [])),
     responses((status = 200, body = OfficialLeaderboardSettings, description = "Official GitHub accounts excluded from the community leaderboard."))
 )]
+// verus-boundary b73e8e22dc80ebdaea76f0e95b14893eeeace3ca92e788b5ed714ff52f387cff Authenticate the browser administrator, bind the expected subject and load the MongoDB editor view.
 pub(super) async fn read_settings(
     State(app): State<App>,
     h: HeaderMap,
@@ -331,6 +337,7 @@ pub(super) async fn read_settings(
     request_body = OfficialLeaderboardUpdate,
     responses((status = 200, body = OfficialLeaderboardSettings, description = "Saved official accounts and requested a leaderboard refresh."), (status=400, description="Invalid or duplicate account"), (status=409, description="Account or settings changed"))
 )]
+// verus-boundary 41fb26aa0cb03e9032dba1ce44aae4b16f6380695ceabcd2d6ee49e14e57c931 Bind the browser administrator, apply current_revision, selectable_author and next_revision, then persist with MongoDB CAS and notify the stats feed.
 pub(super) async fn update_settings(
     State(app): State<App>,
     h: HeaderMap,
@@ -385,6 +392,7 @@ pub(super) async fn update_settings(
     Ok(Json(current))
 }
 
+// verus-boundary 056d852fcc3b9de6737dacd78885e36ca86531c8b3a6ae670043e4cd78203049 Register the browser settings endpoint on the Axum router.
 pub(super) fn routes() -> Router<App> {
     Router::new().route(
         "/api/v1/admin/leaderboard/settings",
@@ -457,7 +465,7 @@ struct AuthorRanking {
     open_resolution: Option<RepresentativeSolution>,
 }
 
-// verus-boundary 8f3088d490c0cfbf18e21d2be70e483b5f03a8a211d94a5fc85ddc0c0260db11 Projects BSON receipts into rankings using verified ordering, representative selection and checked author and global totals, returning the leaderboard data error on overflow.
+// verus-boundary d51e991926d6d98d61aebf541c02da57d98e56c308e8579288641e03e1defa12 Projects BSON receipts into rankings using verified ordering, representative selection and checked author and global totals, returning the leaderboard data error on overflow.
 fn rank(mut rows: Vec<proofs::CatalogRow>, official_ids: &HashSet<String>) -> Result<Rankings> {
     rows.retain(|row| row.accepted.is_some());
     rows.sort_unstable_by(|a, b| {
@@ -611,7 +619,7 @@ fn rank(mut rows: Vec<proofs::CatalogRow>, official_ids: &HashSet<String>) -> Re
 #[utoipa::path(get, path = "/api/v1/leaderboard", operation_id = "getContributorLeaderboard",
     responses((status = 200, description = "Independent top 100 community contributors per category by positive count, plus the overall top 100. Configured official accounts are returned separately. Ties are ordered by ascending numeric GitHub ID.", body = Leaderboard),
         (status = 503, description = "The first successful snapshot is not yet available")))]
-// verus-boundary da8df7aa9bc2bbbd1546792a68e3de9f3dd8579fcf12ed5f951b7d7b8bffef74 Serve the latest serialized leaderboard with its JSON content type.
+// verus-boundary d1380d41f264dbeb0c446a8376c560c4f8da52bbccc089e302550720a435b50f Serve the latest serialized leaderboard with its JSON content type.
 pub(super) async fn read(State(app): State<App>) -> Result<impl IntoResponse> {
     let snapshot = app.leaderboard_feed.snapshot().ok_or(BAD_DATA)?;
     Ok((
