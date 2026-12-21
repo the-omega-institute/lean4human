@@ -12,7 +12,9 @@ Define an action ID and its default roles in `src/permissions.rs`, include it in
 
 Lean4Human also accepts its deployed `L4H_PUBLISHER_ORG_ID`. When both variables are set they must name the same organization. Reading, editing, publishing or recovering problems and reviewing proofs default to administrators. The editor manages these grants separately.
 
-In Organization permissions, administrators can search public first-solution authors by GitHub login or numeric ID, including authors beyond the top 100. Add or remove accounts and save the list. Stable GitHub IDs determine membership. Clearing the list restores eligibility. The official section retains attribution and works. Community rankings, highlights and totals exclude these accounts.
+In Organization permissions, administrators can search public first-solution authors by GitHub login or numeric ID, including authors beyond the top 100. Saving this list only controls the unranked official section. An official author can also participate in the community rankings.
+
+In Account, authors with a linked GitHub account can leave or rejoin the community leaderboard. Participation defaults to on and follows the GitHub ID across name changes and relinking. Opting out removes the author from overall and category rankings, recent highlights and community totals. Their works and attribution remain public. Browser requests to `GET /api/v1/account/leaderboard` send `X-Chrono-Expected-Subject`. To change the preference, send the returned `githubId` and `revision` with the new `participating` boolean to the same URL using same-origin `PUT`. Reload after a 409 conflict.
 
 `GET /api/v1/admin/leaderboard/settings` returns `revision`, `officialIds` and `candidates`. The same-origin browser sends the observed revision and the full ID list with `PUT` and `X-Chrono-Expected-Subject`. Duplicate, invalid or newly selected noncandidate IDs return 400. An account or version change returns 409 and requires a reload. A successful response confirms MongoDB persistence and requests an asynchronous refresh.
 
