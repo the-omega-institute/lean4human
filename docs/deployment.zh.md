@@ -161,16 +161,16 @@ nyxid proxy request chrono-cd "$base/telemetry/logs?service=$service&query=$quer
 query=$(jq -nr '"fields.event:~\"^research_name_(source|issue|redeem|roster)$\"" | @uri')
 nyxid proxy request chrono-cd "$base/telemetry/logs?service=$service&start=$start&end=$end&query=$query&limit=1000&$scope" --output json |
   jq -e 'if .lines == null or .truncated then error("请核对权限或缩短时间窗")
-         else [.lines[] | with_entries(select(.key | test("^fields[.](event|source|writer|action|ticket_read|binding|shared|active|fallback|missing|read_error)$")))]
+         else [.lines[] | with_entries(select(.key | test("^fields[.](event|source|writer|action|ticket_read|binding|shared|outcome|active|fallback|missing|read_error|no_mapping|cache_miss)$")))]
               | group_by(.) | map({result: .[0], samples: length}) end'
 ```
 
 | 事件 | 判断依据 |
 |---|---|
 | `research_name_source` | `profile` 来自已核验资料，`signed` 来自签名声明。`absent` 表示已查资料且两处均无可用名，`unchecked` 表示未查资料且签名没有可用名。 |
-| `research_name_issue` | `action` 区分存储、清空和保持原状。`writer=write_error_revoked` 表示更新写者失败后已撤销旧写者，`write_error` 表示撤销也失败，应核查 Redis。 |
+| `research_name_issue` | `action` 区分存储、清空和保持原状。`writer=write_error_revoked` 表示更新失败后已撤销旧写者，`write_error_ticket_cleared` 表示改为清掉同账号旧票的可选姓名。若出现 `write_error` 或 `clear_error`，旧名可能仍可用。恢复 Redis 后需通过新的可信认证更新并复核名单，不能仅等待票据过期。 |
 | `research_name_redeem` | 仅核销成功时记录。`ticket_read` 区分命中、无值和读取失败。`binding` 为本连接存名或关联回退账号的结果。`shared=fenced` 表示写者不再匹配，票据不能覆盖共享名。 |
-| `research_name_roster` | 每次管理员读名单按本页计数。区分本连接直接命中、同账号回退、缺失和读取故障。 |
+| `research_name_roster` | `outcome=ok` 时，本页总行数等于 `active` 本连接命中、`fallback` 同账号回退、`missing` 缺失及 `read_error` 读取异常之和。缺失可细分为 `no_mapping` 无回退映射和 `cache_miss` 共享缓存未命中。`read_failed` 表示整页读取失败。 |
 
 优先排查含 `error` 的操作。可选缓存出错仍可能正常取票和连接。只有缺失时，考虑[用户共享设置](identity.zh.md#让科研-agent-显示姓名)与共享名的 900 秒有效期。名单按次采样，同一连接可能重复出现。事件不含姓名、账号、会话或票据，不能按时间把各环节归到同一用户，也不能推断用户意愿。旧版本或没有取票的窗口缺少来源事件，原因保持未知。
 
