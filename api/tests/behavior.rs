@@ -1437,7 +1437,11 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         assert_eq!(frame(&mut client).await["code"], "unsupported_version");
         send(&mut client, subscribe(2, &uuid::Uuid::new_v4().to_string())).await;
         assert_eq!(frame(&mut client).await["code"], "invalid_request");
-        send(&mut client, subscribe(2, session)).await;
+        let mut request = subscribe(2, session);
+        if subject == "alice" {
+            request["clientVersion"] = json!("0.10.3");
+        }
+        send(&mut client, request).await;
         assert_eq!(
             frame(&mut client).await,
             json!({
@@ -1555,11 +1559,13 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     assert_eq!(waiting["displayName"], "林:甲 𠀀");
     let mut owners = std::collections::HashSet::new();
     for row in rows {
-        assert_eq!(row.as_object().unwrap().len(), 5);
+        assert_eq!(row.as_object().unwrap().len(), 6);
         if row["accountRef"] == waiting["accountRef"] {
             assert_eq!(row["displayName"], waiting["displayName"]);
+            assert_eq!(row["clientVersion"], "0.10.3");
         } else {
             assert_eq!(row.get("displayName"), Some(&Value::Null));
+            assert_eq!(row.get("clientVersion"), Some(&Value::Null));
         }
         let renewed = DateTime::parse_rfc3339_str(row["renewedAt"].as_str().unwrap()).unwrap();
         assert!((0..60_000).contains(&(sampled.timestamp_millis() - renewed.timestamp_millis())));
