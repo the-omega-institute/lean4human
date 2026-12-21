@@ -7,6 +7,7 @@ import { dailyKeys, dayPosition, growthAreaPath, growthPath, growthScale, overla
 import './catalogGrowth.css'
 
 const modes = ['growthTrend', 'growthDaily', 'growthCurrent'] as const
+type GrowthView = typeof modes[number]
 
 function plotModel(days: CatalogGrowthPoint[], daily: boolean) {
   const keys = daily ? dailyKeys : trendKeys
@@ -26,21 +27,33 @@ function plotModel(days: CatalogGrowthPoint[], daily: boolean) {
   return { keys, scale, lines }
 }
 
-export function CatalogGrowth({ days, locale, children, preview }: {
-  days: CatalogGrowthPoint[]; locale: Locale; children: ReactNode; preview: boolean
+export function CatalogGrowth({ days, locale, children, preview, initialView }: {
+  days: CatalogGrowthPoint[]; locale: Locale; children: ReactNode; preview: boolean; initialView: GrowthView
 }) {
   const id = useId()
   const copy = messages(locale, 'home')
-  const [view, setMode] = useState<typeof modes[number]>('growthTrend')
+  const [view, setMode] = useState(initialView)
   const mode = preview ? 'growthTrend' : view
   const [selection, select] = useState<string>()
+  const plot = useMemo(() => mode === 'growthCurrent' ? null : plotModel(days, mode === 'growthDaily'), [days, mode])
+  const header = !preview && <div className="growth-header">
+    <h3>{copy.growthTitle}</h3>
+    <div className="growth-modes" role="group" aria-label={copy.growthView}>
+      {modes.map(key => <label key={key}>
+        <input type="radio" name={id} checked={key === mode} onChange={() => setMode(key)} />
+        {copy[key]}
+      </label>)}
+    </div>
+  </div>
+  if (!plot) return <div className="catalog-growth">{header}{children}</div>
+
   const daily = mode === 'growthDaily'
   const last = days.length - 1
   const offset = selection ? Math.round((Date.parse(selection) - Date.parse(days[0].date)) / 86_400_000) : last
   const index = preview || offset < 0 || offset > last ? last : offset
   const day = days[index]
   const changes = trendChange(day, days[index - 1])
-  const { keys, scale, lines } = useMemo(() => plotModel(days, daily), [days, daily])
+  const { keys, scale, lines } = plot
   const number = new Intl.NumberFormat(locale)
   const delta = new Intl.NumberFormat(locale, { signDisplay: 'exceptZero' })
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' })
@@ -61,16 +74,8 @@ export function CatalogGrowth({ days, locale, children, preview }: {
   })
   const tickCount = Math.min(7, days.length)
   return <div className="catalog-growth">
-    {!preview && <div className="growth-header">
-      <h3>{copy.growthTitle}</h3>
-      <div className="growth-modes" role="group" aria-label={copy.growthView}>
-        {modes.map(key => <label key={key}>
-          <input type="radio" name={id} checked={key === mode} onChange={() => setMode(key)} />
-          {copy[key]}
-        </label>)}
-      </div>
-    </div>}
-    {mode === 'growthCurrent' ? children : <div className="growth-history">
+    {header}
+    <div className="growth-history">
       {!preview && <div className="growth-values">
         <time dateTime={day.date}>{selectedDate} UTC</time>
         {readout}
@@ -149,6 +154,6 @@ export function CatalogGrowth({ days, locale, children, preview }: {
         <p>{copy.growthBasis}</p>
         <p>{copy.growthDefinitions}</p>
       </details>}
-    </div>}
+    </div>
   </div>
 }

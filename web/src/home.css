@@ -375,6 +375,10 @@
   .home-step + .home-step { border-inline-start: 0; border-top: 1px solid var(--line); }
   .home-step + .home-step::before { inset-inline-start: 24px; top: -5px; }
 }
+@media (max-width: 375px) {
+  .home-ledger:not([data-preview]) .home-ledger-stats a { padding-inline: 8px; }
+  .home-ledger:not([data-preview]) .home-ledger-stats .home-stat-value { gap: 4px; font-size: 1.25rem; }
+}
 @media (pointer: coarse) {
   .home-actions :is(.primary-button, .secondary-button), .home-vote button, .home-collections a, .home-retry, .home-sign-in, .home-ledger-total, .home-journey-links a { min-height: 44px; }
   .home-ledger-discoverers { min-height: 52px; }

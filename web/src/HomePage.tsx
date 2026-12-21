@@ -118,7 +118,7 @@ export function LedgerTelemetry({ locale, collapsible = false }: { locale: Local
   const problemCopy = messages(locale, 'problems')
   const shellCopy = messages(locale, 'shell')
   const [{ snapshot, status }, setState] = useState<CatalogOverviewState>({ snapshot: null, status: 'loading' })
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(true)
   const canExpand = collapsible && !!snapshot?.growth
   const preview = canExpand && !expanded
   const watcher = useRef<ReturnType<typeof watchCatalogOverview> | null>(null)
@@ -167,7 +167,8 @@ export function LedgerTelemetry({ locale, collapsible = false }: { locale: Local
     </header>
     {/* Reuses this ledger's snapshot; an unavailable ledger shows its own notice instead. */}
     {(snapshot || status !== 'error') && (snapshot?.growth
-      ? <CatalogGrowth locale={locale} days={snapshot.growth} preview={preview}>
+      ? <CatalogGrowth locale={locale} days={snapshot.growth} preview={preview}
+          initialView={collapsible ? 'growthCurrent' : 'growthTrend'}>
         <FrontierMosaic locale={locale} overview={snapshot} variant="inline" />
       </CatalogGrowth>
       : <FrontierMosaic locale={locale} overview={snapshot} variant="inline" />)}
