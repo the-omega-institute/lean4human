@@ -21,6 +21,24 @@ use mongodb::bson::oid::ObjectId;
 use std::sync::{LazyLock, Mutex};
 use tower::ServiceExt;
 
+#[test]
+fn research_identity_name_source_distinguishes_verified_and_unchecked_absence() {
+    use crate::auth_policy::research_name_source;
+
+    for (profile_checked, profile, signed, expected) in [
+        (true, "Profile Alice", "Signed Alice", "profile"),
+        (true, "", "Signed Alice", "signed"),
+        (false, "", "Signed Alice", "signed"),
+        (true, "", "", "absent"),
+        (false, "", "", "unchecked"),
+    ] {
+        assert_eq!(
+            research_name_source(profile_checked, profile, signed),
+            expected
+        );
+    }
+}
+
 #[tokio::test]
 async fn http_cache_admits_only_anonymous_public_reads() {
     let app = Application::new(defaults(), &Settings::new())
@@ -2351,6 +2369,38 @@ async fn proxy_contract(redis_url: Option<String>) {
         h.insert("x-nyxid-identity-token", signed(c).parse().unwrap());
         h
     };
+    for (name, display, source) in [
+        (" ", None, "unchecked"),
+        (" Private name ", Some("Private name"), "signed"),
+    ] {
+        let mut assertion = claims.clone();
+        assertion["jti"] = json!(ObjectId::new().to_hex());
+        assertion["name"] = json!(name);
+        let headers = make(&assertion);
+        let (result, events) = crate::logging::tests::capture(
+            crate::logging::http_request_id()
+                .scope(uuid::Uuid::new_v4(), research_identity(&a, &headers)),
+        )
+        .await;
+        let (verified, selected) = result.unwrap();
+        assert_eq!(verified, assertion);
+        assert_eq!(selected.as_deref(), display);
+        let mut records = events
+            .iter()
+            .map(|e| &e["fields"])
+            .filter(|f| f["event"] == "research_name_source");
+        assert_eq!(
+            records.next(),
+            Some(&json!({"event":"research_name_source","source":source}))
+        );
+        assert!(records.next().is_none());
+        let (failed, events) =
+            crate::logging::tests::capture(research_identity(&a, &headers)).await;
+        assert!(failed.is_err());
+        assert!(events
+            .iter()
+            .all(|e| e["fields"]["event"] != "research_name_source"));
+    }
     let mut catalog = claims.clone();
     catalog["nyx_service_id"] = json!("catalog-id");
     catalog["jti"] = json!("catalog-first");
