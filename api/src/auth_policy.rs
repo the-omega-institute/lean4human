@@ -640,6 +640,25 @@ pub fn research_name<'a>(profile: &'a str, signed: &'a str) -> &'a str {
     }
 }
 
+/// Classify only the available evidence. Missing names say nothing about consent.
+#[cfg_attr(verus_keep_ghost, verus_spec(source => ensures
+    profile@.len() > 0 ==> source@ == "profile"@,
+    profile@.len() == 0 && signed@.len() > 0 ==> source@ == "signed"@,
+    profile_checked && profile@.len() == 0 && signed@.len() == 0 ==> source@ == "absent"@,
+    !profile_checked && profile@.len() == 0 && signed@.len() == 0 ==> source@ == "unchecked"@,
+))]
+pub fn research_name_source(profile_checked: bool, profile: &str, signed: &str) -> &'static str {
+    if !profile.is_empty() {
+        "profile"
+    } else if !signed.is_empty() {
+        "signed"
+    } else if profile_checked {
+        "absent"
+    } else {
+        "unchecked"
+    }
+}
+
 /// Missing claims carry no update. An authenticated empty profile withdraws the fallback.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result.is_some() == (profile_checked || name@.len() > 0),
