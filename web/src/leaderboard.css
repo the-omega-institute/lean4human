@@ -72,11 +72,12 @@
 
 /* Every inscribed discoverer, so uncategorized-only authors stay visible. */
 .honors-ledger { margin-block-start: 34px; }
+.honors-official { padding-top: 22px; border-top: 1px solid var(--gold-border); }
+.honors-official h2 { color: var(--text-accent); }
 .ledger-breakdown-inline { display: none; margin-top: 3px; color: var(--muted); font-size: .75rem; font-weight: 400; }
 .honors-ledger .ledger-breakdown-col { text-align: end; white-space: nowrap; }
 .honors-ledger td.ledger-breakdown-col { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
 .honors-ledger tbody td:last-child { color: var(--fg); }
-.honors-ledger tbody tr:first-child td:last-child { color: var(--text-accent); }
 .honors-ledger td[data-outside-board] { color: var(--text-accent); }
 
 #my-paper-participation { padding-block: 18px; border-bottom: 1px solid var(--line); }
@@ -203,11 +204,11 @@
 .leaderboard thead th { font-weight: 550; font-size: .8125rem; line-height: 1.35; box-shadow: var(--specular-top); }
 .leaderboard tbody tr { transition: background-color .15s ease; }
 .leaderboard tbody tr:hover { background: color-mix(in srgb, var(--text-accent) 5%, var(--glass-panel)); }
-.leaderboard :is(th, td):first-child { color: var(--muted); width: 1%; white-space: nowrap; }
+.leaderboard table:where(:not(.honors-official table)) :is(th, td):first-child { color: var(--muted); width: 1%; white-space: nowrap; }
 .leaderboard :is(th, td):last-child { text-align: end; }
 .leaderboard tbody th { overflow-wrap: anywhere; font-weight: 600; }
 .leaderboard tbody td:last-child { font-size: 1rem; font-weight: 650; }
-.leaderboard tbody tr:first-child td:last-child { color: var(--text-accent); }
+.leaderboard table:where(:not(.honors-official table)) tbody tr:first-child td:last-child { color: var(--text-accent); }
 .leaderboard-empty {
   padding: 18px 12px; border-block-start: 1px solid var(--line);
   background: var(--panel); color: var(--muted);

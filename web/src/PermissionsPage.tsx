@@ -1,11 +1,17 @@
 import { permissionView, savePermission } from './browserPolicy.ts'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, BookOpen, RefreshCw, Save } from 'lucide-react'
+import { ArrowLeft, BookOpen, Check, Plus, RefreshCw, Save, X } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { accountRuleLists, claimFields, conditionBranches, parsePaperSetting, quotaFields, requestClaimOptions, requestPaperSettings, requestPermissions, sameMembers, siteClaimValues, validClaimValue, validServiceAccountSubject } from './permissions'
-import type { AccountRuleList, ClaimField, ClaimOptions, FieldConditions, PaperSettingChange, PaperSettings, PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
+import {
+  accountRuleLists, claimFields, conditionBranches, parsePaperSetting, quotaFields, requestClaimOptions,
+  requestOfficialLeaderboardSettings, requestPaperSettings, requestPermissions, sameMembers, siteClaimValues,
+  validClaimValue, validServiceAccountSubject,
+  type AccountRuleList, type ClaimField, type ClaimOptions, type FieldConditions, type OfficialLeaderboardSettings,
+  type OfficialLeaderboardChange, type PaperSettingChange, type PaperSettings, type PermissionAction,
+  type PermissionChange, type PermissionPolicy,
+} from './permissions'
 import type { BrowserAccount } from './useBrowserAccount'
 import './permissions.css'
 
@@ -461,6 +467,129 @@ function PaperSettingsEditor({ subject, copy }: { subject: string; copy: Copy })
   </section>
 }
 
+type OfficialFeedback = '' | 'loading' | 'saving' | 'saved' | 'officialSaveFailed' | 'officialSettingsUnavailable'
+  | 'invalidOfficialIds' | 'officialSettingsConflict' | 'accountChanged' | 'denied' | 'signInRequired'
+
+function OfficialLeaderboardEditor({ subject, copy, refreshAccount }: {
+  subject: string; copy: Copy; refreshAccount: () => Promise<void>
+}) {
+  const [saved, setSaved] = useState<OfficialLeaderboardSettings | null>(null)
+  const [ids, setIds] = useState<string[]>([])
+  const [draft, setDraft] = useState('')
+  const [feedback, setFeedback] = useState<OfficialFeedback>('loading')
+  const current = useRef<AbortController | null>(null)
+  const synchronize = useCallback(async (value?: OfficialLeaderboardChange) => {
+    if (current.current && !current.current.signal.aborted) return
+    const request = new AbortController()
+    current.current = request
+    setFeedback(value ? 'saving' : 'loading')
+    try {
+      const confirmed = await requestOfficialLeaderboardSettings(subject, request.signal, value)
+      if (request.signal.aborted) return
+      setSaved(confirmed)
+      setIds(confirmed.officialIds)
+      setDraft('')
+      setFeedback(value === undefined ? '' : 'saved')
+    } catch (failure) {
+      if (request.signal.aborted) return
+      const code = failure instanceof Error ? failure.message : ''
+      if (code === 'accountChanged' || code === 'denied' || code === 'signInRequired') {
+        setSaved(null)
+        setIds([])
+        setDraft('')
+        setFeedback(code)
+      } else if (code === 'invalidOfficialIds' || code === 'officialSettingsConflict') {
+        setFeedback(code)
+      } else setFeedback(value ? 'officialSaveFailed' : 'officialSettingsUnavailable')
+    } finally {
+      if (current.current === request) current.current = null
+    }
+  }, [subject])
+  useEffect(() => {
+    void synchronize()
+    return () => current.current?.abort()
+  }, [synchronize])
+
+  return <OfficialLeaderboardPanel copy={copy} saved={saved} ids={ids} draft={draft} feedback={feedback}
+    setDraft={setDraft} edit={next => { setIds(next); setFeedback('') }}
+    save={change => void synchronize(change)} reload={() => void synchronize()} refreshAccount={refreshAccount} />
+}
+
+export function OfficialLeaderboardPanel({ copy, saved, ids, draft, feedback, setDraft, edit, save, reload, refreshAccount }: {
+  copy: Copy; saved: OfficialLeaderboardSettings | null; ids: string[]; draft: string; feedback: OfficialFeedback
+  setDraft: (value: string) => void; edit: (ids: string[]) => void
+  save: (change: OfficialLeaderboardChange) => void; reload: () => void; refreshAccount: () => void
+}) {
+  const search = useRef<HTMLInputElement>(null)
+  const busy = feedback === 'loading' || feedback === 'saving'
+  const checkAccount = feedback === 'accountChanged' || feedback === 'denied' || feedback === 'signInRequired'
+  const locked = busy || feedback === 'officialSettingsConflict' || feedback === 'officialSettingsUnavailable'
+  const failed = feedback !== '' && !busy && feedback !== 'saved'
+  const query = draft.trim().replace(/^@/, '').toLowerCase()
+  const candidates = saved?.candidates ?? []
+  const matches = query ? candidates.filter(({ login, githubId }) =>
+    login.toLowerCase().includes(query) || githubId.includes(query)) : []
+  const selected = new Set(ids)
+  // A withdrawn problem can leave a saved ID without a public author.
+  const logins = new Map(candidates.map(author => [author.githubId, author.login]))
+  const changed = saved && !sameMembers(saved.officialIds, ids)
+
+  function row({ login, githubId }: { login?: string; githubId: string }, removing: boolean) {
+    const duplicate = !removing && selected.has(githubId)
+    const action = removing ? copy.remove : duplicate ? copy.officialSelected : copy.officialAdd
+    const Icon = removing ? X : duplicate ? Check : Plus
+    return <li key={githubId}>
+      <span translate="no">{login && <bdi>@{login}</bdi>} <code>{githubId}</code></span>
+      <button type="button" className="secondary-button" disabled={locked || duplicate}
+        aria-label={action + ' ' + (login ? '@' + login + ' (' + githubId + ')' : githubId)}
+        onClick={() => {
+          if (locked || duplicate) return
+          edit(removing ? ids.filter(id => id !== githubId) : [...ids, githubId])
+          search.current?.focus()
+        }}>
+        <Icon size={15} aria-hidden="true" />{action}
+      </button>
+    </li>
+  }
+
+  return <section className="permission-panel review-settings official-leaderboard-settings"
+    aria-labelledby="official-leaderboard-setting" aria-busy={busy}>
+    <h2 id="official-leaderboard-setting">{copy.officialLeaderboard}</h2>
+    <p>{copy.officialLeaderboardScope}</p>
+    {feedback === 'loading' && <p role="status">{copy.officialIdsLoading}</p>}
+    {saved && <div className="official-accounts">
+      <div>
+        <label htmlFor="official-search">{copy.officialSearch}</label>
+        <input ref={search} id="official-search" type="search" value={draft} disabled={locked}
+          spellCheck={false} autoCapitalize="none" autoComplete="off"
+          onChange={event => setDraft(event.currentTarget.value)} />
+        <p role="status">{!candidates.length ? copy.officialNoAuthors : !query ? '' : matches.length
+          ? copy.officialMatches.replace('{count}', String(matches.length)) : copy.officialNoMatches}</p>
+        {matches.length > 0 && <ul aria-label={copy.officialResults}>{matches.map(author => row(author, false))}</ul>}
+      </div>
+      <div>
+        <h3 id="official-selection" aria-live="polite">{copy.officialSelection.replace('{count}', String(ids.length))}</h3>
+        {ids.length === 0 ? <p>{copy.officialNone}</p> :
+          <ul aria-labelledby="official-selection">{ids.map(githubId => row({ githubId, login: logins.get(githubId) }, true))}</ul>}
+      </div>
+    </div>}
+    {failed && <p role="alert">{copy[feedback]}</p>}
+    <div className="permission-controls">
+      {saved && <button type="button" className="secondary-button" disabled={locked || !changed}
+        onClick={() => { if (!locked && changed) save({ revision: saved.revision, officialIds: ids }) }}>
+        <Save size={15} aria-hidden="true" />{copy.officialIdsSave}
+      </button>}
+      {failed && feedback !== 'officialSaveFailed' && <button className="secondary-button" type="button"
+        onClick={checkAccount ? refreshAccount : reload}>
+        <RefreshCw size={15} aria-hidden="true" />
+        {checkAccount ? copy.checkAccount : copy.officialIdsReload}
+      </button>}
+      {feedback === 'saving' && <p role="status">{copy.saving}</p>}
+      {feedback === 'saved' && <p role="status">{copy.officialIdsSaved.replace('{count}', String(ids.length))}</p>}
+    </div>
+  </section>
+}
+
 function PolicyEditor({ subject, locale, refreshAccount }: { subject: string; locale: Locale; refreshAccount: () => Promise<void> }) {
   const copy = messages(locale, 'permissions')
   const [policy, setPolicy] = useState<PermissionPolicy | null>(null)
@@ -512,6 +641,7 @@ function PolicyEditor({ subject, locale, refreshAccount }: { subject: string; lo
     </dl>
     {policy.currentRole === 'admin' && <a className="secondary-button" href="/api/v1/admin/backups/catalog" download>{copy.downloadCatalog}</a>}
     {policy.currentRole === 'admin' && <PaperSettingsEditor key={subject} subject={subject} copy={copy} />}
+    {policy.currentRole === 'admin' && <OfficialLeaderboardEditor subject={subject} copy={copy} refreshAccount={refreshAccount} />}
     <section aria-labelledby="action-heading" className="permission-panel">
       <header><h2 id="action-heading">{copy.actions}</h2>
         <button type="button" className="secondary-button" disabled={saving} onClick={() => void synchronize()}>
