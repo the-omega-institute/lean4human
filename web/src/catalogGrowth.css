@@ -1,7 +1,9 @@
-.catalog-growth {
+.home-ledger {
   --growth-mint: #60efd0;
   --growth-ice: #6abaff;
   --growth-yellow: #ffe377;
+}
+.catalog-growth {
   border-block: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
   padding: clamp(18px, 3vw, 30px) var(--ledger-pad, clamp(16px, 2vw, 24px));
   background: #090c10;
@@ -53,9 +55,9 @@
   width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 9px color-mix(in srgb, currentColor 42%, transparent);
   content: '';
 }
-.catalog-growth [data-series='provedProblems'] { color: var(--growth-mint); }
-.catalog-growth :is([data-series='unprovedProblems'], [data-series='firstSolutions']) { color: var(--growth-yellow); }
-.catalog-growth :is([data-series='disprovedProblems'], [data-series='publishedProblems']) { color: var(--growth-ice); }
+:is(.catalog-growth, [data-preview]) [data-series='provedProblems'] { color: var(--growth-mint); }
+:is(.catalog-growth, [data-preview]) :is([data-series='unprovedProblems'], [data-series='firstSolutions']) { color: var(--growth-yellow); }
+:is(.catalog-growth, [data-preview]) :is([data-series='disprovedProblems'], [data-series='publishedProblems']) { color: var(--growth-ice); }
 .growth-values strong { color: var(--fg); font-size: 1.125rem; font-weight: 560; }
 .growth-values small { color: currentColor; font-size: .75rem; }
 .growth-plot { position: relative; margin: 24px 14px 38px 46px; height: clamp(210px, 29cqi, 300px); }
@@ -105,6 +107,11 @@
 .growth-source { margin-top: 18px; color: var(--subtle); font-size: .75rem; }
 .growth-source summary { width: fit-content; color: var(--muted); cursor: pointer; }
 .growth-source p { max-width: 70ch; margin: 8px 0 0; line-height: 1.6; }
+.home-ledger[data-preview] .catalog-growth { border: 0; padding-block: 0; align-content: center; background: none; }
+.home-ledger[data-preview] .growth-history { margin: 0; }
+.home-ledger[data-preview] .growth-plot { height: 126px; margin-block: 20px 36px; }
+.home-ledger[data-preview] .growth-highlight { stroke-width: 3.4; }
+.home-ledger[data-preview] .growth-outline { stroke-width: 6; }
 @container (max-width: 640px) {
   .growth-header { align-items: flex-start; }
   .growth-modes { width: 100%; }
