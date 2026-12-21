@@ -1152,19 +1152,51 @@ async fn read(
     }
     Ok(Json(data))
 }
-#[utoipa::path(get,path="/api/v1/account/papers",operation_id="readMyPaperContributions",params(("before"=Option<String>, Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Own submissions, earned paper credits and pending slot limit")))]
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the caller's indexed slots in the admission range and projects only the live claim flag, decision phase and public review counts.
+async fn pending_slots(c: &Collection<Document>, owner: &str, limit: i32) -> Result<Vec<Value>> {
+    let mut rows = c.aggregate([
+        doc! {"$match":{"owner":owner,"status":{"$in":community::REVIEWABLE.to_vec()},
+            "slot":{"$gte":0,"$lt":limit}}},
+        doc! {"$sort":{"slot":1}},
+        doc! {"$project":{"title":1,"status":1,"approvals":1,"approvalThreshold":1,"decisionSlot":1,
+            "deciding":{"$eq":[{"$ifNull":["$decisionWork",""]},"select"]},
+            "claimed":{"$anyElementTrue":[{"$map":{"input":{"$ifNull":["$tickets",[]]},"as":"t",
+                "in":{"$and":[{"$eq":["$$t.claimed",true]},{"$gt":["$$t.expiresAt","$$NOW"]}]}}}]}}},
+    ]).await?;
+    let mut slots = Vec::new();
+    while let Some(row) = rows.try_next().await? {
+        slots.push(json!({
+            "id":id(&row)?, "title":community::text_field(&row,"title")?,
+            "status":community::text_field(&row,"status")?,
+            "approvals":row.get_i32("approvals").unwrap_or(0),
+            "approvalThreshold":community::threshold(&row)?,
+            "deciding":row.get_bool("deciding").map_err(|_| DATA)?,
+            "claimed":row.get_bool("claimed").map_err(|_| DATA)?,
+        }));
+    }
+    Ok(slots)
+}
+
+#[utoipa::path(get,path="/api/v1/account/papers",operation_id="readMyPaperContributions",params(("before"=Option<String>, Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Own submissions. credits = creditBreakdown.earned - missed + orcid. pendingSlots lists occupied positions within pendingLimit across all pages. Each gives the round id, title, status, approvals, approvalThreshold, deciding and whether a live claimed review exists. Availability is a snapshot, not a reservation.")))]
 // verus-boundary 0d4792b6ba365dc2744392f9a79da845cd3fdba47731402bad34806e88678717 Reads the caller's submitted rounds and governance receipts and returns the account page.
 async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
     let (issuer, sub, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let key = account_key(&issuer, &sub);
     let c = collection(&a).await?;
-    let points = community::credits(&a, &key).await?;
+    let balance = community::credit_breakdown(&a, &key).await?;
+    let governance = community::account_status(&a, &key).await?;
+    let limit = community::limit_for(
+        governance["restriction"].as_str().ok_or(DATA)?,
+        balance.total,
+    )?;
     let mut filter = before_filter(q.before.as_deref())?;
     filter.insert("owner", &key);
     let mut data = summary_page(page_rows(c, filter).await?)?;
-    data["credits"] = json!(points);
-    data["pendingLimit"] = json!(community::submission_limit(&a, &key, points).await?);
-    data["governance"] = community::account_status(&a, &key).await?;
+    data["credits"] = json!(balance.total);
+    data["creditBreakdown"] = json!(balance);
+    data["pendingLimit"] = json!(limit);
+    data["pendingSlots"] = json!(pending_slots(c, &key, limit).await?);
+    data["governance"] = governance;
     Ok(Json(data))
 }
 
