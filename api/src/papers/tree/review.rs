@@ -194,7 +194,7 @@ async fn reply(a: &App, row: &Document) -> Result<Response> {
     responses((status=200,description="Private Paper review round, or the existing receipt for an unchanged node."),
     (status=400,description="Missing review evidence."),(status=409,description="Freeze first. Resolve missing premises, child votes or missing page ranges. For paper_range_already_submitted, keep the original node key for that material and range."),
     (status=429,description="The ordinary pending Paper limit also applies to tree nodes.")))]
-// verus-boundary 8fff79a18e8e4dcc9bd47d8ee179d2203d60b2f07284a5ef06ea46ef14b55bff Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
+// verus-boundary 835999208cdde6d1ff01e4c96b3804b56628e525dacc527fe7cde08b0cafca00 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
 pub(in crate::papers) async fn submit_node(
     State(a): State<App>,
     h: HeaderMap,
@@ -235,7 +235,8 @@ pub(in crate::papers) async fn submit_node(
         );
     }
     let review = digest(&snapshot, &q.node)?;
-    let initial = revisions::new_review(settings::approval_threshold(&a).await?).ok_or(DATA)?;
+    let (threshold, quota) = settings::submission_settings(&a).await?;
+    let initial = revisions::new_review(threshold).ok_or(DATA)?;
     let key = decision_key(&tree, &q.node, review, initial.threshold);
     let c = collection(&a).await?;
     let lookup = doc! {"owner":&owner,"inventoryKey":&key};
@@ -332,7 +333,7 @@ pub(in crate::papers) async fn submit_node(
     nominations::exclude_requester(&a, &mut row).await?;
     inventory_view(&row, MaterialUse::Submit)?;
     let points = community::credits(&a, &owner).await?;
-    let limit = community::submission_limit(&a, &owner, points).await?;
+    let limit = community::submission_limit(&a, &owner, points, quota).await?;
     if limit == 0 {
         return Err(ApiError(
             StatusCode::FORBIDDEN,

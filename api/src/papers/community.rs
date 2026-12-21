@@ -8,7 +8,7 @@ mod governance;
 mod scientific_signals;
 pub(super) use governance::{
     account_balance, account_status, can_report_concern, credit_breakdown, credits, honor_standing,
-    limit_for, round_credits, submission_limit,
+    limit_for, participation_banned, round_credits, submission_limit,
 };
 
 pub(crate) use governance::HonorRestriction;

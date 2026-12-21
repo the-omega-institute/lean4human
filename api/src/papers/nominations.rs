@@ -104,10 +104,10 @@ async fn account(a: &App, h: &HeaderMap, method: Method) -> Result<String> {
     Ok(account_key(&issuer, &sub))
 }
 
-// verus-boundary 23a9b0f817539c33c22387fe836884f893c441265bd70a803c0aef90b475fb56 Reads verified credit and governance decisions for the authenticated participant.
+// verus-boundary 31d5cf6cbea8ece5159a21348cef9f2233d754b6057534dad9a53a288c28f41e Reads verified credit and governance decisions for the authenticated participant.
 async fn eligible(a: &App, key: &str) -> Result<i64> {
     let credits = community::credits(a, key).await?;
-    if community::submission_limit(a, key, credits).await? == 0 {
+    if community::participation_banned(a, key).await? {
         return Err(DENIED);
     }
     Ok(credits)

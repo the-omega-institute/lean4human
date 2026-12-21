@@ -3808,7 +3808,16 @@ async fn personal_balance(app: &App, who: &str) -> (i64, i64) {
 
 #[test]
 fn pending_limit_grows_with_net_credits_and_respects_restrictions() {
-    use crate::publication_policy::assignment::{submission_limit, Standing};
+    use crate::publication_policy::assignment::{self, Standing};
+    let submission_limit = |standing, credits| {
+        assignment::submission_limit(
+            standing,
+            credits,
+            assignment::DEFAULT_BASE,
+            assignment::DEFAULT_CREDITS_PER_SLOT,
+            assignment::DEFAULT_CAP,
+        )
+    };
 
     for (credits, expected) in [
         (i64::MIN, 1),
@@ -3819,8 +3828,10 @@ fn pending_limit_grows_with_net_credits_and_respects_restrictions() {
         (5, 2),
         (6, 3),
         (9, 4),
-        (100, 34),
-        (i64::MAX, i32::MAX),
+        (56, 19),
+        (57, 20),
+        (100, 20),
+        (i64::MAX, 20),
     ] {
         assert_eq!(
             submission_limit(Standing::Normal, credits),
@@ -3830,11 +3841,41 @@ fn pending_limit_grows_with_net_credits_and_respects_restrictions() {
         assert_eq!(submission_limit(Standing::Downgraded, credits), 1);
         assert_eq!(submission_limit(Standing::Banned, credits), 0);
     }
+    assert_eq!(
+        assignment::submission_limit(Standing::Normal, i64::MAX, 2, 1, i32::MAX),
+        i32::MAX
+    );
+    assert_eq!(
+        assignment::submission_limit(Standing::Normal, -1, 2, 5, 4),
+        2
+    );
+    assert_eq!(
+        assignment::submission_limit(Standing::Normal, 5, 2, 5, 4),
+        3
+    );
+    assert_eq!(
+        assignment::submission_limit(Standing::Normal, 18, 2, 5, 4),
+        4
+    );
+    assert_eq!(
+        assignment::submission_limit(Standing::Normal, 18, 5, 1, 5),
+        5
+    );
+    assert_eq!(
+        assignment::submission_limit(Standing::Downgraded, 18, 2, 5, 4),
+        1
+    );
+    assert_eq!(
+        assignment::submission_limit(Standing::Banned, 18, 2, 5, 4),
+        0
+    );
 }
 
 #[test]
 fn orcid_credit_obeys_balance_bounds_and_standing() {
-    use crate::publication_policy::assignment::{balance, submission_limit, Standing};
+    use crate::publication_policy::assignment::{self, balance, Standing};
+    let submission_limit =
+        |standing, credits| assignment::submission_limit(standing, credits, 1, 3, 20);
 
     let max_reward = i64::from(i32::MAX);
     assert_eq!(balance(0, 0, 0), Some(0));
@@ -3873,13 +3914,13 @@ async fn orcid_credit_without_rounds_is_private_and_creates_no_honors() {
         .await
         .unwrap());
     expected["papers"]["credits"] = json!(100);
-    expected["papers"]["pendingLimit"] = json!(34);
+    expected["papers"]["pendingLimit"] = json!(20);
     let (mine, again, honors) = tokio::join!(
         personal_balance(&app, who),
         personal_balance(&app, who),
         expect(&app, M::GET, path, &user, Value::Null, 200)
     );
-    assert_eq!((mine, again), ((100, 34), (100, 34)));
+    assert_eq!((mine, again), ((100, 20), (100, 20)));
     assert_eq!(honors, expected);
     assert_eq!(personal_balance(&app, "other-reader").await, (0, 1));
     app.store.db.drop().await.unwrap();
@@ -3903,7 +3944,7 @@ async fn orcid_credit_keeps_legacy_and_zero_rewards_after_settings_change() {
         .unwrap();
     let id = "0000-0001-5109-3700";
     assert!(crate::orcid_store::bind(&app, &zero, id).await.unwrap());
-    assert_eq!(personal_balance(&app, "legacy").await, (100, 34));
+    assert_eq!(personal_balance(&app, "legacy").await, (100, 20));
     assert_eq!(personal_balance(&app, "zero").await, (0, 1));
 
     settings
@@ -3918,7 +3959,7 @@ async fn orcid_credit_keeps_legacy_and_zero_rewards_after_settings_change() {
     assert!(crate::orcid_store::bind(&app, &new, "0000-0002-1694-233X")
         .await
         .unwrap());
-    for (who, credits, limit) in [("legacy", 100, 34), ("zero", 0, 1), ("new", 77, 26)] {
+    for (who, credits, limit) in [("legacy", 100, 20), ("zero", 0, 1), ("new", 77, 20)] {
         assert_eq!(personal_balance(&app, who).await, (credits, limit));
         let honors = expect(
             &app,
@@ -4008,12 +4049,41 @@ async fn orcid_credit_opens_shared_slots_for_both_submission_modes() {
     assert!(slots.iter().any(|slot| slot["id"] == receipt["id"]));
     assert!(slots.iter().any(|slot| slot["id"] == third["id"]));
     expect(&app, M::POST, PAPERS, &user, inventory('d'), 429).await;
+    // A changed step must affect this existing account, not just the settings response.
+    let mut admin = proof_reviewer(&app).await;
+    admin.insert(
+        "x-chrono-expected-subject",
+        "receipt-reviewer".parse().unwrap(),
+    );
+    expect(
+        &app,
+        M::PUT,
+        "/api/v1/admin/papers/settings",
+        &admin,
+        json!({"submissionQuota":{"base":2,"creditsPerSlot":2,"cap":10}}),
+        200,
+    )
+    .await;
+    assert_eq!(personal_balance(&app, who).await, (6, 5));
+    let honors = expect(
+        &app,
+        M::GET,
+        "/api/v1/account/honors",
+        &user,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(honors["papers"]["pendingLimit"], 5);
+    create(&app, who, 'd').await;
+    create(&app, who, 'e').await;
+    expect(&app, M::POST, PAPERS, &user, inventory('f'), 429).await;
     app.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn personal_slots_follow_the_admission_range_and_redact_reviewers_across_pages() {
+async fn personal_slots_count_overflow_and_redact_reviewers_across_pages() {
     let (app, _server) = fixture().await;
     let who = "slot-owner";
     let key = auth::account_key("https://issuer.test", who);
@@ -4068,9 +4138,10 @@ async fn personal_slots_follow_the_admission_range_and_redact_reviewers_across_p
         .update_one(doc! {"_id":id}, doc! {"$set":{"slot":1}})
         .await
         .unwrap();
-    let free = expect(&app, M::GET, MINE, &user, Value::Null, 200).await;
-    assert_eq!(free["pendingSlots"], json!([]));
-    create(&app, who, 'b').await;
+    let full = expect(&app, M::GET, MINE, &user, Value::Null, 200).await;
+    assert_eq!(full["pendingSlots"], live["pendingSlots"]);
+    assert_eq!(full["pendingLimit"], 1);
+    expect(&app, M::POST, PAPERS, &user, inventory('b'), 429).await;
     app.store.db.drop().await.unwrap();
 }
 
@@ -6510,4 +6581,214 @@ async fn paper_works_scale_and_refresh() {
     db.drop().await.unwrap();
     app.store.db.client().clone().shutdown().await;
     db.client().clone().shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn quota_acceptance_default_last_slot_and_paired_post_timings() {
+    use std::time::Instant;
+
+    let env = mongo_settings();
+    let (app, _server) = fixture_on(env.clone()).await;
+    let (peer, _other) = fixture_on(env).await;
+    let who = "quota-author";
+    let key = auth::account_key("https://issuer.test", who);
+    assert!(crate::orcid_store::bind(&app, &key, "0000-0002-1825-0097")
+        .await
+        .unwrap());
+    let user = browser(&app, who, None);
+    let other = browser(&peer, who, None);
+    let mine = expect(&app, M::GET, MINE, &user, Value::Null, 200).await;
+    assert_eq!(mine["credits"], 100);
+    assert_eq!(mine["pendingLimit"], 20);
+    assert_eq!(
+        mine["submissionQuota"],
+        json!({"base":1,"creditsPerSlot":3,"cap":20})
+    );
+
+    let draft = |n: usize| {
+        let mut input = inventory('a');
+        input["sourceSha256"] = json!(format!("{n:064x}"));
+        input
+    };
+    let mut ids = Vec::new();
+    for n in 1..=19 {
+        let receipt = expect(&app, M::POST, PAPERS, &user, draft(n), 200).await;
+        ids.push(receipt["id"].as_str().unwrap().to_owned());
+    }
+    let requests = (20..28).map(|n| {
+        let (node, headers) = if n % 2 == 0 {
+            (&app, &user)
+        } else {
+            (&peer, &other)
+        };
+        call(node, M::POST, PAPERS, headers.clone(), draft(n))
+    });
+    let responses = futures_util::future::join_all(requests).await;
+    let mut winner = None;
+    for (n, (status, _, body)) in (20..28).zip(responses) {
+        match status {
+            StatusCode::OK => assert!(winner
+                .replace((n, body["id"].as_str().unwrap().to_owned()))
+                .is_none()),
+            StatusCode::TOO_MANY_REQUESTS => assert_eq!(body["error"], "paper_pending_limit"),
+            _ => panic!("unexpected response for draft {n}: {status} {body}"),
+        }
+    }
+    let (n, mut last) = winner.expect("one submission must take slot 20");
+    let (node, headers) = if n % 2 == 0 {
+        (&peer, &other)
+    } else {
+        (&app, &user)
+    };
+    let replay = expect(node, M::POST, PAPERS, headers, draft(n), 200).await;
+    assert_eq!(replay["id"], last);
+    let check_full = async |last: &str| {
+        let account = expect(&peer, M::GET, MINE, &other, Value::Null, 200).await;
+        let slots = account["pendingSlots"].as_array().unwrap();
+        assert_eq!(slots.len(), 20);
+        assert!(slots.iter().any(|slot| slot["id"] == last));
+        for id in &ids {
+            assert!(slots.iter().any(|slot| slot["id"] == id.as_str()));
+        }
+    };
+    check_full(&last).await;
+
+    // Time the same fresh inventory at 20 and 19 pending, with no other writer.
+    // Only call() is timed, including router construction and JSON processing.
+    let timed_post = async |input: Value, expected: StatusCode| {
+        let headers = user.clone();
+        let start = Instant::now();
+        let (status, _, body) = call(&app, M::POST, PAPERS, headers, input).await;
+        let us = start.elapsed().as_micros();
+        assert_eq!(status, expected, "{body}");
+        (us, body)
+    };
+    let mut full = Vec::new();
+    let mut open = Vec::new();
+    let start_ms = DateTime::now().timestamp_millis();
+    for n in 28..38 {
+        let input = draft(n);
+        let (us, denied) = timed_post(input.clone(), StatusCode::TOO_MANY_REQUESTS).await;
+        assert_eq!(denied["error"], "paper_pending_limit");
+        full.push(us);
+        let withdraw = format!("{PAPERS}/{last}/withdraw");
+        expect(&app, M::POST, &withdraw, &user, Value::Null, 200).await;
+        let (us, receipt) = timed_post(input, StatusCode::OK).await;
+        assert_eq!(receipt["status"], "pending");
+        let id = receipt["id"].as_str().unwrap();
+        assert_ne!(id, last);
+        last = id.to_owned();
+        open.push(us);
+    }
+    let end_ms = DateTime::now().timestamp_millis();
+    check_full(&last).await;
+    println!(
+        "quota_acceptance {}",
+        json!({
+            "os":std::env::consts::OS,"arch":std::env::consts::ARCH,"debugAssertions":cfg!(debug_assertions),
+            "route":PAPERS,"method":"POST","window":"in-process call() with MongoDB, full then open per pair",
+            "start_ms":start_ms,"end_ms":end_ms,"concurrency":1,"credits":100,"limit":20,
+            "full":{"pending":20,"status":429,"n":full.len(),"total_us":full.iter().sum::<u128>(),"times_us":full},
+            "open":{"pending":19,"status":200,"n":open.len(),"total_us":open.iter().sum::<u128>(),"times_us":open}
+        })
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn quota_acceptance_lower_limit_counts_high_slots_and_allows_one_replacement() {
+    let (app, _server) = fixture().await;
+    let mut admin = proof_reviewer(&app).await;
+    admin.insert(
+        "x-chrono-expected-subject",
+        "receipt-reviewer".parse().unwrap(),
+    );
+    let settings = "/api/v1/admin/papers/settings";
+    let configure = async |base: i32, cap: i32, status: u16| {
+        let body = json!({"submissionQuota":{"base":base,"creditsPerSlot":3,"cap":cap}});
+        expect(&app, M::PUT, settings, &admin, body, status).await
+    };
+    configure(3, 3, 200).await;
+    let who = "quota-reduction";
+    let user = browser(&app, who, None);
+    let a = create(&app, who, 'a').await;
+    let b = create(&app, who, 'b').await;
+    let c = create(&app, who, 'c').await;
+
+    let trees = "/api/v1/account/paper-trees";
+    let draft = json!({"requestId":uuid::Uuid::new_v4().to_string(),"expectedRevision":0,"freeze":true,
+        "contentLicense":"CC-BY-4.0","nodes":[{"key":"root","title":"Preface"}],
+        "edit":{"node":"root","text":"This preface contains acknowledgements only."}});
+    let tree = expect(&app, M::POST, trees, &user, draft, 200).await;
+    let path = format!("{trees}/{}/reviews", tree["treeId"].as_str().unwrap());
+    let node = json!({"revision":1,"node":"root"});
+
+    configure(2, 2, 200).await;
+    configure(3, 2, 400).await;
+    let check = async |receipts: &[&Value]| {
+        let mine = expect(&app, M::GET, MINE, &user, Value::Null, 200).await;
+        assert_eq!(
+            mine["submissionQuota"],
+            json!({"base":2,"creditsPerSlot":3,"cap":2})
+        );
+        assert_eq!(mine["pendingLimit"], 2);
+        let slots = mine["pendingSlots"].as_array().unwrap();
+        assert_eq!(slots.len(), receipts.len());
+        for receipt in receipts {
+            assert!(slots.iter().any(|slot| slot["id"] == receipt["id"]));
+        }
+    };
+    let withdraw = async |receipt: &Value| {
+        let url = format!("{PAPERS}/{}/withdraw", receipt["id"].as_str().unwrap());
+        expect(&app, M::POST, &url, &user, Value::Null, 200).await;
+    };
+    check(&[&a, &b, &c]).await;
+    assert_eq!(create(&app, who, 'c').await["id"], c["id"]);
+    expect(&app, M::POST, PAPERS, &user, inventory('d'), 429).await;
+    withdraw(&a).await;
+    // Slots 1 and 2 still count even though slot 0 is free and the cap is 2.
+    check(&[&b, &c]).await;
+    for (url, body) in [(PAPERS, inventory('d')), (path.as_str(), node.clone())] {
+        let denied = expect(&app, M::POST, url, &user, body, 429).await;
+        assert_eq!(denied["error"], "paper_pending_limit");
+    }
+    withdraw(&b).await;
+    check(&[&c]).await;
+    let damaged = app
+        .store
+        .durable_collection("settings")
+        .update_one(
+            doc! {"_id":"paper-review"},
+            doc! {"$set":{"submissionQuota.creditsPerSlot":0}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(damaged.modified_count, 1);
+    expect(&app, M::GET, MINE, &user, Value::Null, 503).await;
+    expect(&app, M::POST, PAPERS, &user, inventory('d'), 503).await;
+    expect(&app, M::POST, &path, &user, node.clone(), 503).await;
+    configure(2, 2, 200).await;
+    check(&[&c]).await;
+
+    // Two low slot numbers are free, but only one more round may be admitted.
+    let (paper, chapter) = tokio::join!(
+        call(&app, M::POST, PAPERS, user.clone(), inventory('d')),
+        call(&app, M::POST, &path, user.clone(), node.clone())
+    );
+    let (winner, loser, url, input) = match (paper.0, chapter.0) {
+        (StatusCode::OK, StatusCode::TOO_MANY_REQUESTS) => {
+            (paper.2, chapter.2, PAPERS, inventory('d'))
+        }
+        (StatusCode::TOO_MANY_REQUESTS, StatusCode::OK) => {
+            (chapter.2, paper.2, path.as_str(), node)
+        }
+        _ => panic!("unexpected quota race: {paper:?} {chapter:?}"),
+    };
+    assert_eq!(loser["error"], "paper_pending_limit");
+    let replay = expect(&app, M::POST, url, &user, input, 200).await;
+    assert_eq!(replay["id"], winner["id"]);
+    check(&[&c, &winner]).await;
+    app.store.db.drop().await.unwrap();
 }

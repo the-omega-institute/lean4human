@@ -6531,7 +6531,11 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     );
     let paper_settings = "/api/v1/admin/papers/settings";
     let initial = expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await;
-    assert_eq!(initial, json!({"approvalThreshold":3,"orcidReward":100}));
+    let defaults = json!({"base":1,"creditsPerSlot":3,"cap":20});
+    assert_eq!(
+        initial,
+        json!({"approvalThreshold":3,"orcidReward":100,"submissionQuota":defaults})
+    );
     let gift = json!({"orcidReward":0});
     expect(&app, M::PUT, paper_settings, &bob, gift.clone(), 403).await;
     expect(
@@ -6549,12 +6553,73 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     );
     assert_eq!(
         expect(&app, M::PUT, paper_settings, &alice, gift, 200).await,
-        json!({"approvalThreshold":3,"orcidReward":0})
+        json!({"approvalThreshold":3,"orcidReward":0,"submissionQuota":defaults})
     );
     let threshold = json!({"approvalThreshold":4});
     expect(&app, M::PUT, paper_settings, &bob, threshold.clone(), 403).await;
     let mut switched = alice.clone();
     switched.insert("x-chrono-expected-subject", "bob".parse().unwrap());
+    let quota = json!({"base":2,"creditsPerSlot":5,"cap":7});
+    let edit_quota = json!({"submissionQuota":quota});
+    for (headers, code) in [(&bob, 403), (&switched, 409)] {
+        expect(&app, M::GET, paper_settings, headers, Value::Null, code).await;
+        expect(
+            &app,
+            M::PUT,
+            paper_settings,
+            headers,
+            edit_quota.clone(),
+            code,
+        )
+        .await;
+    }
+    let mut admin = alice.clone();
+    admin.insert("x-chrono-expected-subject", "alice".parse().unwrap());
+    let records = app.store.durable_collection("settings");
+    let key = doc! {"_id":"paper-review"};
+    let legacy = records.find_one(key.clone()).await.unwrap().unwrap();
+    assert!(!legacy.contains_key("submissionQuota"));
+    assert_eq!(
+        expect(&app, M::GET, paper_settings, &admin, Value::Null, 200).await,
+        json!({"approvalThreshold":3,"orcidReward":0,"submissionQuota":defaults})
+    );
+    for (bad, code) in [
+        (json!({"base":0,"creditsPerSlot":5,"cap":7}), 400),
+        (json!({"base":2,"creditsPerSlot":-1,"cap":7}), 400),
+        (json!({"base":8,"creditsPerSlot":5,"cap":7}), 400),
+        (json!({"base":2,"creditsPerSlot":5}), 422),
+        (
+            json!({"base":2,"creditsPerSlot":5,"cap":2147483648i64}),
+            422,
+        ),
+        (json!([2, 5, 7]), 422),
+        (Value::Null, 422),
+    ] {
+        expect(
+            &app,
+            M::PUT,
+            paper_settings,
+            &admin,
+            json!({"submissionQuota":bad}),
+            code,
+        )
+        .await;
+    }
+    assert_eq!(
+        records.find_one(key.clone()).await.unwrap().unwrap(),
+        legacy
+    );
+    assert_eq!(
+        expect(&app, M::PUT, paper_settings, &admin, edit_quota, 200).await,
+        json!({"approvalThreshold":3,"orcidReward":0,"submissionQuota":quota})
+    );
+    let saved = records.find_one(key.clone()).await.unwrap().unwrap();
+    assert_eq!(saved.get_str("updatedBy").unwrap(), "alice");
+    assert!(saved.get_datetime("updatedAt").is_ok());
+    assert_eq!(
+        saved.get_document("submissionQuota").unwrap(),
+        &doc! {"base":2,"creditsPerSlot":5,"cap":7}
+    );
     expect(
         &app,
         M::PUT,
@@ -6575,9 +6640,9 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     .await;
     assert_eq!(
         expect(&app, M::PUT, paper_settings, &alice, threshold.clone(), 200).await,
-        json!({"approvalThreshold":4,"orcidReward":0})
+        json!({"approvalThreshold":4,"orcidReward":0,"submissionQuota":quota})
     );
-    let updated = json!({"approvalThreshold":4,"orcidReward":75});
+    let updated = json!({"approvalThreshold":4,"orcidReward":75,"submissionQuota":quota});
     assert_eq!(
         expect(
             &app,
@@ -6593,6 +6658,54 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     assert_eq!(
         expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await,
         updated
+    );
+    records
+        .update_one(
+            key.clone(),
+            doc! {"$set":{"submissionQuota":{"base":2,"creditsPerSlot":0,"obsolete":true}}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        expect(&app, M::GET, paper_settings, &admin, Value::Null, 503).await["error"],
+        "invalid_paper_record"
+    );
+    expect(
+        &app,
+        M::PUT,
+        paper_settings,
+        &admin,
+        json!({"approvalThreshold":5}),
+        503,
+    )
+    .await;
+    let replacement = json!({"base":3,"creditsPerSlot":1,"cap":3});
+    let restored = json!({"approvalThreshold":4,"orcidReward":75,"submissionQuota":replacement});
+    assert_eq!(
+        expect(
+            &app,
+            M::PUT,
+            paper_settings,
+            &admin,
+            json!({"submissionQuota":replacement}),
+            200,
+        )
+        .await,
+        restored
+    );
+    assert_eq!(
+        expect(&app, M::GET, paper_settings, &admin, Value::Null, 200).await,
+        restored
+    );
+    assert_eq!(
+        records
+            .find_one(key)
+            .await
+            .unwrap()
+            .unwrap()
+            .get_document("submissionQuota")
+            .unwrap(),
+        &doc! {"base":3,"creditsPerSlot":1,"cap":3}
     );
     check_admin_paper_overview(&app, &alice, &bob, &switched).await;
     check_admin_dispatch(&app, &alice, &bob, &switched).await;
