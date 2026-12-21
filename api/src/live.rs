@@ -307,7 +307,7 @@ impl Research {
     }
 }
 
-// verus-boundary c46c35a4ba3452c5c9cff4d34b6a323fbda3e11fc69f878dfeafc062959f1782 Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page and ledger::proof_limit.
+// verus-boundary 41c82c43ccf5fa3da7dc4f502b5c598291528f5989cb55ae51d81c13f2171f6e Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page and ledger::proof_limit.
 pub(crate) async fn research_snapshot(
     app: &App,
 ) -> super::Result<(serde_json::Value, Vec<(i64, i32)>)> {
@@ -331,7 +331,7 @@ pub(crate) async fn research_snapshot(
     let rounds = crate::papers::collection(app).await?;
     let mut cursor = rounds
         .clone_with_type::<Round>()
-        .find(doc! {"status":{"$in":["adjudicating","pending"]},"treeScope":{"$exists":false}})
+        .find(crate::papers::assignment_io::review_pool(app, true))
         .projection(doc! {"_id":1,"status":1,"reviewRevision":1,
         "active":{"$size":{"$filter":{"input":{"$ifNull":["$tickets",[]]},
         "as":"t","cond":{"$gt":["$$t.expiresAt",mongodb::bson::DateTime::now()]}}}}})
