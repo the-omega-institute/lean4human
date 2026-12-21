@@ -153,6 +153,29 @@ nyxid proxy request chrono-cd "$base/telemetry/logs?service=$service&query=$quer
 
 历史日志保留 90 天。默认查询最近 1 小时，可传 RFC 3339 UTC 时间 `start` 和 `end`，单次跨度最多 31 天，最多返回 10,000 行。`truncated` 为真时缩短窗口。`errors` 和 `warnings` 预设按关键词查找，定位 HTTP 失败可按结构化状态码筛选。
 
+### 在线科研 Agent 缺名
+
+管理员在名单看到账号代号时，先核对同一窗口的名单读取、取票和连接结果。主站生产日志已展开 JSON 字段。沿用上面的 `base`、`scope` 和 API 服务名 `service`，指定 UTC 起止时间。以下查询只输出各环节的分类和计数。
+
+```sh
+query=$(jq -nr '"fields.event:~\"^research_name_(source|issue|redeem|roster)$\"" | @uri')
+nyxid proxy request chrono-cd "$base/telemetry/logs?service=$service&start=$start&end=$end&query=$query&limit=1000&$scope" --output json |
+  jq -e 'if .lines == null or .truncated then error("请核对权限或缩短时间窗")
+         else [.lines[] | with_entries(select(.key | test("^fields[.](event|source|writer|action|ticket_read|binding|shared|active|fallback|missing|read_error)$")))]
+              | group_by(.) | map({result: .[0], samples: length}) end'
+```
+
+| 事件 | 判断依据 |
+|---|---|
+| `research_name_source` | `profile` 来自已核验资料，`signed` 来自签名声明。`absent` 表示已查资料且两处均无可用名，`unchecked` 表示未查资料且签名没有可用名。 |
+| `research_name_issue` | `action` 区分存储、清空和保持原状。`writer=write_error_revoked` 表示更新写者失败后已撤销旧写者，`write_error` 表示撤销也失败，应核查 Redis。 |
+| `research_name_redeem` | 仅核销成功时记录。`ticket_read` 区分命中、无值和读取失败。`binding` 为本连接存名或关联回退账号的结果。`shared=fenced` 表示写者不再匹配，票据不能覆盖共享名。 |
+| `research_name_roster` | 每次管理员读名单按本页计数。区分本连接直接命中、同账号回退、缺失和读取故障。 |
+
+优先排查含 `error` 的操作。可选缓存出错仍可能正常取票和连接。只有缺失时，考虑[用户共享设置](identity.zh.md#让科研-agent-显示姓名)与共享名的 900 秒有效期。名单按次采样，同一连接可能重复出现。事件不含姓名、账号、会话或票据，不能按时间把各环节归到同一用户，也不能推断用户意愿。旧版本或没有取票的窗口缺少来源事件，原因保持未知。
+
+### 容器重启
+
 容器重启后，选择 `app_restarts` 大于零的 Pod，将 `pod` 设为它的名称，读取它上一次运行的日志。Pod 已替换时，在历史查询中指定事故时间窗口。
 
 ```sh
