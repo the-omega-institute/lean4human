@@ -31,7 +31,7 @@ function catalog(locale: string, file: string): Record<string, string> {
 
 test('knowledge graph catalogs have matching keys and placeholders in both languages', () => {
   const slots = (value: string) => (value.match(/\{[\w-]+\}/g) ?? []).sort()
-  for (const file of ['home.json', 'story.json', 'problems.json', 'papers.json', 'leaderboard.json', 'organizations.json', 'shell.json']) {
+  for (const file of ['home.json', 'story.json', 'about.json', 'problems.json', 'papers.json', 'leaderboard.json', 'organizations.json', 'shell.json']) {
     const en = catalog('en', file)
     const zh = catalog('zh', file)
     assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), file)
@@ -183,14 +183,18 @@ test('published agent quickstart links open the home section in either language'
   }
 })
 
-test('direct story links resolve and switch between English and Chinese', () => {
-  for (const [locale, other] of [['en', 'zh'], ['zh', 'en']]) {
-    const url = new URL(`/${locale}/story`, 'https://app.test')
-    assert.equal(isPortalPath(url.pathname), true)
-    assert.deepEqual(resolveRoute(url, other), { locale, page: 'story', suffix: '/story' })
-    assert.equal(languageLocation(url, other), `/${other}/story`)
-  }
-})
+for (const page of ['story', 'about'] as const) {
+  test(`direct ${page} links resolve and switch between English and Chinese`, () => {
+    for (const [locale, other] of [['en', 'zh'], ['zh', 'en']]) {
+      const url = new URL(`/${locale}/${page}`, 'https://app.test')
+      assert.deepEqual(resolveRoute(url, other), { locale, page, suffix: '/' + page })
+      assert.equal(isPortalPath(url.pathname), true)
+      assert.equal(pageHref(locale, page), url.pathname)
+      assert.equal(languageLocation(url, other), `/${other}/${page}`)
+      assert.equal(resolveRoute(new URL(url.pathname + '/extra', url), null).page, 'problems')
+    }
+  })
+}
 
 test('contributor routes preserve the original segment and leave the assistant page list intact', () => {
   const profile = new URL('https://app.test/zh/contributors/1593871')
