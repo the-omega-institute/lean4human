@@ -24,6 +24,7 @@ pub(crate) fn enabled() -> bool {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Row {
     pub(crate) alias: String,
+    pub(crate) client_version: Option<String>,
     pub(crate) tasks: Vec<String>,
     pub(crate) state: String,
     pub(crate) reason: String,
@@ -95,19 +96,21 @@ return {now, rows}
 
 pub(super) struct Tracker {
     alias: String,
+    pub(super) client_version: Option<String>,
     pub(super) reason: &'static str,
 }
 
 impl Tracker {
-    // verus-boundary a61571077e003cb9d75806ee05720a4d1e456419cdc42d4532cead22ab65bdfe Generate a short-lived random alias for a new authenticated connection.
+    // verus-boundary 01ca290082cb3ee5aee9508e21f41ebe36d388d1562d0a2577993742fd24b7ad Generate a short-lived random alias for a new authenticated connection.
     pub(super) fn new() -> Self {
         Self {
             alias: Uuid::new_v4().to_string(),
+            client_version: None,
             reason: "unknown",
         }
     }
 
-    // verus-boundary 1ef3f1149a8ef451627e3a1373893cb10a05001de1964d9efb1370633914dd9e Serialize a bounded observation and submit it to the session owner-conditional Lua operation with a timeout.
+    // verus-boundary aa6df28e68295cdf27dee4065d2b7b694532edaa513e32fcfc5cf0de8e051e54 Serialize a bounded observation and submit it to the session owner-conditional Lua operation with a timeout.
     pub(super) async fn write(
         &self,
         identity: &Binding,
@@ -120,6 +123,7 @@ impl Tracker {
         }
         let row = Row {
             alias: self.alias.clone(),
+            client_version: self.client_version.clone(),
             tasks: tasks.to_vec(),
             state: match mode {
                 "unavailable" => "unknown".into(),
@@ -251,6 +255,7 @@ mod tests {
     fn deadlines_are_measured_from_the_verified_pong_and_never_extend_a_delivery() {
         let record = |kind: &str, matched| {
             let payload = Row {
+                client_version: None,
                 alias: "public-alias".into(),
                 tasks: vec![kind.into()],
                 task: Some(kind.into()),

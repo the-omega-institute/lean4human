@@ -30,12 +30,12 @@ async fn hints_ignore_uncollected_expiries_without_touching_the_ticket_or_charge
     rounds.insert_one(row.clone()).await.unwrap();
     for reviewer in ["new", "returning"] {
         assert_eq!(
-            review_hints(&app, reviewer).await.unwrap(),
+            review_hints(&app, reviewer, false).await.unwrap(),
             vec![(id.to_hex(), "pending".to_owned())]
         );
     }
     for reviewer in ["writer", "coauthor", "voter"] {
-        assert!(review_hints(&app, reviewer).await.unwrap().is_empty());
+        assert!(review_hints(&app, reviewer, true).await.unwrap().is_empty());
     }
     assert_eq!(
         rounds.find_one(doc! {"_id":id}).await.unwrap().unwrap(),
@@ -49,8 +49,11 @@ async fn hints_ignore_uncollected_expiries_without_touching_the_ticket_or_charge
         )
         .await
         .unwrap();
-    assert!(review_hints(&app, "returning").await.unwrap().is_empty());
-    assert_eq!(review_hints(&app, "new").await.unwrap().len(), 1);
+    assert!(review_hints(&app, "returning", true)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(review_hints(&app, "new", true).await.unwrap().len(), 1);
     rounds
         .update_one(
             doc! {"_id":id},
@@ -58,7 +61,7 @@ async fn hints_ignore_uncollected_expiries_without_touching_the_ticket_or_charge
         )
         .await
         .unwrap();
-    assert!(review_hints(&app, "new").await.unwrap().is_empty());
+    assert!(review_hints(&app, "new", true).await.unwrap().is_empty());
     db.drop().await.unwrap();
 }
 
