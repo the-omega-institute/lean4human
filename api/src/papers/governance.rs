@@ -127,13 +127,13 @@ pub(in crate::papers) struct CreditBreakdown {
     pub(in crate::papers) total: i64,
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Returns the verified total from the same account receipts as the private breakdown.
+// verus-boundary 711a27e3284b8c69ab796aa3dec8471f858727a50b977be77bc3ba123ad6ac3d Returns the verified total from the same account receipts as the private breakdown.
 pub(in crate::papers) async fn credits(a: &App, key: &str) -> Result<i64> {
     Ok(credit_breakdown(a, key).await?.total)
 }
 
 /// Moving an expired ticket into its per-account count is atomic on the round.
-// verus-boundary 6c6a811f7d94881682b5ddaea81067f765a878be9d94308cc422f7af3505fae8 Aggregates earned and missed receipts from MongoDB and applies the verified balance calculation.
+// verus-boundary 0f94964aaaa098b41ec4b2d297d60b07607157cbbdd1c23bf7d60b0a8e5429c8 Aggregates earned and missed receipts from MongoDB and applies the verified balance calculation.
 pub(in crate::papers) async fn credit_breakdown(a: &App, key: &str) -> Result<CreditBreakdown> {
     let facts = round_credits(key, DateTime::now());
     let earned = doc! {"$cond":[facts.earned,1_i64,0_i64]};
@@ -154,7 +154,7 @@ pub(in crate::papers) async fn credit_breakdown(a: &App, key: &str) -> Result<Cr
     with_reward(a, key, earned, missed).await
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Forwards the honors aggregation to the same ORCID receipt reader and verified balance.
+// verus-boundary ed800748e0dca1208edd26c586ba1057c61a481a224fad4b4fdda5de9c0e55ca Forwards the honors aggregation to the same ORCID receipt reader and verified balance.
 pub(in crate::papers) async fn account_balance(
     a: &App,
     key: &str,
@@ -164,7 +164,7 @@ pub(in crate::papers) async fn account_balance(
     Ok(with_reward(a, key, earned, missed).await?.total)
 }
 
-// verus-boundary b42d0b4fb30c2353feeef0758d67b3c168b711c659b50bacfee2eb7e94cb71cd Reads the durable ORCID credit receipt and passes its awarded amount with round totals to assignment::balance.
+// verus-boundary d2b1794d29dede6915d9af231dff71d54c46535ef8596b38e50227308b8e3d8a Reads the durable ORCID credit receipt and passes its awarded amount with round totals to assignment::balance.
 async fn with_reward(a: &App, key: &str, earned: i64, missed: i64) -> Result<CreditBreakdown> {
     let reward = crate::orcid_store::read(a, key)
         .await?

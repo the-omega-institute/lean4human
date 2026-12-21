@@ -397,7 +397,27 @@ test('one public page preserves a long relation list and unknown coverage withou
   assert.equal(treePage.safeParse(withEvidence('javascript:alert(1)')).success, false)
 })
 import { manuscriptEdits, moveSection, outlineOf, pdfDigest, pointBatches, requestBytes, readPoints, pendingKey, resolveResults, pendingRequest, snapshot,
-  rememberRequest, recover, type Point } from './paperTree.ts'
+  rememberRequest, recover, readReviewReceipt, type Point } from './paperTree.ts'
+
+test('frozen review recovery only reads the pinned node and does not treat transport failure as an absent receipt', async t => {
+  const tree = '6b17ecd029676c97f0c62451'
+  const fetch = t.mock.method(globalThis, 'fetch')
+  const read = () => readReviewReceipt('owner', tree, 3, 'root', new AbortController().signal)
+  for (const status of [401, 404, 429, 500]) {
+    fetch.mock.mockImplementationOnce(async () => new Response('', { status }))
+    await assert.rejects(read())
+  }
+  fetch.mock.mockImplementationOnce(async () => Response.json({ error: 'not_found' }, { status: 404 }))
+  assert.equal(await read(), null)
+  const original = { id: '6b17ecd029676c97f0c62452', treeScope: { public: false } }
+  fetch.mock.mockImplementationOnce(async () => Response.json(original))
+  assert.deepEqual(await read(), original)
+  assert.equal(fetch.mock.callCount(), 6)
+  for (const { arguments: [path, options] } of fetch.mock.calls) {
+    assert.equal(path, '/api/v1/account/paper-trees/' + tree + '/reviews?revision=3&node=root')
+    assert.equal(options?.method ?? 'GET', 'GET')
+  }
+})
 
 test('a manuscript keeps one original across sections, edits and recovered snapshots', () => {
   const draft = { treeId:'6b17ecd029676c97f0c62451', revision:1, requestId:crypto.randomUUID(), frozen:false,
@@ -740,12 +760,20 @@ test('a failed paper read rejects before state is replaced and the same read can
   await paperRequest(path + '/withdraw', 'subject', { method: 'POST', body: '{}' })
 })
 
+import { submissionWait } from './papers.ts'
+
 test('owner balance and occupied slots are independent of the current page and never inferred from status alone', () => {
   const slot = { id: 'older', title: 'Chapter', status: 'pending', claimed: false, deciding: false, approvals: 1, approvalThreshold: 3 }
   const account = { papers: [], nextCursor: 'older', credits: 3, pendingLimit: 2,
     creditBreakdown: { earned: 4, missed: 2, orcid: 1 }, pendingSlots: [slot],
     governance: { restriction: 'normal', cases: [] } }
   assert.deepEqual(personalPaperList.parse(account), account)
+  const [waiting] = personalPaperList.parse(account).pendingSlots
+  assert.equal(submissionWait(waiting), 'waitingClaim')
+  assert.equal(submissionWait({ ...waiting, claimed: true }), 'waitingReport')
+  assert.equal(submissionWait({ ...waiting, status: 'adjudicating' }), 'waitingAdjudicator')
+  assert.equal(submissionWait({ ...waiting, status: 'adjudicating', claimed: true }), 'waitingAdjudication')
+  assert.equal(submissionWait({ ...waiting, deciding: true, claimed: true }), 'waitingDecision')
   for (const bad of [{ credits: 4 }, { pendingLimit: 0 }, { pendingSlots: [{ ...slot, status: 'verified' }] },
     { pendingSlots: [{ ...slot, claimed: undefined }] }, { creditBreakdown: undefined }]) {
     assert.equal(personalPaperList.safeParse({ ...account, ...bad }).success, false)

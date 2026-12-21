@@ -1152,7 +1152,7 @@ async fn read(
     }
     Ok(Json(data))
 }
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the caller's indexed slots in the admission range and projects only the live claim flag, decision phase and public review counts.
+// verus-boundary a2ffe7acb064b0e7a7f611b4bb16262cb9bb3650b530b9b052466e07290a1520 Reads the caller's indexed slots in the admission range and projects only the live claim flag, decision phase and public review counts.
 async fn pending_slots(c: &Collection<Document>, owner: &str, limit: i32) -> Result<Vec<Value>> {
     let mut rows = c.aggregate([
         doc! {"$match":{"owner":owner,"status":{"$in":community::REVIEWABLE.to_vec()},
@@ -1178,7 +1178,7 @@ async fn pending_slots(c: &Collection<Document>, owner: &str, limit: i32) -> Res
 }
 
 #[utoipa::path(get,path="/api/v1/account/papers",operation_id="readMyPaperContributions",params(("before"=Option<String>, Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Own submissions. credits = creditBreakdown.earned - missed + orcid. pendingSlots lists occupied positions within pendingLimit across all pages. Each gives the round id, title, status, approvals, approvalThreshold, deciding and whether a live claimed review exists. Availability is a snapshot, not a reservation.")))]
-// verus-boundary 0d4792b6ba365dc2744392f9a79da845cd3fdba47731402bad34806e88678717 Reads the caller's submitted rounds and governance receipts and returns the account page.
+// verus-boundary 995cbdbe4d892027307c33a54bae5ebff2415137bf81df1b9909a9a057ae9610 Reads the caller's submitted rounds and governance receipts and returns the account page.
 async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
     let (issuer, sub, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let key = account_key(&issuer, &sub);
