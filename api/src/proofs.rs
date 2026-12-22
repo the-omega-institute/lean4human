@@ -22,6 +22,8 @@ pub(crate) use acceptance::recover_accepted_solutions;
 pub(crate) use policy::{evidence_id, pinned_registry, Checker, EvidenceId};
 pub(crate) use policy::{retry_problem_input, source_review_head, SourceReviewHead};
 mod receipt;
+pub(crate) mod recheck;
+pub(crate) mod recheck_policy;
 
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
 const MAX_WORKFLOW_DEPTH: usize = 64;
@@ -560,7 +562,7 @@ fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result
     hmac::verify(key, body, &signature).map_err(|_| BAD_SIGNATURE)
 }
 
-// verus-boundary 2c12fc9c573b88f40b8301a89ff26088346e75026a8b27a0c638af2f4be8f8d0 Verifies the GitHub HMAC and passes workflow observations to source_review_wakeup and problem_input_wakeup before durable intake.
+// verus-boundary e2d332da81f32daecaedd3a509e4fc22418638bbda493c51ff2dc2fd9cac0e9b Verifies the GitHub HMAC and passes workflow observations to source_review_wakeup and problem_input_wakeup before durable intake.
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     let received = std::time::Instant::now();
     if body.len() > MAX_WORKFLOW_BODY {
@@ -621,10 +623,15 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         run.path.as_deref() == Some(provisioning::PROOF_WORKFLOW),
         run.event.as_deref() == Some("pull_request_target"),
     );
-    let review_branch = run
-        .head_branch
-        .as_deref()
-        .filter(|branch| review_completion && branch.starts_with("feat/source-review-"));
+    let head_repository = run.head_repository.as_ref().map(|repo| repo.0.id);
+    let review_branch = run.head_branch.as_deref().filter(|branch| {
+        policy::source_review_branch(
+            review_completion,
+            branch.starts_with("feat/source-review-"),
+            head_repository,
+            repository_id,
+        )
+    });
     if !capture_source && !successful && review_branch.is_none() {
         return Ok(StatusCode::NO_CONTENT);
     }
@@ -654,7 +661,7 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
             return Ok(StatusCode::NO_CONTENT);
         };
         let trigger = run.event.as_deref().unwrap_or("");
-        let same_repo = run.head_repository.as_ref().map(|repo| repo.0.id) == Some(repository_id);
+        let same_repo = head_repository == Some(repository_id);
         let main = run.head_branch.as_deref() == Some("main");
         if problem_input {
             if !policy::problem_input_wakeup(
@@ -698,8 +705,22 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         });
     }
 
-    let Some(problem) = ready_repository(&app, repository_id).await? else {
-        return Ok(StatusCode::NO_CONTENT);
+    let problem = match ready_repository(&app, repository_id).await? {
+        Some(problem) => problem,
+        None if successful && review_completion => {
+            // Only the exact topic workflow and pull_request_target reach here.
+            // Review branches were dispatched to the publisher above.
+            let installation = event.installation.as_ref().map(|id| id.0.id);
+            if receipt_storage(hold_early_run(&app, repository_id, installation, &run)).await?? {
+                return Ok(StatusCode::ACCEPTED);
+            }
+            // The publisher may have won the race between lookup and update.
+            let Some(problem) = ready_repository(&app, repository_id).await? else {
+                return Ok(StatusCode::NO_CONTENT);
+            };
+            problem
+        }
+        None => return Ok(StatusCode::NO_CONTENT),
     };
     let registration = Registration::read(&problem)?;
     if let Some(Object(installation)) = event.installation.as_ref() {
@@ -853,14 +874,225 @@ fn repository_rows(
         .limit(2)
 }
 
-// verus-boundary 93c87f87b2e80d1025429b7ada2d7486ce74b0c62ab09f8414885543f757e617 Opens the indexed MongoDB collection and reads the cursor, reporting an ambiguous registration on a second match.
+// verus-boundary b6525c7e774ec63e572ce9595bdd66b64c6bcf14f658eceb1f6b5a5670bd90c1 Opens the indexed MongoDB collection and reads the cursor, reporting an ambiguous registration on a second match.
 async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>> {
-    let mut rows = repository_rows(app.store.problems().await?, repository).await?;
+    let problems = receipt_storage(app.store.problems()).await??;
+    let mut rows = repository_rows(problems, repository).await?;
     let first = rows.try_next().await?;
     if first.is_some() && rows.try_next().await?.is_some() {
         return Err(BAD_REGISTRY);
     }
     Ok(first)
+}
+
+/// Record identity only. A target, verdict and claim budget do not exist yet.
+// verus-boundary 3ab671e7c95ab91f3e1656dea4cdd5c13c5bf7ea6b7e5b03d6b0768d19ea96c7 Conditionally persists the signed identifiers against the MongoDB publisher checkpoint after early_binding.
+async fn hold_early_run(
+    app: &App,
+    repository: u64,
+    installation: Option<u64>,
+    run: &WorkflowRun,
+) -> Result<bool> {
+    let problems = app.store.problems().await?;
+    let mut filter = provisioning::publisher_filter();
+    filter.insert("repository.id", repository.to_string());
+    filter.insert("target", doc! {"$exists": false});
+    let mut rows = problems
+        .find(filter.clone())
+        .projection(doc! {
+            "problemId":1, "repository":1, "provisioning.workflowHookId":1
+        })
+        .limit(2)
+        .await?;
+    let Some(problem) = rows.try_next().await? else {
+        return Ok(false);
+    };
+    if rows.try_next().await?.is_some() {
+        return Err(BAD_REGISTRY);
+    }
+    let repo = problem
+        .get_document("repository")
+        .map_err(|_| BAD_REGISTRY)?;
+    let installed = stored_id(repo, "installationId")?;
+    let commit = registered_str(repo, "publicationCommitSha")?;
+    let problem_id = registered_str(&problem, "problemId")?;
+    let hook = stored_id(
+        problem
+            .get_document("provisioning")
+            .map_err(|_| BAD_REGISTRY)?,
+        "workflowHookId",
+    )?;
+    if !policy::early_binding(
+        crate::problem_ids::valid(problem_id),
+        sha(commit),
+        installation.is_none_or(|id| id.to_string() == installed),
+    ) {
+        return Ok(false);
+    }
+    let saved = doc! {
+        "problemId":problem_id, "repositoryId":repository.to_string(), "installationId":&installed,
+        "publicationCommitSha":commit, "runId":run.id.to_string(),
+        "runAttempt":run.run_attempt, "workflowId":run.workflow_id.to_string(),
+    };
+    // Create the locator first. Only a ready publication can retire it, and
+    // ready excludes the conditional append below. A crash between writes
+    // leaves at most one empty locator and cannot acknowledge a lost event.
+    let id = problem.get_object_id("_id").map_err(|_| BAD_REGISTRY)?;
+    app.store
+        .proof_attempts()
+        .await?
+        .update_one(
+            doc! {"_id": id},
+            doc! {"$setOnInsert": {"earlyPublication":true}},
+        )
+        .upsert(true)
+        .await?;
+    filter.extend(doc! {
+        "_id": problem.get("_id"), "problemId":problem_id,
+        "repository.installationId":installed, "repository.publicationCommitSha":commit,
+        "provisioning.workflowHookId":hook,
+    });
+    let mut available = filter.clone();
+    // Bound a single publication to 64 distinct notifications. Identical
+    // redeliveries can still be acknowledged at capacity.
+    available.insert(
+        "$or",
+        vec![
+            doc! {"pendingProofRuns.63":{"$exists":false}},
+            doc! {"pendingProofRuns": &saved},
+        ],
+    );
+    let updated = problems
+        .update_one(available, doc! {"$addToSet":{"pendingProofRuns":saved}})
+        .await?;
+    if updated.matched_count == 1 {
+        return Ok(true);
+    }
+    if problems
+        .find_one(filter)
+        .projection(doc! {"_id":1})
+        .await?
+        .is_some()
+    {
+        return Err(WEBHOOK_UNAVAILABLE);
+    }
+    Ok(false)
+}
+
+/// The inbox primary key separates publication locators (ObjectId) from
+/// attempts (strings). Only fetch ready rows referenced by a locator.
+// verus-boundary 13ca7e44ae9d4f579a4aa76448d8c97a18626c020c6a436a97e11988912af09b Reads the indexed MongoDB backlog and acknowledges each durable inbox transfer on the original row.
+async fn handoff_early_runs(app: &App) -> Result<()> {
+    let problems = app.store.problems().await?;
+    let inbox = app.store.proof_attempts().await?;
+    let mut rows = inbox
+        .aggregate([
+            doc! {"$match":{"_id":{"$type":"objectId"}, "earlyPublication":true}},
+            doc! {"$lookup":{"from":store::PROBLEMS,"localField":"_id","foreignField":"_id","as":"publication"}},
+            doc! {"$unwind":"$publication"},
+            doc! {"$replaceWith":"$publication"},
+            doc! {"$match":problems::ready()},
+            doc! {"$project":{"pendingProofRuns":1, "problemId":1, "repository":1, "target":1}},
+        ])
+        .hint(Hint::Keys(doc! {"_id":1}))
+        .await?;
+    let mut transferred = 0;
+    while let Some(row) = rows.try_next().await? {
+        for item in row.get_array("pendingProofRuns").into_iter().flatten() {
+            let Some(saved) = item.as_document() else {
+                tracing::error!(event = "invalid_pending_proof");
+                continue;
+            };
+            let mut changes = doc! {"$pull":{"pendingProofRuns":saved}};
+            match handoff_early_run(app, &row, saved).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    // A changed publication is conclusive. Keep the original for
+                    // diagnosis outside the active sparse index.
+                    changes.insert(
+                        "$addToSet",
+                        doc! {"rejectedProofRuns":{
+                            "attempt":saved, "reason":"publication_changed"
+                        }},
+                    );
+                    tracing::warn!(event = "proof_handoff_rejected", run = ?saved.get_str("runId").ok());
+                }
+                Err(error) => {
+                    tracing::warn!(event = "proof_handoff_pending", code = error.1,
+                        run = ?saved.get_str("runId").ok());
+                    continue;
+                }
+            }
+            problems
+                .update_one(
+                    doc! {
+                        "_id": row.get("_id"), "stage":"ready", "pendingProofRuns":saved,
+                        "problemId":row.get("problemId"), "repository":row.get("repository")
+                    },
+                    changes,
+                )
+                .await?;
+            transferred += 1;
+            if transferred == RECEIPT_BATCH_SIZE {
+                return Ok(());
+            }
+        }
+        let id = row.get_object_id("_id").map_err(|_| BAD_REGISTRY)?;
+        if problems
+            .find_one(doc! {"_id":id, "stage":"ready", "pendingProofRuns.0":{"$exists":false}})
+            .projection(doc! {"_id":1})
+            .await?
+            .is_some()
+        {
+            inbox
+                .delete_one(doc! {"_id":id, "earlyPublication":true})
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary 3e075acf652ff951e54ad0d02d302106363310cbd36b56e1424711496293bb0c Decodes the saved BSON identifiers, applies early_binding to the ready registration and calls store_attempt.
+async fn handoff_early_run(app: &App, problem: &Document, saved: &Document) -> Result<bool> {
+    let id = |key| {
+        stored_id(saved, key)?
+            .parse::<u64>()
+            .map_err(|_| BAD_REGISTRY)
+    };
+    let repository = id("repositoryId")?;
+    let registration = Registration::read(problem)?;
+    let repo = problem
+        .get_document("repository")
+        .map_err(|_| BAD_REGISTRY)?;
+    if !policy::early_binding(
+        registration.problem_id == registered_str(saved, "problemId")?,
+        registered_str(repo, "publicationCommitSha")?
+            == registered_str(saved, "publicationCommitSha")?,
+        registration.installation_id == stored_id(saved, "installationId")?
+            && registration.repository_id == repository.to_string(),
+    ) {
+        return Ok(false);
+    }
+    let current = ready_repository(app, repository).await?.ok_or(CHANGED)?;
+    if current.get("_id") != problem.get("_id")
+        || Registration::read(&current)?.proof_filter() != registration.proof_filter()
+    {
+        return Err(CHANGED);
+    }
+    let url = registered_repository_url(&current)?;
+    let attempt = receipt::Attempt {
+        registration: &registration,
+        slug: url.path().trim_start_matches('/'),
+        repository,
+        run: id("runId")?,
+        attempt: saved
+            .get_i64("runAttempt")
+            .ok()
+            .filter(|v| *v > 0)
+            .ok_or(BAD_REGISTRY)?,
+    };
+    store_attempt(app, &attempt, id("workflowId")?, true).await?;
+    Ok(true)
 }
 
 // verus-boundary 109b8d9733450b2b1e4501b41123c8a6555abbd0d80bfd5405d957b1446e4136 Reads the registered URL from BSON and validates it using the shared repository URL parser.
@@ -1000,13 +1232,19 @@ pub(crate) async fn process_pending(app: &App) -> Result<usize> {
     process_pending_with_timeout(app, RECEIPT_TIMEOUT).await
 }
 
-// verus-boundary e2895be71bc5f7a2430234094bbc3216d5abf57939dd19e3d2d288fd1dfe204c Claims due MongoDB receipts with a lease and bounds each attempt with a Tokio verification deadline.
+// verus-boundary 29c184675a2e725eaa96e19817f2ec3a0226965132f867f9084d0dfe5db944f1 Claims due MongoDB receipts with a lease and bounds each attempt with a Tokio verification deadline.
 pub(crate) async fn process_pending_with_timeout(
     app: &App,
     verification_timeout: Duration,
 ) -> Result<usize> {
     if !app.problem_provisioner.configured() {
         return Ok(0);
+    }
+    if let Err(error) = receipt_storage(handoff_early_runs(app))
+        .await
+        .and_then(|r| r)
+    {
+        tracing::error!(event = "proof_handoff_failed", code = error.1);
     }
     let inbox = receipt_storage(app.store.proof_attempts()).await??;
     let cutoff = DateTime::now();
@@ -2476,7 +2714,7 @@ async fn history(
     }))
 }
 
-// verus-boundary b7d317b98a95e2ad7d4aec95777b1c967a31845f1e6a67ca86d0389f7efd3de6 Registers the GitHub webhook and public proof, replay, merge and reconciliation endpoints in Axum.
+// verus-boundary 62a9f084a944c4e810887c8ee662355fd81034c691442adbf51c4d0a51ba2e3e Registers the GitHub webhook and public proof, replay, merge and reconciliation endpoints in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -2484,6 +2722,7 @@ pub(crate) fn routes() -> Router<App> {
             post(webhook).layer(DefaultBodyLimit::max(MAX_WORKFLOW_BODY)),
         )
         .route("/api/v1/problems/{problemId}/proofs", get(history))
+        .route(recheck::PATH, get(recheck::handle).post(recheck::handle))
         .route(
             "/api/v1/admin/problems/{problemId}/accepted-solution/reconcile",
             post(acceptance::reconcile),

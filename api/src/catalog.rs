@@ -144,6 +144,7 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
         research_org::OrganizationDirectory, research_org::DirectoryEntry, research_org::ResearchSubject, research_org::OrganizationAuthor,
         research_org::account::ResearchOrganizationChoice, research_org::account::AffiliationResponse, research_org::account::AffiliationUpdate, research_org::account::ProfileUpdate,
         contributors::PublicContributorProfile, contributors::ContributorWork, proofs::ProofHonorsTotals,
+        proofs::recheck::ProofRecheck,
         catalog_policy::HonorCategory, catalog_policy::HonorClassification, catalog_policy::MilestoneKind, catalog_policy::MilestoneVisibility,
         catalog_policy::MilestoneTargetKind, honors::AccountHonors, honors::ProofHonors, honors::LatestEvidence,
         honors::HonorMilestone, honors::HonorEvidenceRef, papers::activity::PaperHonors,

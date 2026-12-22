@@ -682,6 +682,61 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
 }
 
 #[test]
+fn large_proof_plan_keeps_module_bytes_separate_from_evidence() {
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let registration = registration();
+    let attempt = attempt(&registration);
+    let run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    let log = b"original kernel result";
+    let check = |plan: &Value, receipt: &Value, log: &[u8]| {
+        let archive = proof_zip(plan, receipt, log);
+        assert!(archive.len() < MAX_ARCHIVE);
+        let started = Instant::now();
+        let entries = read_proof_entries(&archive)?;
+        eprintln!(
+            "plan decode {:?} for {} compressed bytes",
+            started.elapsed(),
+            archive.len()
+        );
+        check_archive(
+            &attempt,
+            &run,
+            None,
+            serde_json::from_value(fixture["registry"].clone()).unwrap(),
+            entries,
+        )
+        .map(|(_, verdict)| verdict.as_str())
+    };
+    let (mut plan, mut receipt) = proof_documents(&fixture, "proved", original_identity());
+    assert_eq!(check(&plan, &receipt, log), Ok("proved"));
+    let module = |n| json!({"Proof": "a".repeat(n)});
+    plan["shards"][0]["verification"]["modules"] = module(0);
+    let overhead = serde_json::to_vec(&plan).unwrap().len();
+    for plan_size in [4_236_682, 7_397_016, 8_353_423] {
+        plan["shards"][0]["verification"]["modules"] = module(plan_size - overhead);
+        assert_eq!(
+            check(&plan, &receipt, log),
+            Ok("proved"),
+            "plan bytes {plan_size}"
+        );
+    }
+    assert_eq!(
+        check(&plan, &receipt, b"changed"),
+        Err("receipt_evidence_mismatch")
+    );
+    let invalid = Err("invalid_original_artifact");
+    plan["shards"][0]["verification"]["modules"] = module(8 * 1024 * 1024);
+    assert_eq!(check(&plan, &receipt, log), invalid);
+    plan["shards"][0]["verification"]["modules"] = json!("a".repeat(MAX_JSON));
+    assert_eq!(check(&plan, &receipt, log), invalid);
+    plan["shards"][0]["verification"]["modules"] = module(128);
+    plan["padding"] = json!("a".repeat(MAX_JSON));
+    assert_eq!(check(&plan, &receipt, log), invalid);
+    receipt["padding"] = plan["padding"].take();
+    assert_eq!(check(&plan, &receipt, log), invalid);
+}
+
+#[test]
 fn compiler_evidence_requires_the_registered_workflow_and_allowed_axioms() {
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
     let registration = registration();
@@ -1728,9 +1783,191 @@ fn progress_event(run_attempt: i64) -> Value {
     event
 }
 
+fn awaiting_registration() -> Document {
+    let mut problem = registration_document();
+    problem.remove("target");
+    problem.insert("stage", "provisioning");
+    problem.insert(
+        "provisioning",
+        doc! {"step": "awaiting_target", "workflowHookId": "43"},
+    );
+    problem
+        .get_document_mut("repository")
+        .unwrap()
+        .insert("publicationCommitSha", BASE);
+    problem
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn early_topic_receipt_waits_for_the_original_publication() {
+    let mut settings = receipt_settings();
+    settings.insert(
+        "GITHUB_REPOSITORY_WEBHOOK_SECRET".into(),
+        "test-proof-repository-hook".into(),
+    );
+    let app = receipt_app(&settings, "http://127.0.0.1:1/").await;
+    // A new index cannot be part of the shared catalog startup barrier.
+    // Reserve its name on a different path to force any such build to fail.
+    app.store
+        .db
+        .run_command(doc! {"createIndexes":"proofProblems", "indexes":[
+            {"key":{"fixture":1}, "name":"pendingProofRuns.runId_1"}
+        ]})
+        .await
+        .unwrap();
+    app.store.initialize_catalog_indexes().await.unwrap();
+    let problems = app.store.problems().await.unwrap();
+    let inbox = app.store.proof_attempts().await.unwrap();
+    let mut event = completed_event(1);
+    event["workflow_run"]["path"] = json!(PROOF_WORKFLOW);
+    event["workflow_run"]["event"] = json!("pull_request_target");
+    event["workflow_run"]["id"] = json!(50917721881_u64);
+    event["workflow_run"]["head_sha"] = json!("02064f0c562d7f00d6974400d9dc8c8bca95cf52");
+    event["workflow_run"]["head_branch"] = json!("feat/lean-proof");
+    let send = async |e: Value| {
+        let key = if e.get("installation").is_some() {
+            app.github_webhook_key.as_ref().unwrap()
+        } else {
+            app.github_repository_webhook_key.as_ref().unwrap()
+        };
+        router(app.clone())
+            .await
+            .unwrap()
+            .oneshot(signed_by(key, &e))
+            .await
+            .unwrap()
+            .status()
+    };
+    assert_eq!(send(event.clone()).await, StatusCode::NO_CONTENT);
+    problems.insert_one(awaiting_registration()).await.unwrap();
+    let mut wrong = event.clone();
+    wrong["installation"]["id"] = json!(21);
+    assert_eq!(send(wrong).await, StatusCode::NO_CONTENT);
+    let mut unrelated = event.clone();
+    unrelated["workflow_run"]["event"] = json!("push");
+    assert_eq!(send(unrelated).await, StatusCode::NO_CONTENT);
+    let mut hook = event.clone();
+    hook.as_object_mut().unwrap().remove("installation");
+    hook["workflow_run"]["head_repository"] = json!({"id": REPOSITORY + 1});
+    hook["workflow_run"]["head_branch"] = json!("feat/source-review-proof");
+    let (first, second) = tokio::join!(send(event.clone()), send(hook));
+    assert_eq!(
+        (first, second),
+        (StatusCode::ACCEPTED, StatusCode::ACCEPTED)
+    );
+    let saved = problems.find_one(doc! {}).await.unwrap().unwrap();
+    assert_eq!(saved.get_array("pendingProofRuns").unwrap().len(), 1);
+    assert!(!saved.contains_key("target"));
+    assert_eq!(process_pending(&app).await.unwrap(), 0);
+    let locator = doc! {"_id":saved.get("_id"), "earlyPublication":true};
+    assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 1);
+    assert_eq!(
+        inbox.find_one(doc! {}).await.unwrap(),
+        Some(locator.clone())
+    );
+    problems
+        .update_one(
+            doc! {},
+            doc! {"$set": {
+                "stage":"ready", "target":registration_document().get("target").unwrap(),
+                "repository.publicationCommitSha": LATER_HEAD
+            }},
+        )
+        .await
+        .unwrap();
+    let restarted = receipt_app(&settings, "http://127.0.0.1:1/").await;
+    assert_eq!(process_pending(&restarted).await.unwrap(), 0);
+    assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 0);
+    let rejected = problems.find_one(doc! {}).await.unwrap().unwrap();
+    assert!(rejected.get_array("pendingProofRuns").unwrap().is_empty());
+    let first = saved.get_array("pendingProofRuns").unwrap()[0]
+        .as_document()
+        .unwrap();
+    assert_eq!(
+        rejected.get_array("rejectedProofRuns").unwrap()[0]
+            .as_document()
+            .unwrap()
+            .get_document("attempt")
+            .unwrap(),
+        first
+    );
+
+    // A changed attempt ahead of a valid one cannot starve the next handoff.
+    let mut valid = first.clone();
+    valid.insert("publicationCommitSha", LATER_HEAD);
+    valid.insert("runId", "50918588202");
+    inbox.insert_one(locator.clone()).await.unwrap();
+    problems
+        .update_one(doc! {}, doc! {"$set":{"pendingProofRuns":[first, &valid]}})
+        .await
+        .unwrap();
+    // Simulate interruption after the inbox write but before the acknowledgement.
+    let ready = problems.find_one(doc! {}).await.unwrap().unwrap();
+    assert!(handoff_early_run(&app, &ready, &valid).await.unwrap());
+    let initial = inbox
+        .find_one(doc! {"runId":"50918588202"})
+        .await
+        .unwrap()
+        .unwrap();
+    let (a, b) = tokio::join!(handoff_early_runs(&restarted), handoff_early_runs(&app));
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 1);
+    assert_eq!(initial, inbox.find_one(doc! {}).await.unwrap().unwrap());
+    assert_eq!(initial.get_str("runId").unwrap(), "50918588202");
+    assert!(!initial.contains_key("receiptClaims"));
+    let settled = problems.find_one(doc! {}).await.unwrap().unwrap();
+    assert!(settled.get_array("pendingProofRuns").unwrap().is_empty());
+    assert_eq!(settled.get_array("rejectedProofRuns").unwrap().len(), 1);
+    // A notification racing the ready transition can leave only a locator.
+    inbox
+        .insert_many((0..10_000).map(|i| doc! {"_id":format!("20:42:{i}:1")}))
+        .await
+        .unwrap();
+    app.store
+        .db
+        .run_command(doc! {"profile":2,"filter":{"command.aggregate":"proofWorkflowAttempts"}})
+        .await
+        .unwrap();
+    inbox.insert_one(locator.clone()).await.unwrap();
+    handoff_early_runs(&restarted).await.unwrap();
+    assert!(inbox.find_one(locator).await.unwrap().is_none());
+    assert_eq!(
+        initial,
+        inbox
+            .find_one(doc! {"_id":initial.get("_id")})
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    let stats = app
+        .store
+        .db
+        .collection::<Document>("system.profile")
+        .find_one(doc! {"command.aggregate":"proofWorkflowAttempts"})
+        .projection(doc! {"_id":0,"keysExamined":1,"docsExamined":1,"millis":1,"planSummary":1})
+        .await
+        .unwrap()
+        .unwrap();
+    eprintln!("early handoff with 10001 attempts: {stats}");
+    for field in ["keysExamined", "docsExamined"] {
+        let count = stats
+            .get_i64(field)
+            .or_else(|_| stats.get_i32(field).map(i64::from))
+            .unwrap();
+        assert!(count <= 4, "{stats}");
+    }
+    app.store.db.drop().await.unwrap();
+}
+
 fn signed_request(app: &App, event: &Value) -> Request<Body> {
+    signed_by(app.github_webhook_key.as_ref().unwrap(), event)
+}
+
+fn signed_by(key: &hmac::Key, event: &Value) -> Request<Body> {
     let body = event.to_string();
-    let signature = hmac::sign(app.github_webhook_key.as_ref().unwrap(), body.as_bytes());
+    let signature = hmac::sign(key, body.as_bytes());
     let signature: String = signature
         .as_ref()
         .iter()
@@ -3415,7 +3652,11 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         app.store
             .db
             .collection("proofProblems")
-            .insert_one(registration_document())
+            .insert_one(if scenario == "retry" {
+                awaiting_registration()
+            } else {
+                registration_document()
+            })
             .await
             .unwrap();
         let key = doc! {"_id": attempt(&registration()).key()};
@@ -3532,7 +3773,36 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 .status()
         };
         assert_eq!(deliver().await, StatusCode::ACCEPTED);
+        if scenario == "retry" {
+            assert_eq!(process_pending(&app).await.unwrap(), 0);
+            assert!(inbox.find_one(key.clone()).await.unwrap().is_none());
+            app.store
+                .problems()
+                .await
+                .unwrap()
+                .update_one(
+                    doc! {},
+                    doc! {"$set":{
+                        "stage":"ready", "target":registration_document().get("target").unwrap(),
+                    }},
+                )
+                .await
+                .unwrap();
+        }
         assert_eq!(process_pending(&app).await.unwrap(), 1, "{scenario}");
+        if scenario == "retry" {
+            let saved = app
+                .store
+                .problems()
+                .await
+                .unwrap()
+                .find_one(doc! {})
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(saved.get_array("pendingProofRuns").unwrap().is_empty());
+            assert_eq!(inbox.count_documents(key.clone()).await.unwrap(), 1);
+        }
         let initial = inbox.find_one(key.clone()).await.unwrap().unwrap();
         if scenario == "owner_update" {
             let citation = initial

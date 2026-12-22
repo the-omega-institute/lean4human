@@ -299,6 +299,70 @@ pub(crate) fn publisher_wait_ms(deadline: i64, now: i64) -> u64 {
     }
 }
 
+/// Only the read-only evidence phase may schedule these retries. A quota
+/// deadline takes precedence and is handled by the installation worker.
+#[cfg_attr(verus_keep_ghost, verus_spec(delay => ensures
+    delay.is_some() == (0 <= retries < 3 && (
+        (transport && (status == 0 || 200 <= status < 300))
+        || status == 408 || status == 500 || status == 502 || status == 503 || status == 504)),
+    delay matches Some(ms) ==> ms as int == vstd::math::max(retry_after as int * 1_000,
+        if retries == 0 { 60_000int } else if retries == 1 { 120_000int } else { 240_000int }),
+))]
+pub(crate) fn publisher_read_retry_ms(
+    status: u16,
+    transport: bool,
+    retries: i32,
+    retry_after: u32,
+) -> Option<i64> {
+    if !(transport && (status == 0 || (200..300).contains(&status))
+        || matches!(status, 408 | 500 | 502 | 503 | 504))
+    {
+        return None;
+    }
+    let backoff = match retries {
+        0 => 60_000i64,
+        1 => 120_000i64,
+        2 => 240_000i64,
+        _ => return None,
+    };
+    Some(backoff.max(retry_after as i64 * 1_000))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(crate) enum PublisherRead {
+    First,
+    Wait,
+    Retry(i32),
+    Stop,
+}
+
+/// A duplicate notification cannot reset a reservation or its deadline.
+#[cfg_attr(verus_keep_ghost, verus_spec(action => ensures
+    (action is First) == (same_event && retries == 0 && not_before.is_none()),
+    (action is Wait) == (same_event && 0 <= retries < 3 && (not_before matches Some(at) && at > now)),
+    (action is Retry) == (same_event && 0 <= retries < 3 && (not_before matches Some(at) && at <= now)),
+    action matches PublisherRead::Retry(next) ==> next as int == retries as int + 1,
+    (action is Stop) == (!same_event || retries < 0 || retries >= 3 || (retries > 0 && not_before.is_none())),
+))]
+pub(crate) fn publisher_read_action(
+    same_event: bool,
+    retries: i32,
+    not_before: Option<i64>,
+    now: i64,
+) -> PublisherRead {
+    if !same_event || !(0..3).contains(&retries) {
+        return PublisherRead::Stop;
+    }
+    match not_before {
+        None if retries == 0 => PublisherRead::First,
+        None => PublisherRead::Stop,
+        Some(at) if at > now => PublisherRead::Wait,
+        Some(_) => PublisherRead::Retry(retries + 1),
+    }
+}
+
 /// Reuse an installation grant only while more than five minutes remain until GitHub's absolute deadline.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (expiry matches Some(at) && at as int - now as int > 300),

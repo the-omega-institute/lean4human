@@ -187,6 +187,9 @@ pub struct Failure {
     request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) retry_at: Option<i64>,
+    // A 503 may give a relative delay without imposing an installation quota.
+    #[serde(skip)]
+    pub(super) retry_after_seconds: u32,
     #[serde(skip)]
     transport_unavailable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,13 +199,14 @@ pub struct Failure {
 }
 
 impl From<FailureCode> for Failure {
-    // verus-boundary d5634a0fb68a0be3197c2a7206e24965503124700505b8e16eda0602a90c3eb4 Constructs a serializable provider failure before an HTTP response exists.
+    // verus-boundary b5f0cef4141f826525d0d80b41d88abe08c993a4b9c6c6ada3398a37d52ea603 Constructs a serializable provider failure before an HTTP response exists.
     fn from(code: FailureCode) -> Self {
         Self {
             code,
             http_status: None,
             request_id: None,
             retry_at: None,
+            retry_after_seconds: 0,
             transport_unavailable: false,
             transport_reason: None,
             proof_read_reason: None,
@@ -256,7 +260,7 @@ impl Failure {
         self
     }
 
-    // verus-boundary 35c74b0f3cbb5d7fc3e46ba38b06ab891e054b7f2982b8aaa4e131cd76a51a5e Captures the HTTP status, sanitized request identifier and quota extension from a reqwest response.
+    // verus-boundary b2bbce73db0d8a69f6e7b3e57882d928905e859135b2ae07ea0fb2bccdf051c1 Captures the HTTP status, sanitized request identifier and quota extension from a reqwest response.
     pub(super) fn response(code: FailureCode, response: &Response) -> Self {
         let request_id = response
             .headers()
@@ -276,6 +280,7 @@ impl Failure {
                 .extensions()
                 .get::<Pause>()
                 .map(|pause| pause.until),
+            retry_after_seconds: 0,
             transport_unavailable: false,
             transport_reason: None,
             proof_read_reason: None,
@@ -3040,7 +3045,7 @@ pub(crate) struct ResponseDiagnostics {
 }
 
 impl ResponseDiagnostics {
-    // verus-boundary 99e0ea5662c5276f81c96c765e22af7f64a66bb7271c0d3c1fca293d27e725f3 Collects reqwest response metadata and parses recognized GitHub quota and permissions headers.
+    // verus-boundary 6f8b6790443f7f0aed032b9c2fa842cfc5892aa47ab6195095820519e7038206 Collects reqwest response metadata and parses GitHub quota, Retry-After and permissions headers.
     pub(crate) fn new(code: FailureCode, response: &Response) -> Self {
         let headers = response.headers();
         let number = |name| header(headers, name).and_then(|value| value.parse::<u64>().ok());
@@ -3067,7 +3072,11 @@ impl ResponseDiagnostics {
         Self {
             sent_token: response.extensions().get::<SentToken>().cloned(),
             gate: response.extensions().get::<Gate>().cloned(),
-            failure: Failure::response(code, response),
+            failure: Failure {
+                retry_after_seconds: retry_after
+                    .map_or(0, |s| u32::try_from(s).unwrap_or(u32::MAX)),
+                ..Failure::response(code, response)
+            },
             method: response.extensions().get::<Method>().cloned(),
             endpoint: response
                 .extensions()
