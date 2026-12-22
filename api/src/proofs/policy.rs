@@ -1157,6 +1157,110 @@ pub fn upgrade_paths(count: usize, expected: usize, entries_match: bool) -> bool
     count == expected && entries_match
 }
 
+/// Identity carried by the archived PR binding, even before a live repository lookup.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (repository == 1492273152 && author == 1593871 && checker == Checker::SixHourProof
+        && base.spec_bytes() == "953ab7ac4c304fe4e72b87cd803cca2fc208d415".spec_bytes()),
+))]
+pub(crate) fn recovery_origin(repository: u64, base: &str, checker: Checker, author: u64) -> bool {
+    repository == 1492273152
+        && author == 1593871
+        && matches!(checker, Checker::SixHourProof)
+        && same_text(base, "953ab7ac4c304fe4e72b87cd803cca2fc208d415")
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (repository == 1492273152
+        && slug.spec_bytes() == "lean4human/L4H-20261211-061833-6285-TwoMoveZeroSumScoresEqualAntagonisticPayoffDifferences".spec_bytes()),
+))]
+pub(crate) fn recovery_repository(repository: u64, slug: &str) -> bool {
+    repository == 1492273152
+        && same_text(
+            slug,
+            "lean4human/L4H-20261211-061833-6285-TwoMoveZeroSumScoresEqualAntagonisticPayoffDifferences",
+        )
+}
+
+/// The one protected topic and pre-installation merge reviewed in #1964.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (repository == 1492273152 && author == 1593871 && unchanged_registry
+        && checker == Checker::SixHourProof
+        && slug.spec_bytes() == "lean4human/L4H-20261211-061833-6285-TwoMoveZeroSumScoresEqualAntagonisticPayoffDifferences".spec_bytes()
+        && base.spec_bytes() == "953ab7ac4c304fe4e72b87cd803cca2fc208d415".spec_bytes()),
+))]
+pub(crate) fn recovery_install(
+    repository: u64,
+    slug: &str,
+    base: &str,
+    checker: Checker,
+    author: u64,
+    unchanged_registry: bool,
+) -> bool {
+    unchanged_registry
+        && recovery_origin(repository, base, checker, author)
+        && recovery_repository(repository, slug)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (maintenance && origin && bound_pull && protected_source
+        && exclusive && valid_history),
+))]
+pub(crate) fn recovery_citation(
+    maintenance: bool,
+    origin: bool,
+    bound_pull: bool,
+    protected_source: bool,
+    exclusive: bool,
+    valid_history: bool,
+) -> bool {
+    maintenance && origin && bound_pull && protected_source && exclusive && valid_history
+}
+
+/// Digest of the exact Mathesis paper-recovery-workflow output.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (digest.spec_bytes() == "b186239e5672b5f8399cee09d6840b85efc2b52fe3206d7104619778b084f501".spec_bytes()),
+))]
+pub(crate) fn recovery_workflow_digest(digest: &str) -> bool {
+    same_text(
+        digest,
+        "b186239e5672b5f8399cee09d6840b85efc2b52fe3206d7104619778b084f501",
+    )
+}
+
+/// The provider comparison must agree with the complete pair of Git trees.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (direct_commit && single_addition && regular_blob && other_entries_unchanged
+        && digest_matches),
+))]
+pub(crate) fn recovery_delta(
+    direct_commit: bool,
+    single_addition: bool,
+    regular_blob: bool,
+    other_entries_unchanged: bool,
+    digest_matches: bool,
+) -> bool {
+    direct_commit && single_addition && regular_blob && other_entries_unchanged && digest_matches
+}
+
+/// A recovery receipt cannot migrate the checker or double as a template authorization.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (checker == Checker::SixHourProof && publisher_matches
+        && exclusive && next_matches && prior_matches),
+))]
+pub(crate) fn recovery_history(
+    checker: Checker,
+    publisher_matches: bool,
+    exclusive: bool,
+    next_matches: bool,
+    prior_matches: bool,
+) -> bool {
+    matches!(checker, Checker::SixHourProof)
+        && publisher_matches
+        && exclusive
+        && next_matches
+        && prior_matches
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == (checker == Checker::OriginalEvent || checker == Checker::Publication || checker == Checker::SixHourProof)
 ))]
