@@ -117,7 +117,7 @@ impl Store {
             proof_records: OnceCell::new(),
         })
     }
-    // verus-boundary 9e775afd6f273e59347ff0dcbbf783ab2c78a3b1f6a2dcc6cf693680915652ef Creates unique problem ID, prefix and publication request indexes plus the accepted proof index on the durable MongoDB collection.
+    // verus-boundary 4503278d6d0fd93eddcd2caf36004eeb7318a376958d3e6375f2573f8152b5a2 Creates MongoDB problem identity, repository, accepted proof and sparse pending proof indexes.
     pub async fn problems(&self) -> Result<&Collection<Document>> {
         self.problems
             .get_or_try_init(|| async {
@@ -147,8 +147,12 @@ impl Store {
                 let by_repository = IndexModel::builder()
                     .keys(doc! {"repository.id":1,"stage":1})
                     .build();
+                let early = IndexModel::builder()
+                    .keys(doc! {"pendingProofRuns.runId":1})
+                    .options(IndexOptions::builder().sparse(true).build())
+                    .build();
                 problems
-                    .create_indexes(indexes.into_iter().chain([accepted, by_repository]))
+                    .create_indexes(indexes.into_iter().chain([accepted, by_repository, early]))
                     .await?;
                 Ok(problems)
             })

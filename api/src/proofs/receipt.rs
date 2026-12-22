@@ -35,6 +35,7 @@ pub(super) use crate::provisioning::CHECKER;
 const SCHEMA: &str = "mathesis.paper-contribution.v1";
 const MAX_ARCHIVE: usize = 8 * 1024 * 1024;
 const MAX_JSON: usize = 4 * 1024 * 1024;
+const MAX_MODULES: usize = 8 * 1024 * 1024;
 const MAX_LOG: usize = 8 * 1024 * 1024;
 const SOURCE_PENDING: &str = "workflow_source_pending";
 const SOURCE_MISMATCH: &str = "workflow_source_mismatch";
@@ -253,6 +254,63 @@ impl Attempt<'_> {
             run.conclusion.as_deref().map(|value| value == "success"),
         )?;
         Ok(run)
+    }
+
+    /// Resolve the original PR from GitHub, never from the participant's request.
+    // verus-boundary 658f9767e676d9da1be9b22a49af5394d72ce51468f1a28a55a9f539f60a4df2 Reads the exact successful GitHub attempt and canonical pull, using the verified upload listing for a missing link, and supplies the observed identities to owned_pull.
+    pub(super) async fn recheck_workflow(
+        &self,
+        access: &ProofAccess<'_>,
+        bound: u64,
+    ) -> Verification<u64> {
+        let run = self.fetch_run(access).await?;
+        if !can_be_proof_workflow(Some(&run.path), Some(&run.event)) {
+            return Err("not_proof_workflow");
+        }
+        let original = self.check_pull(&run)?;
+        let number = if let Some(pull) = original {
+            pull.number
+        } else {
+            // Fork runs may omit pull_requests. Require a single run-bound receipt
+            // uploaded by this attempt, then check the PR and source independently.
+            let upload = self.upload_step(access, &run).await?;
+            let artifacts = self.artifacts(access).await?;
+            let artifact = artifacts.original(self, &run, &upload)?;
+            let number = artifact
+                .name
+                .rsplit('-')
+                .nth(1)
+                .filter(|_| !upload.policy_upgrade)
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|number| *number > 0)
+                .ok_or("artifact_binding_mismatch")?;
+            artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
+            number
+        };
+        let canonical = self.fetch_pull(access, number).await?;
+        let pull = canonical.pull;
+        let observed = recheck_policy::Pull {
+            number: pull.number,
+            id: pull.id,
+            expected_id: original.map(|row| row.id),
+            repository: pull.base.repo.id,
+            main: pull.base.branch == "main",
+            head_repository: pull.head.repo.id,
+            same_branch: !pull.head.branch.is_empty()
+                && run.head_branch.as_deref() == Some(pull.head.branch.as_str()),
+            same_head: pull.head.sha == run.head_sha,
+            author: canonical.user.id,
+        };
+        if !recheck_policy::owned_pull(
+            observed,
+            number,
+            self.repository,
+            run.head_repository.id,
+            bound,
+        ) {
+            return Err("proof_recheck_not_author");
+        }
+        Ok(run.workflow_id)
     }
 
     // verus-boundary 55cc9f613bf90ba603967ac63e4c3adec6e3db33fe12dae8a3c3760207cfb5d0 Reads and deserializes the GitHub Actions run, then applies exact_attempt to the observed identities.
@@ -3070,7 +3128,7 @@ fn compiled_library_matches(
         })
 }
 
-// verus-boundary 2e857be60ddd8a80d8b7a45c897db5552f55ddf8b16dc681e2453b0a4c85b528 Reads bounded proof ZIP entries, decodes the plan and receipt, and hashes the decompressed kernel log.
+// verus-boundary fda6782764e3f202a88fd7a90868316da76108f54fcc3120abd6137bcb2a259f Reads bounded proof ZIP entries, decodes the plan and receipt, and hashes the decompressed kernel log.
 fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     let invalid = "invalid_original_artifact";
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
@@ -3079,8 +3137,41 @@ fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     {
         return Err(invalid);
     }
-    let plan: Plan =
-        serde_json::from_slice(&entry(&mut zip, "plan.json", MAX_JSON)?).map_err(|_| invalid)?;
+    let plan = {
+        let bytes = entry(&mut zip, "plan.json", MAX_JSON + MAX_MODULES)?;
+        // The harness embeds the Lean sources. Measure their original bytes without
+        // allocating a second copy or deserializing unbounded maps into the plan.
+        if bytes.len() > MAX_JSON {
+            #[derive(Deserialize)]
+            struct Input<'a> {
+                #[serde(borrow)]
+                modules: &'a serde_json::value::RawValue,
+            }
+            #[derive(Deserialize)]
+            struct PlanShard<'a> {
+                #[serde(borrow)]
+                verification: Input<'a>,
+            }
+            #[derive(Deserialize)]
+            struct Envelope<'a> {
+                #[serde(borrow)]
+                shards: [PlanShard<'a>; 1],
+            }
+            let envelope: Envelope<'_> = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+            let modules = envelope.shards[0].verification.modules.get();
+            if !modules.starts_with('{')
+                || !policy::proof_plan_size_allowed(
+                    bytes.len(),
+                    modules.len(),
+                    MAX_MODULES,
+                    MAX_JSON,
+                )
+            {
+                return Err(invalid);
+            }
+        }
+        serde_json::from_slice(&bytes).map_err(|_| invalid)?
+    };
     let receipt: Receipt =
         serde_json::from_slice(&entry(&mut zip, "proof-output/receipt.json", MAX_JSON)?)
             .map_err(|_| invalid)?;

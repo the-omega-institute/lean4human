@@ -47,6 +47,34 @@ pub fn source_review_wakeup(
     completed && (succeeded || skipped || failed) && exact_workflow && pull_target
 }
 
+/// Only a known fork can disambiguate a colliding source-review branch.
+#[cfg_attr(verus_keep_ghost, verus_spec(review => ensures
+    review <==> completion && prefix &&
+        (head.is_none() || head == Some(0u64) || head == Some(repository)),
+))]
+pub fn source_review_branch(
+    completion: bool,
+    prefix: bool,
+    head: Option<u64>,
+    repository: u64,
+) -> bool {
+    completion
+        && prefix
+        && match head {
+            None | Some(0) => true,
+            Some(id) => id == repository,
+        }
+}
+
+/// Both the waiting publication and the final handoff require the original
+/// problem, publication and installation to be bound.
+#[cfg_attr(verus_keep_ghost, verus_spec(accept =>
+    ensures accept <==> problem && publication && installation,
+))]
+pub fn early_binding(problem: bool, publication: bool, installation: bool) -> bool {
+    problem && publication && installation
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(accept =>
     ensures accept <==> successful && repository_signed && same_repository && main && push,
 ))]
@@ -489,6 +517,19 @@ pub(crate) fn receipt_archive_members(maintenance: bool, members: usize) -> bool
 ))]
 pub(crate) fn receipt_entry_allowed(regular: bool, symlink: bool, size: u64, limit: u64) -> bool {
     regular && !symlink && size > 0 && size <= limit
+}
+
+/// Only the embedded module object may consume the additional proof plan budget.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (modules <= total && modules <= module_limit && total - modules <= json_limit),
+))]
+pub(crate) fn proof_plan_size_allowed(
+    total: usize,
+    modules: usize,
+    module_limit: usize,
+    json_limit: usize,
+) -> bool {
+    modules <= total && modules <= module_limit && total - modules <= json_limit
 }
 
 pub struct RunIdentity {

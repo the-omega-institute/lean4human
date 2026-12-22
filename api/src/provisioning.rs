@@ -943,7 +943,7 @@ impl ProblemProvisioner {
             .await
     }
 
-    // verus-boundary 11a9b99581a965441b33cf25c03a370fd8c199c441f61f12c03b64aace720abe Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
+    // verus-boundary 55b74f3b3391475dd307cc7c7b5a921ba974d34aec002fe5e53109672b0b3848 Reads the indexed MongoDB inbox and server time and acknowledges events after the provider handlers finish.
     async fn process_pending_publishers(&self, app: &crate::App) -> Result<(), ResumeError> {
         let Some(github) = &self.github else {
             return Ok(());
@@ -969,7 +969,8 @@ impl ProblemProvisioner {
             .problems
             .clone_with_type::<PendingPublication>()
             .find(doc! {"pendingPublisherRuns.runId": {"$exists": true}})
-            .projection(doc! {"pendingPublisherRuns": 1})
+            .projection(doc! {"pendingPublisherRuns": 1, "publisherReadFailures": 1,
+            "observedAt": "$$NOW"})
             .await
             .map_err(|_| ResumeError::Database)?;
         while let Some(publication) = pending
@@ -977,9 +978,9 @@ impl ProblemProvisioner {
             .await
             .map_err(|_| ResumeError::Database)?
         {
-            for saved in publication.runs {
+            for saved in &publication.runs {
                 if saved.get_str("event").ok() == Some("push") {
-                    self.process_problem_input(app, publication.id, &saved)
+                    self.process_problem_input(app, publication.id, saved)
                         .await?;
                     if publisher_retry_at().is_some() {
                         return Ok(());
@@ -997,7 +998,7 @@ impl ProblemProvisioner {
                     "repository.id": &snapshot.repository_id,
                     "repository.installationId": &snapshot.installation_id,
                     "repository.publicationCommitSha": &snapshot.publication_commit_sha,
-                    "pendingPublisherRuns": &saved,
+                    "pendingPublisherRuns": saved,
                 });
                 if let Some(publisher) = self
                     .publisher_attempt(filter)
@@ -1028,18 +1029,20 @@ impl ProblemProvisioner {
                             wait.last_event.as_deref() == Some(event_key.as_str())
                         }),
                     );
-                    let (retry, checked) = if skip {
+                    let (skip_pull, checked) = if skip {
                         (false, None)
                     } else if snapshot.skipped_review {
                         publisher.wake_skipped_review(github, &snapshot).await
                     } else {
-                        (false, publisher.verify(github, &snapshot).await?)
+                        publisher
+                            .verify(github, &snapshot, saved, &publication)
+                            .await?
                     };
                     if publisher_retry_at().is_some() {
                         // Keep the original signed event for verification after the reset.
                         return Ok(());
                     }
-                    if retry {
+                    if skip_pull {
                         continue;
                     }
                     if let Some(wait) = checked.filter(|wait| {
@@ -1048,7 +1051,7 @@ impl ProblemProvisioner {
                         // A later delivery may have already replaced the review; only mark the bound candidate.
                         self.problems.update_one(doc! {
                             "_id":publication.id, "provisioning.revision":snapshot.revision,
-                            "repository.id": &snapshot.repository_id, "pendingPublisherRuns": &saved,
+                            "repository.id": &snapshot.repository_id, "pendingPublisherRuns": saved,
                             "provisioning.reviewWait.head": &wait.head, "provisioning.reviewWait.base": &wait.base,
                             "provisioning.reviewWait.pull": wait.pull, "provisioning.reviewWait.repositoryId": &wait.repository_id,
                             "provisioning.reviewWait.submissionDigest": &wait.submission_digest,
@@ -1450,8 +1453,8 @@ fn awaiting_target_filter() -> Document {
     filter
 }
 
-// verus-boundary 6bf64140ee046e6048c4f4f5edb5f8b1bbcf5123508585839e68efe7c944ee6a Extends the awaiting-target BSON selector with the publisher's active correction constraints.
-fn publisher_filter() -> Document {
+// verus-boundary bdb393570798f9a93a5234be05c481e978147c914e30e4c3bbb33ff06a18c64d Extends the awaiting-target BSON selector with the publisher's active correction constraints.
+pub(crate) fn publisher_filter() -> Document {
     let mut filter = awaiting_target_filter();
     filter.extend(crate::publishing::source_correction_idle());
     filter
@@ -1481,6 +1484,10 @@ struct PendingPublication {
     id: ObjectId,
     #[serde(rename = "pendingPublisherRuns")]
     runs: Vec<Document>,
+    #[serde(default, rename = "publisherReadFailures")]
+    failures: Document,
+    #[serde(rename = "observedAt")]
+    observed_at: DateTime,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1507,6 +1514,79 @@ struct PublisherAttempt<'a> {
     frozen: Frozen,
     intent: Intent,
     hook_id: String,
+}
+
+// The signed event stays byte-for-byte unchanged for $addToSet. Retry accounting
+// belongs to the same problem document, outside the indexed inbox.
+struct PublisherReadback<'a> {
+    path: String,
+    original: &'a Document,
+    previous: Option<&'a Document>,
+    retries: i32,
+}
+
+impl PublisherReadback<'_> {
+    // verus-boundary abb669d23301c064d0dc37fca32bd92356a7d29d5105f120610f4bff3e0d4031 Saves the original and latest GitHub errors and applies publisher_read_retry_ms using MongoDB server time.
+    async fn failed(&self, attempt: &Attempt<'_>, error: &Failure) -> Result<(), ResumeError> {
+        if let Some(reset) = error.retry_at {
+            note_publisher_rate_limit(reset);
+        }
+        if publisher_retry_at().is_some() {
+            // Installation pauses use their own shared deadline, not a read retry.
+            return self.release_for_quota(attempt).await;
+        }
+        let delay = crate::repository_policy::publisher_read_retry_ms(
+            error.http_status().map_or(0, |status| status.as_u16()),
+            error.is_transport_unavailable(),
+            self.retries,
+            error.retry_after_seconds,
+        );
+        let error = serialize_to_document(error).map_err(|_| ResumeError::Database)?;
+        let first = self
+            .previous
+            .and_then(|row| row.get_document("firstError").ok())
+            .unwrap_or(&error);
+        let failure = doc! {"event":self.original, "firstError":first, "error":&error, "retries":self.retries};
+        let problems = &attempt.service.problems;
+        let filter = attempt.filter.clone();
+        let path = &self.path;
+        if let Some(ms) = delay {
+            problems
+                .update_one(
+                    filter,
+                    vec![
+                        doc! {"$set": {path: {"$literal":failure}}},
+                        doc! {"$set": {format!("{path}.notBefore"): {"$add":["$$NOW",ms]}}},
+                    ],
+                )
+                .await
+        } else {
+            problems
+                .update_one(
+                    filter,
+                    doc! {
+                        "$set": {path:failure},
+                        "$pull": {"pendingPublisherRuns":self.original},
+                    },
+                )
+                .await
+        }
+        .map_err(|_| ResumeError::Database)?;
+        Ok(())
+    }
+
+    // verus-boundary 95a7eaa6fd570426b294944dacd312064bd43c8bbf49266f273c562f06a4daa8 Restores a MongoDB reservation if the GitHub installation was paused during verification.
+    async fn release_for_quota(&self, attempt: &Attempt<'_>) -> Result<(), ResumeError> {
+        if let Some(previous) = self.previous {
+            attempt
+                .service
+                .problems
+                .update_one(attempt.filter.clone(), doc! {"$set": {&self.path:previous}})
+                .await
+                .map_err(|_| ResumeError::Database)?;
+        }
+        Ok(())
+    }
 }
 
 impl PublisherAttempt<'_> {
@@ -1571,16 +1651,18 @@ impl PublisherAttempt<'_> {
         );
     }
 
-    // verus-boundary cf7b0db6fa83755bb2fa3241ee3aee54fb37edee557af211628ae812934ef426 Reconciles the saved provider run, proof hooks and ruleset before updating the MongoDB target.
+    // verus-boundary d152033f1cd928d6da807a9b773cd11e91ece99ec719c8267ef06993bd038d28 Reserves a due read with publisher_read_action and reconciles the saved GitHub run, proof hooks and ruleset before updating the MongoDB target.
     async fn verify(
-        self,
+        mut self,
         github: &GitHub,
         saved: &PendingPublisher,
-    ) -> Result<Option<ReviewWait>, ResumeError> {
+        original: &Document,
+        publication: &PendingPublication,
+    ) -> Result<(bool, Option<ReviewWait>), ResumeError> {
         // Older inboxes contain successful ordinary PR checks. Admission uses
         // paper-proof.yml on pull_request_target, so these entries need no GitHub read.
         if saved.event == "pull_request" {
-            return Ok(None);
+            return Ok((false, None));
         }
         // Delivery independently checks the exact PR, head and successful jobs from GitHub.
         if saved.event == "pull_request_target" {
@@ -1594,10 +1676,10 @@ impl PublisherAttempt<'_> {
                 if let Some(error) = status.error.as_ref() {
                     self.log_failure(saved, error);
                 } else {
-                    return Ok(status.review_wait);
+                    return Ok((false, status.review_wait));
                 }
             }
-            return Ok(None);
+            return Ok((false, None));
         }
         let repository_id = saved
             .repository_id
@@ -1612,6 +1694,63 @@ impl PublisherAttempt<'_> {
                 .map_err(|_| ResumeError::Database)?,
             head: &saved.head,
             event: &saved.event,
+        };
+        let key = format!(
+            "{}_{}_{}_{}",
+            saved.revision, run.id, run.attempt, run.workflow
+        );
+        let path = format!("publisherReadFailures.{key}");
+        let previous = publication
+            .failures
+            .get(&key)
+            .map(|value| value.as_document().ok_or(ResumeError::Database))
+            .transpose()?;
+        let retries = previous
+            .map_or(Ok(0), |row| row.get_i32("retries"))
+            .map_err(|_| ResumeError::Database)?;
+        let not_before = previous
+            .and_then(|row| row.get("notBefore"))
+            .map(|value| value.as_datetime().ok_or(ResumeError::Database))
+            .transpose()?
+            .map(|date| date.timestamp_millis());
+        self.attempt.filter.insert(&path, previous.cloned());
+        use crate::repository_policy::{publisher_read_action, PublisherRead};
+        let retries = match publisher_read_action(
+            previous.is_none_or(|row| row.get_document("event").ok() == Some(original)),
+            retries,
+            not_before,
+            publication.observed_at.timestamp_millis(),
+        ) {
+            PublisherRead::First => 0,
+            PublisherRead::Wait => return Ok((true, None)),
+            PublisherRead::Stop => return Ok((false, None)),
+            PublisherRead::Retry(next) => {
+                // Charge before contacting GitHub. A lost worker cannot grant its successor
+                // another try. Match the exact old snapshot to exclude stale readers.
+                let mut reserved = previous.cloned().ok_or(ResumeError::Database)?;
+                reserved.insert("retries", next);
+                let result = self
+                    .attempt
+                    .service
+                    .problems
+                    .update_one(
+                        self.attempt.filter.clone(),
+                        doc! {"$set": {&path:&reserved}},
+                    )
+                    .await
+                    .map_err(|_| ResumeError::Database)?;
+                if result.matched_count == 0 {
+                    return Ok((true, None));
+                }
+                self.attempt.filter.insert(&path, reserved);
+                next
+            }
+        };
+        let readback = PublisherReadback {
+            path,
+            original,
+            previous,
+            retries,
         };
         // An incoming run can only read an already initialized publication.
         let read = async {
@@ -1637,10 +1776,12 @@ impl PublisherAttempt<'_> {
         };
         let (repository, mut target) = match read.await {
             Ok((repository, Some(target))) => (repository, target),
-            Ok((_, None)) => return Ok(None),
+            Ok((_, None)) => return Ok((false, None)),
             Err(error) => {
                 self.log_failure(saved, &error);
-                return Ok(None);
+                readback.failed(&self.attempt, &error).await?;
+                // The conditional failure write owns inbox removal as well as deferral.
+                return Ok((true, None));
             }
         };
         let ruleset = async {
@@ -1660,8 +1801,12 @@ impl PublisherAttempt<'_> {
             Ok(id) => target.proof_ruleset_id = Some(id.to_string()),
             Err(error) => {
                 self.log_failure(saved, &error);
+                if publisher_retry_at().is_some() {
+                    readback.release_for_quota(&self.attempt).await?;
+                    return Ok((true, None));
+                }
                 return match self.attempt.record_failure(error).await {
-                    Ok(_) | Err(ResumeError::Changed) => Ok(None),
+                    Ok(_) | Err(ResumeError::Changed) => Ok((false, None)),
                     Err(error) => Err(error),
                 };
             }
@@ -1671,7 +1816,7 @@ impl PublisherAttempt<'_> {
             .mark_ready(self.intent, self.hook_id, target)
             .await
         {
-            Ok(_) | Err(ResumeError::Changed) => Ok(None),
+            Ok(_) | Err(ResumeError::Changed) => Ok((false, None)),
             Err(error) => Err(error),
         }
     }
