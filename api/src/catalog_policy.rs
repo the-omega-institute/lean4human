@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// Four public feeds share notifications. Three also publish a shared snapshot.
+/// All public feeds publish a shared snapshot when Redis coordinates replicas.
 #[cfg_attr(
     not(verus_keep_ghost),
     derive(
@@ -26,14 +26,6 @@ pub(crate) enum FeedKind {
     Honors,
     Ledger,
     Taxonomy,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(shared => ensures
-    shared == (kind is Hot || kind is Honors || kind is Ledger),
-    !shared == (kind is Taxonomy),
-))]
-pub(crate) fn shared_stats_payload(kind: FeedKind) -> bool {
-    !matches!(kind, FeedKind::Taxonomy)
 }
 
 #[derive(Clone, Copy)]

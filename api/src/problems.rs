@@ -1624,7 +1624,7 @@ impl Subjects {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct SubjectRow {
     #[serde(rename = "_id")]
     key: String,
@@ -1742,7 +1742,7 @@ struct TagOption {
     #[schema(schema_with = tag_option_fields)]
     tag: Tag,
     /// Historical keys in this request that resolve to this category and tag.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     aliases: Vec<String>,
     /// Distinct ready problems carrying this editorial tag. System tags omit this field.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1868,13 +1868,14 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
     Ok(Json(TagOptions { tags }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct EditorialTagRow {
     #[serde(flatten)]
     option: TagOption,
     suggested: Option<bool>,
 }
 
+#[derive(Deserialize, Serialize)]
 pub(super) struct Taxonomy {
     tags: Vec<EditorialTagRow>,
     subjects: Vec<SubjectRow>,
@@ -1924,14 +1925,26 @@ impl kameo::message::Message<RefreshTaxonomy> for CatalogTaxonomyBoard {
     }
 }
 
-// verus-boundary b45580e47f34de5622c00eb18be9c8d53df2964c53a6b91c5693bf148e0b11c6 Read MongoDB taxonomy outside the actor and deliver the completed value to its mailbox.
-pub(super) async fn refresh_taxonomy(app: &App) -> Result<()> {
+// verus-boundary e65bb43053292ab967e4514436d3e2604801bc8c5bbb9de86f08736f418a4ea7 Serialize one elected taxonomy read for installation on every replica.
+pub(super) async fn build_taxonomy(app: &App) -> Result<Vec<u8>> {
     let source = TaxonomySource(app.store.clone(), app.public_problems.clone(), true);
     let fresh = source.load(DateTime::now()).await?;
+    serde_json::to_vec(fresh.as_ref()).map_err(|_| INVALID_RECORD)
+}
+
+// verus-boundary c0195097ef8dd1abd6a60e5b31a6d9df3e97301ddd7fec86ce2cfab09e4d94d9 Deliver the elected taxonomy snapshot to the local actor without another database read.
+pub(super) async fn apply_taxonomy(app: &App, bytes: &[u8]) -> Result<()> {
+    let fresh: Taxonomy = serde_json::from_slice(bytes).map_err(|_| INVALID_RECORD)?;
     app.catalog_taxonomy
-        .ask(RefreshTaxonomy(fresh))
+        .ask(RefreshTaxonomy(Arc::new(fresh)))
         .await
         .map_err(|_| INVALID_RECORD)
+}
+
+#[cfg(test)]
+pub(super) async fn refresh_taxonomy(app: &App) -> Result<()> {
+    let bytes = build_taxonomy(app).await?;
+    apply_taxonomy(app, &bytes).await
 }
 
 use TagCategory::Form;

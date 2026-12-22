@@ -126,6 +126,50 @@
       }
     }
   },
+  "/api/v1/problems/{problemId}/proof-attempts/{run}/{attempt}/recheck": {
+    "post": {
+      "operationId": "requestProofRecheck",
+      "summary": "Request ordinary verification of your original successful proof attempt",
+      "description": "Use a fresh signed NyxID person assertion and a matching live account:read delegation. Registered connections may instead forward the person's bearer token. Link your GitHub account first. Only the original PR author by numeric GitHub ID can request a check. Send only agentDisclosure. The registered repository and exact successful attempt supply all other evidence. This does not grant proof.review, force a merge, retry a terminal attempt or replace a decision. After an uncertain outcome read the same URL with GET before resubmitting.",
+      "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }],
+      "parameters": [
+        { "in": "path", "name": "problemId", "required": true, "description": "Exact-case canonical proposition identifier.", "schema": { "type": "string", "minLength": 1, "maxLength": 100 } },
+        { "in": "path", "name": "run", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" } },
+        { "in": "path", "name": "attempt", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } }
+      ],
+      "responses": {
+        "200": { "description": "The attempt already has a terminal verification outcome.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProofRecheck" } } } },
+        "202": { "description": "Durably queued or already pending. No new attempt or extra verification budget is created on a duplicate.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProofRecheck" } } } },
+        "400": { "description": "Invalid coordinates, missing or invalid agent disclosure, query parameters or unexpected business fields." },
+        "401": { "description": "A fresh signed NyxID person assertion with current matching credentials is required." },
+        "403": { "description": "A person with a current GitHub binding matching the original PR author is required." },
+        "404": { "description": "No ready problem with this exact identifier." },
+        "409": { "description": "The binding or registration changed, or the exact successful proof attempt and PR could not be established." },
+        "429": { "description": "A new GitHub lookup is allowed once per binding per 60 seconds, including failed lookups. Read a submitted request with GET." },
+        "503": { "description": "Identity, GitHub or durable storage is temporarily unavailable." }
+      }
+    },
+    "get": {
+      "operationId": "getProofRecheck",
+      "summary": "Read your submitted recheck without starting verification",
+      "description": "Use the same active GitHub binding and fresh NyxID person authorization. No body or query parameters. This reads the inbox without calling GitHub, scheduling verification or requesting a merge. A published proof or disproof is visible even while merge checks continue. Confirm the public result in the problem's proof history.",
+      "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }],
+      "parameters": [
+        { "in": "path", "name": "problemId", "required": true, "description": "Exact-case canonical proposition identifier.", "schema": { "type": "string", "minLength": 1, "maxLength": 100 } },
+        { "in": "path", "name": "run", "required": true, "schema": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" } },
+        { "in": "path", "name": "attempt", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } }
+      ],
+      "responses": {
+        "200": { "description": "Current receipt for this exact attempt. An unverified attempt does not change a published result.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProofRecheck" } } } },
+        "400": { "description": "Invalid coordinates, query parameters or non-empty body." },
+        "401": { "description": "A fresh signed NyxID person assertion with current matching credentials is required." },
+        "403": { "description": "An authorized person with a current GitHub binding is required." },
+        "404": { "description": "No ready problem or retained request for this binding and exact attempt." },
+        "409": { "description": "The GitHub binding changed during the read." },
+        "503": { "description": "Identity or storage is unavailable." }
+      }
+    }
+  },
   "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/replay": {
     "post": {
       "operationId": "replayProofAttempt",

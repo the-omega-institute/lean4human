@@ -1296,6 +1296,45 @@ pub(crate) async fn disclosure_principal(
     Ok((session.issuer, session.subject))
 }
 
+/// A proof participant needs a live person, without a publisher or organization role.
+// verus-boundary a6aea54f373f3b772d78b244041890872e24d8346499ee08acfb7df57d0123c9 Verifies the NyxID connection and live credential, applies participant and unexpired, then records the authenticated disclosure.
+pub(crate) async fn proof_participant(app: &App, headers: &HeaderMap) -> Result<(String, String)> {
+    if !headers.contains_key(IDENTITY_HEADER) {
+        return Err(LOGIN);
+    }
+    let (claims, personal) = personal::account_connection(app, headers).await?;
+    let issuer = claims["iss"].as_str().ok_or(BAD)?;
+    let subject = claims["sub"].as_str().ok_or(BAD)?;
+    expected(app, headers, Some(subject), true)?;
+    if !proofs::recheck_policy::participant(
+        matches!(claims.get("sa"), None | Some(Value::Bool(false))),
+        headers.contains_key(DELEGATION_HEADER),
+        headers.contains_key("authorization"),
+    ) {
+        return Err(DENIED);
+    }
+    // Personal connections already verified their delegation and live person profile.
+    // Registered services must also prove current access for the signed subject.
+    if personal.is_none() {
+        let actor = Actor {
+            user: User {
+                subject: subject.to_owned(),
+                name: None,
+            },
+            kind: "proxy",
+            permission_claims: None,
+            token: Some(proxy_credential(headers)?.ok_or(BAD)?),
+            grant: None,
+        };
+        actor.verified_token(app).await?;
+    }
+    if !policy::unexpired(claims["exp"].as_u64().ok_or(BAD)?, now()) {
+        return Err(BAD);
+    }
+    agent_disclosures::authenticated(app, headers, issuer, subject).await?;
+    Ok((issuer.to_owned(), subject.to_owned()))
+}
+
 /// The same issuer and subject name an account in its browser and delegated Agent sessions.
 // verus-boundary 4d359f4892b0a8e2a9f89fd2d0377b2c9b88635adb1aef56cda429f19b77b627 Verifies proxy credentials or opens the issuer-bound browser session, applies paper_account, and checks browser write origins.
 pub(crate) async fn paper_principal(
