@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChartNoAxesColumnIncreasing, Activity, ArrowLeft, ArrowUpRight, ArrowRight, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
 import { authNotice, cliServicePrompt, githubNotice, signInHref, type GitHubAccountStatus } from './account'
 import { SkillInvocation } from './SkillInvocation'
 import { AccountHonors } from './AccountHonors'
 import { GitHubAccount } from './GitHubAccount'
 import { OrcidAccount } from './OrcidAccount'
-import { AccountOrganization } from './ResearchOrganizationPages'
+import { AccountOrganization, AffiliationLink } from './ResearchOrganizationPages'
 import type { AppConfig } from './config'
 import type { BrowserAccount } from './useBrowserAccount'
 
@@ -22,6 +22,15 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
   const personalPapers = Boolean(agent && account.session?.hostedNyxID)
   const prompt = config && cliServicePrompt(copy, location.origin, agent, personalPapers)
   const { session, leaving, error } = account
+  const pendingAffiliation = useRef(location.hash === '#research-affiliation')
+  useEffect(() => {
+    if (!pendingAffiliation.current || account.checkingSession || !session) return
+    pendingAffiliation.current = false
+    if (location.hash !== '#research-affiliation') return
+    const target = document.getElementById(session.user ? 'research-affiliation' : 'nyxid-sign-in')
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView({ block: 'center' })
+  }, [session, account.checkingSession])
   const setupDescription = !agent?.catalogSlug ? (personalPapers ? copy.personalPaperDescription : copy.existingDescription)
     : session && !session.hostedNyxID ? copy.hostedSignInRequired
     : session?.user ? copy.addDescription : copy.signInForService
@@ -82,6 +91,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
       <dl className="account-details">
         <dt>{copy.accountId}</dt><dd><code><bdi translate="no">{session.user.subject}</bdi></code></dd>
       </dl>
+      {account.confirmedSubject && <AffiliationLink locale={locale} />}
     </>
     sessionAction = <button disabled={leaving} className="secondary-button" onClick={logout}><LogOut size={15} aria-hidden="true" />{leaving ? copy.signingOut : copy.signOut}</button>
   } else if (session.enabled) {
