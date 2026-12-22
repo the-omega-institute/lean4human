@@ -8,7 +8,9 @@ The catalog list, problem detail and `GET /api/v1/problems/{problemId}/proofs` a
 
 ### Pending publication
 
-A signed successful `paper-proof.yml` run triggered by `pull_request_target` can finish before the topic is ready. A registered publication awaiting its target holds up to 64 distinct attempt identities in `pendingProofRuns`. Duplicate delivery is safe. A new attempt at capacity returns 503. Once ready, the existing inbox worker transfers up to eight at a time. It compares the problem, repository, installation and publication SHA, then persists the inbox entry before removing the pending identity. Confirmed publication changes leave the original in `rejectedProofRuns` with reason `publication_changed`. A temporary database error leaves the transfer pending.
+A signed successful `paper-proof.yml` run triggered by `pull_request_target` can finish before the topic is ready. A registered publication awaiting its target holds up to 64 distinct attempt identities in `pendingProofRuns`. Duplicate delivery is safe. A new attempt at capacity returns 503.
+
+Before appending a pending identity, the portal records the publication's ObjectId in the existing inbox. Its primary index separates these references from string attempt keys. References have no receipt deadline or claims. Once ready, the existing inbox worker transfers up to eight attempts at a time. It compares the problem, repository, installation and publication SHA, then persists the inbox entry before removing the pending identity. Confirmed publication changes leave the original in `rejectedProofRuns` with reason `publication_changed`. A temporary database error leaves the transfer pending. The worker removes the reference only after the publication is ready and its pending list is empty.
 
 The verifier limits the compressed archive to 8 MiB. For proof plans larger than 4 MiB it measures the raw JSON object at `shards[0].verification.modules` separately, up to 8 MiB. The remaining plan is limited to 4 MiB. The receipt and kernel log remain bounded at 4 and 8 MiB respectively. No maintenance archive receives the additional allowance.
 

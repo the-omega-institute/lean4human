@@ -1807,6 +1807,16 @@ async fn early_topic_receipt_waits_for_the_original_publication() {
         "test-proof-repository-hook".into(),
     );
     let app = receipt_app(&settings, "http://127.0.0.1:1/").await;
+    // A new index cannot be part of the shared catalog startup barrier.
+    // Reserve its name on a different path to force any such build to fail.
+    app.store
+        .db
+        .run_command(doc! {"createIndexes":"proofProblems", "indexes":[
+            {"key":{"fixture":1}, "name":"pendingProofRuns.runId_1"}
+        ]})
+        .await
+        .unwrap();
+    app.store.initialize_catalog_indexes().await.unwrap();
     let problems = app.store.problems().await.unwrap();
     let inbox = app.store.proof_attempts().await.unwrap();
     let mut event = completed_event(1);
@@ -1850,7 +1860,12 @@ async fn early_topic_receipt_waits_for_the_original_publication() {
     assert_eq!(saved.get_array("pendingProofRuns").unwrap().len(), 1);
     assert!(!saved.contains_key("target"));
     assert_eq!(process_pending(&app).await.unwrap(), 0);
-    assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 0);
+    let locator = doc! {"_id":saved.get("_id"), "earlyPublication":true};
+    assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 1);
+    assert_eq!(
+        inbox.find_one(doc! {}).await.unwrap(),
+        Some(locator.clone())
+    );
     problems
         .update_one(
             doc! {},
@@ -1882,6 +1897,7 @@ async fn early_topic_receipt_waits_for_the_original_publication() {
     let mut valid = first.clone();
     valid.insert("publicationCommitSha", LATER_HEAD);
     valid.insert("runId", "50918588202");
+    inbox.insert_one(locator.clone()).await.unwrap();
     problems
         .update_one(doc! {}, doc! {"$set":{"pendingProofRuns":[first, &valid]}})
         .await
@@ -1889,7 +1905,11 @@ async fn early_topic_receipt_waits_for_the_original_publication() {
     // Simulate interruption after the inbox write but before the acknowledgement.
     let ready = problems.find_one(doc! {}).await.unwrap().unwrap();
     assert!(handoff_early_run(&app, &ready, &valid).await.unwrap());
-    let initial = inbox.find_one(doc! {}).await.unwrap().unwrap();
+    let initial = inbox
+        .find_one(doc! {"runId":"50918588202"})
+        .await
+        .unwrap()
+        .unwrap();
     let (a, b) = tokio::join!(handoff_early_runs(&restarted), handoff_early_runs(&app));
     a.unwrap();
     b.unwrap();
@@ -1900,6 +1920,44 @@ async fn early_topic_receipt_waits_for_the_original_publication() {
     let settled = problems.find_one(doc! {}).await.unwrap().unwrap();
     assert!(settled.get_array("pendingProofRuns").unwrap().is_empty());
     assert_eq!(settled.get_array("rejectedProofRuns").unwrap().len(), 1);
+    // A notification racing the ready transition can leave only a locator.
+    inbox
+        .insert_many((0..10_000).map(|i| doc! {"_id":format!("20:42:{i}:1")}))
+        .await
+        .unwrap();
+    app.store
+        .db
+        .run_command(doc! {"profile":2,"filter":{"command.aggregate":"proofWorkflowAttempts"}})
+        .await
+        .unwrap();
+    inbox.insert_one(locator.clone()).await.unwrap();
+    handoff_early_runs(&restarted).await.unwrap();
+    assert!(inbox.find_one(locator).await.unwrap().is_none());
+    assert_eq!(
+        initial,
+        inbox
+            .find_one(doc! {"_id":initial.get("_id")})
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    let stats = app
+        .store
+        .db
+        .collection::<Document>("system.profile")
+        .find_one(doc! {"command.aggregate":"proofWorkflowAttempts"})
+        .projection(doc! {"_id":0,"keysExamined":1,"docsExamined":1,"millis":1,"planSummary":1})
+        .await
+        .unwrap()
+        .unwrap();
+    eprintln!("early handoff with 10001 attempts: {stats}");
+    for field in ["keysExamined", "docsExamined"] {
+        let count = stats
+            .get_i64(field)
+            .or_else(|_| stats.get_i32(field).map(i64::from))
+            .unwrap();
+        assert!(count <= 4, "{stats}");
+    }
     app.store.db.drop().await.unwrap();
 }
 
