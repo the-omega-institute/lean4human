@@ -46,6 +46,7 @@ const INVALID_UPGRADE: &str = "invalid_topic_policy_upgrade";
 pub(super) use policy::{maintenance_verdict, POLICY_UPGRADE, TITLE_ERRATUM};
 const TARGET_REGISTRY: &str = "lean/targets.json";
 const RECOVERY_WORKFLOW: &str = ".github/workflows/paper-proof-recovery.yml";
+const RECOVERY_FILEMAP: &str = ".chrono-harness/filemap.project.json";
 const RECOVERY_PUBLISHER: &str = "d832787af26e4f2ea4a262b93ab60abdcec4e8cf";
 const UPLOAD_STEP: &str = "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
 const SOURCE_QUERY: &str = r#"
@@ -756,7 +757,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary 2651b846c7f7269d5a009d05708c03dc097db578bf9b752fbf6f853de7129611 Reads GitHub comparisons, recursive trees and pinned bytes for the applicable recovery, template or migration policy.
+    // verus-boundary 2b9bf646d02af38560386c37eddbe636c125d78d48d70bbe3a7974701c40cb7b Reads GitHub comparisons, recursive trees and pinned bytes for the applicable recovery, template or migration policy.
     async fn check_policy_change(
         &self,
         app: &App,
@@ -779,11 +780,7 @@ impl Attempt<'_> {
             raw_file(access, &prefix, TARGET_REGISTRY, head),
         )?;
         let checker = migration_checker(&identity.harness_revision);
-        if comparison["files"].as_array().is_some_and(|files| {
-            files
-                .iter()
-                .any(|file| file["filename"] == RECOVERY_WORKFLOW)
-        }) {
+        if recovery_additions(&comparison)?.is_some() {
             let registered: Registry =
                 serde_json::from_slice(&original).map_err(|_| INVALID_UPGRADE)?;
             if !policy::recovery_install(
@@ -800,14 +797,15 @@ impl Attempt<'_> {
             {
                 return Err(INVALID_UPGRADE);
             }
-            let (before, workflow) = tokio::try_join!(
+            let (before, workflow, filemap) = tokio::try_join!(
                 json::<Value>(access.request(
                     Method::GET,
                     &format!("{prefix}/git/trees/{base}?recursive=1"),
                 )),
                 raw_file(access, &prefix, RECOVERY_WORKFLOW, head),
+                raw_file(access, &prefix, RECOVERY_FILEMAP, head),
             )?;
-            check_recovery_delta(&comparison, &before, &tree, base, head, &workflow)?;
+            check_recovery_delta(&comparison, &before, &tree, base, head, &workflow, &filemap)?;
             let paper = paper_policy(&identity.harness_revision).ok_or(INVALID_UPGRADE)?;
             return Ok((
                 paper.checker,
@@ -3074,7 +3072,7 @@ pub(super) fn recovery_maintenance(citation: &Document) -> bool {
 
 type RecoveryEntries<'a> = BTreeMap<&'a str, (&'a str, &'a str, &'a str)>;
 
-// verus-boundary 6c2ed095f49b66a3f0fa2a44bfc399084f67ac84fe80401b7bf645e938641b54 Decodes complete recursive GitHub trees, retaining all modes and OIDs except the two directories whose child changes.
+// verus-boundary 960a13061fa5e56353fdbd76765b5f2c7b44b6a66a61b36c76938a919a8ceb2c Decodes complete recursive GitHub trees, retaining every mode and all OIDs outside the three parent directories of the additions.
 fn recovery_entries(tree: &Value) -> Verification<RecoveryEntries<'_>> {
     if tree["truncated"] != false {
         return Err(INVALID_UPGRADE);
@@ -3091,7 +3089,7 @@ fn recovery_entries(tree: &Value) -> Verification<RecoveryEntries<'_>> {
             .as_str()
             .filter(|s| sha(s))
             .ok_or(INVALID_UPGRADE)?;
-        let oid = if matches!(path, ".github" | ".github/workflows") {
+        let oid = if matches!(path, ".github" | ".github/workflows" | ".chrono-harness") {
             if (kind, mode) != ("tree", "040000") {
                 return Err(INVALID_UPGRADE);
             }
@@ -3106,7 +3104,39 @@ fn recovery_entries(tree: &Value) -> Verification<RecoveryEntries<'_>> {
     Ok(entries)
 }
 
-// verus-boundary de0cad5a2b1ffd6ecf74705cfa74dddd18e82cdfad7360922b15ea80fcb5b7ee Binds GitHub's single-commit comparison to both recursive Git trees and the raw file at the checked head for recovery_delta.
+// verus-boundary 10635a420bab4ca45caa116f4812400fdcb0b278146da5dda1697ba3c8287994 Reads the two added blob IDs from GitHub's comparison by path and checks its cardinality before requesting their contents.
+fn recovery_additions(comparison: &Value) -> Verification<Option<(&str, &str)>> {
+    let Some(files) = comparison["files"].as_array() else {
+        return Ok(None);
+    };
+    let mut workflow = None;
+    let mut filemap = None;
+    for file in files {
+        let slot = match file["filename"].as_str() {
+            Some(RECOVERY_WORKFLOW) => &mut workflow,
+            Some(RECOVERY_FILEMAP) => &mut filemap,
+            _ => continue,
+        };
+        if file["status"] != "added" || file.get("previous_filename").is_some() {
+            return Err(INVALID_UPGRADE);
+        }
+        *slot = Some(
+            file["sha"]
+                .as_str()
+                .filter(|oid| sha(oid))
+                .ok_or(INVALID_UPGRADE)?,
+        );
+    }
+    if workflow.is_none() && filemap.is_none() {
+        return Ok(None);
+    }
+    let pair = workflow.zip(filemap);
+    policy::upgrade_paths(files.len(), 2, pair.is_some())
+        .then_some(pair)
+        .ok_or(INVALID_UPGRADE)
+}
+
+// verus-boundary 9e4fd3ea873af054dcb2f8b71afaa8fbd4f5d710ab07e469bd2dbd3623e093b1 Binds both added blob IDs to the single commit, complete recursive trees and raw contents at the checked head for recovery_delta.
 fn check_recovery_delta(
     comparison: &Value,
     before: &Value,
@@ -3114,12 +3144,14 @@ fn check_recovery_delta(
     base: &str,
     head: &str,
     workflow: &[u8],
+    filemap: &[u8],
 ) -> Verification<()> {
+    let (workflow_oid, filemap_oid) = recovery_additions(comparison)?.ok_or(INVALID_UPGRADE)?;
     let old = recovery_entries(before)?;
     let mut new = recovery_entries(after)?;
-    let added = new.remove(RECOVERY_WORKFLOW);
+    let workflow_entry = new.remove(RECOVERY_WORKFLOW);
+    let filemap_entry = new.remove(RECOVERY_FILEMAP);
     let commits = comparison["commits"].as_array().map(Vec::as_slice);
-    let changes = comparison["files"].as_array().map(Vec::as_slice);
     let direct = head != base
         && sha(head)
         && comparison["base_commit"]["sha"] == base
@@ -3127,21 +3159,19 @@ fn check_recovery_delta(
         && comparison["total_commits"] == 1
         && matches!(commits, Some([commit]) if commit["sha"] == head
             && matches!(commit["parents"].as_array().map(Vec::as_slice), Some([parent]) if parent["sha"] == base));
-    let single = matches!(changes, Some([file]) if file["filename"] == RECOVERY_WORKFLOW
-        && file["status"] == "added"
-        && file.get("previous_filename").is_none()
-        && added.is_some_and(|(_, _, oid)| file["sha"] == oid));
     policy::recovery_delta(
         direct,
-        single,
-        matches!(added, Some(("blob", "100644", _))),
+        workflow_entry == Some(("blob", "100644", workflow_oid)),
+        filemap_entry == Some(("blob", "100644", filemap_oid)),
         old == new
             && old.contains_key(".github")
             && old.contains_key(".github/workflows")
+            && old.contains_key(".chrono-harness")
             && [TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW]
                 .iter()
                 .all(|path| matches!(old.get(path), Some(("blob", "100644", _)))),
         policy::recovery_workflow_digest(&hash(workflow)),
+        policy::recovery_filemap_digest(&hash(filemap)),
     )
     .then_some(())
     .ok_or(INVALID_UPGRADE)
