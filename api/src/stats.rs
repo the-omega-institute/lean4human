@@ -120,7 +120,7 @@ impl Wake {
     }
 }
 
-// verus-boundary a474138c1ac33829b3989e723c2075cf0b64392dc5fee437895c4bd72c2b7730 Read the MongoDB-backed source corresponding to the requested shared feed.
+// verus-boundary 14c58c33c5ec1d4292cdf50a528a7d038e84fad7a2f714bb4ddde250be9a8cea Read the MongoDB-backed source corresponding to the requested shared feed.
 async fn build(app: &App, kind: FeedKind, votes: Option<(&[u8], &[String])>) -> Result<Vec<u8>> {
     // Full invalidations and calibration share a queue. Only a vote batch
     // identifies the trigger after coalescing.
@@ -129,25 +129,25 @@ async fn build(app: &App, kind: FeedKind, votes: Option<(&[u8], &[String])>) -> 
         FeedKind::Hot => crate::telemetry::job("hot", "unknown"),
         FeedKind::Honors => crate::telemetry::job("honors", "unknown"),
         FeedKind::Ledger => crate::telemetry::job("ledger", "unknown"),
-        FeedKind::Taxonomy => unreachable!("taxonomy is local"),
+        FeedKind::Taxonomy => crate::telemetry::job("taxonomy", "unknown"),
     };
     let result = match kind {
         FeedKind::Hot => votes::build_shared(app, votes).await,
         FeedKind::Honors => leaderboard::build_shared(app).await,
         FeedKind::Ledger => app.catalog_overview.build_shared().await,
-        FeedKind::Taxonomy => unreachable!("taxonomy is local"),
+        FeedKind::Taxonomy => problems::build_taxonomy(app).await,
     };
     job.finish(result.is_ok());
     result
 }
 
-// verus-boundary 6daeb3c459f92269a6739a215974a26549ad2edffc763f02b59779eab63189ce Apply the Redis payload to its Kameo actor or the ledger WebSocket feed.
+// verus-boundary d0a7028711a1b67e67b8408c75f053c8128dea100891ba01a6c876e37973f108 Apply the Redis payload to its Kameo actor or the ledger WebSocket feed.
 async fn install(app: &App, kind: FeedKind, bytes: &[u8]) -> Result<()> {
     match kind {
         FeedKind::Hot => votes::apply_shared(app, bytes).await,
         FeedKind::Honors => leaderboard::apply_shared(app, bytes).await,
         FeedKind::Ledger => app.catalog_overview.apply_shared(bytes),
-        FeedKind::Taxonomy => unreachable!("taxonomy is local"),
+        FeedKind::Taxonomy => problems::apply_taxonomy(app, bytes).await,
     }
 }
 
@@ -293,7 +293,7 @@ impl Replica {
     }
 }
 
-// verus-boundary 320c8e68add87cadecf210aaeb7acf7cb2c4c74ddc08dd0e09027858906167b1 Merge Tokio notifications and schedule lease or error recovery for this replica and feed.
+// verus-boundary 279a3c1acb1fec999c738db11752f96a21ef0ebe9ededd41978a6d3c45243ae8 Merge Tokio notifications and schedule lease or error recovery for this replica and feed.
 async fn worker(app: &App, redis: &SiteRedis, kind: FeedKind, wake: &Wake) {
     let mut state = Replica::default();
     let mut retry = None;
@@ -306,21 +306,12 @@ async fn worker(app: &App, redis: &SiteRedis, kind: FeedKind, wake: &Wake) {
         // Coalesce the whole incoming burst; a queued later write remains visible
         // in Redis even if its single wake permit is consumed here.
         sleep(Duration::from_millis(120)).await;
-        if wake.reconnect.swap(false, Ordering::AcqRel)
-            && catalog_policy::shared_stats_payload(kind)
-        {
+        if wake.reconnect.swap(false, Ordering::AcqRel) {
             // A restarted service can reconnect to a Redis instance whose last
             // snapshot predates durable writes made while every subscriber was down.
             let _ = redis.invalidate(kind).await;
         }
-        let result = if !catalog_policy::shared_stats_payload(kind) {
-            let mut job = crate::telemetry::job("taxonomy", "unknown");
-            let refresh = problems::refresh_taxonomy(app).await;
-            job.finish(refresh.is_ok());
-            refresh.map(|_| None)
-        } else {
-            state.sync(app, redis, kind).await
-        };
+        let result = state.sync(app, redis, kind).await;
         match result {
             Ok(delay) => retry = delay,
             Err(error) => {
@@ -424,6 +415,148 @@ mod namespace_tests {
                 boundary + 5_000
             );
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+    async fn taxonomy_snapshot_is_built_once_for_three_replicas() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        use mongodb::bson::{doc, Document};
+
+        let (mut env, db) = mongo_fixture().await;
+        env.insert("REDIS_URL".into(), std::env::var("TEST_REDIS_URL").unwrap());
+        db.collection::<Document>("proofProblems")
+            .insert_many([
+                doc! {
+                    "problemId": "L4H-20261222-120000-ABCD-SharedTaxonomy",
+                    "stage": "ready",
+                    "tags": [{"category":"subject", "key":"number-theory", "en":"Number theory", "zh":"数论"}],
+                    "subjects": ["number-theory"],
+                    "tagKeyAliases": [],
+                },
+                doc! {
+                    "problemId": "L4H-20261222-120001-ABCD-SharedTaxonomy",
+                    "stage": "ready",
+                    "tags": [{"category":"subject", "key":"geometry", "en":"Geometry", "zh":"几何"}],
+                    "subjects": ["geometry"],
+                    "tagKeyAliases": [],
+                },
+            ])
+            .await
+            .unwrap();
+        let apps = futures_util::future::join_all(
+            (0..3).map(|_| async { crate::Application::new(defaults(), &env).await.unwrap() }),
+        )
+        .await;
+        let redis = apps[0].public_stats.redis().unwrap();
+        db.run_command(doc! {
+            "profile": 2,
+            "filter": {"command.aggregate": "proofProblems"}
+        })
+        .await
+        .unwrap();
+
+        let mut replicas = [Replica::default(), Replica::default(), Replica::default()];
+        let (first_replica, remaining) = replicas.split_at_mut(1);
+        let (second_replica, third_replica) = remaining.split_at_mut(1);
+        let (first, second, third) = tokio::join!(
+            first_replica[0].sync(&apps[0], &redis, FeedKind::Taxonomy),
+            second_replica[0].sync(&apps[1], &redis, FeedKind::Taxonomy),
+            third_replica[0].sync(&apps[2], &redis, FeedKind::Taxonomy),
+        );
+        first.unwrap();
+        second.unwrap();
+        third.unwrap();
+        for (replica, app) in replicas.iter_mut().zip(&apps) {
+            replica.sync(app, &redis, FeedKind::Taxonomy).await.unwrap();
+        }
+        let aggregates = db
+            .collection::<Document>("system.profile")
+            .count_documents(doc! {"command.aggregate": "proofProblems"})
+            .await
+            .unwrap();
+        assert_eq!(
+            aggregates, 2,
+            "one taxonomy snapshot has two source aggregations"
+        );
+        redis.clear_fixture(FeedKind::Taxonomy).await;
+        db.drop().await.unwrap();
+        for app in apps {
+            app.store.db.client().clone().shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+    async fn taxonomy_query_failure_retains_snapshot_and_recovers() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        use mongodb::bson::{doc, Document};
+        use serde_json::Value;
+
+        let (mut env, db) = mongo_fixture().await;
+        env.insert("REDIS_URL".into(), std::env::var("TEST_REDIS_URL").unwrap());
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let redis = app.public_stats.redis().unwrap();
+        let catalog = db.collection::<Document>("proofProblems");
+        let kind = FeedKind::Taxonomy;
+        let problem = doc! {
+            "problemId": "L4H-20261222-120002-ABCD-TaxonomyRecovery",
+            "stage": "ready",
+            "tags": [{"category":"subject", "key":"recovery-subject", "en":"Recovery subject", "zh":"恢复学科"}],
+            "subjects": ["recovery-subject"],
+            "tagKeyAliases": [],
+        };
+        catalog.insert_one(problem.clone()).await.unwrap();
+
+        let mut owner = Replica::default();
+        owner.sync(&app, &redis, kind).await.unwrap();
+        owner.sync(&app, &redis, kind).await.unwrap();
+        let initial = redis.latest(kind).await.unwrap().unwrap();
+        let initial_json: Value = serde_json::from_slice(&initial.bytes).unwrap();
+        assert!(initial_json["tags"].is_array());
+        assert!(initial_json["subjects"].is_array());
+
+        catalog.drop().await.unwrap();
+        db.collection::<Document>("badSource")
+            .insert_one(doc! {"stage": "ready"})
+            .await
+            .unwrap();
+        db.run_command(doc! {
+            "create": "proofProblems",
+            "viewOn": "badSource",
+            "pipeline": [{"$project": {"stage": 1_i64, "poison": {"$divide": [1_i64, 0_i64]}}}]
+        })
+        .await
+        .unwrap();
+        redis.invalidate(kind).await.unwrap();
+        assert_eq!(
+            owner.sync(&app, &redis, kind).await.unwrap_err().1,
+            "database_unavailable"
+        );
+        assert!(matches!(
+            redis.claim(kind).await.unwrap(),
+            Claim::Busy(_, true)
+        ));
+        let retained = redis.latest(kind).await.unwrap().unwrap();
+        assert_eq!(
+            (retained.revision, retained.bytes),
+            (initial.revision, initial.bytes)
+        );
+
+        catalog.drop().await.unwrap();
+        catalog.insert_one(problem).await.unwrap();
+        redis.expire_fixture_lease(kind).await;
+        owner.sync(&app, &redis, kind).await.unwrap();
+        owner.sync(&app, &redis, kind).await.unwrap();
+        let recovered = redis.latest(kind).await.unwrap().unwrap();
+        assert!(recovered.revision > initial.revision);
+        let recovered_json: Value = serde_json::from_slice(&recovered.bytes).unwrap();
+        assert!(recovered_json["tags"].is_array());
+        assert!(recovered_json["subjects"].is_array());
+
+        redis.clear_fixture(kind).await;
+        db.drop().await.unwrap();
+        app.store.db.client().clone().shutdown().await;
     }
 
     #[tokio::test]
