@@ -361,7 +361,7 @@
   "atlasLead": "从公开作品层开始，筛选需要的证据，再打开作品查看命题、证明结果、来源和时间线。公开 API 提供可核验证据之前，跨作品关系保持未知。",
   "atlasFilterLabel": "筛选知识图谱",
   "atlasSearch": "搜索作品",
-  "atlasSearchHint": "题名或作品标识",
+  "atlasSearchHint": "题名或作品标识…",
   "atlasStatusLabel": "按证明状态筛选",
   "atlasStatus-all": "全部",
   "atlasStatus-proved": "已证",

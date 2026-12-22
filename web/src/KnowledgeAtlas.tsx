@@ -81,7 +81,7 @@ export function KnowledgeAtlas({ locale, copy }: { locale: Locale; copy: Copy })
   return <section className="knowledge-atlas" aria-labelledby="knowledge-atlas-title">
     <header className="knowledge-atlas-intro"><div><p className="knowledge-atlas-kicker"><CircleDot size={15} aria-hidden="true" />{copy.atlasEyebrow}</p><h2 id="knowledge-atlas-title">{copy.atlasTitle}</h2></div><p>{copy.atlasLead}</p></header>
     <div className="knowledge-atlas-controls" role="group" aria-label={copy.atlasFilterLabel}>
-      <label className="knowledge-atlas-search"><Search size={17} aria-hidden="true" /><span className="sr-only">{copy.atlasSearch}</span><input value={query} onChange={event => setQuery(event.target.value)} placeholder={copy.atlasSearchHint} type="search" /></label>
+      <label className="knowledge-atlas-search"><Search size={17} aria-hidden="true" /><span className="sr-only">{copy.atlasSearch}</span><input name="atlas-query" autoComplete="off" value={query} onChange={event => setQuery(event.target.value)} placeholder={copy.atlasSearchHint} type="search" /></label>
       <div className="knowledge-atlas-statuses" role="group" aria-label={copy.atlasStatusLabel}>{statuses.map(option => <button key={option} type="button" aria-pressed={status === option} data-status={option} onClick={() => setStatus(option)}>{copy['atlasStatus-' + option]}</button>)}</div>
       {(query || status !== 'all') && <button type="button" className="knowledge-atlas-reset" onClick={reset}><RotateCcw size={15} aria-hidden="true" />{copy.atlasReset}</button>}
     </div>

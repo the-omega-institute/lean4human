@@ -60,12 +60,13 @@
 .kg-zoom { display: flex; align-items: center; justify-content: flex-end; gap: .35rem; }
 .kg-zoom button { min-height: 2.25rem; padding: .35rem .6rem; border: 1px solid var(--line); background: var(--panel); color: var(--fg); cursor: pointer; font: 600 .8rem/1.1 var(--font); }
 .kg-zoom button:disabled { opacity: .45; cursor: default; }
+.kg-zoom button:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
 .kg-zoom span { min-width: 3.5rem; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
 @media (min-width: 960px) {
   .kg-stage { grid-template-columns: minmax(0, 1fr) 18rem; }
 }
 .kg-figure { container-type: inline-size; min-width: 0; }
-.kg-figure svg { display: block; width: 100%; max-width: 42rem; height: auto; margin-inline: auto; }
+.kg-figure svg { display: block; width: 100%; max-width: 42rem; height: auto; margin-inline: auto; transform-box: fill-box; transform-origin: center; }
 
 .kg-dial { fill: none; stroke: color-mix(in srgb, var(--text-accent) 20%, transparent); }
 .kg-ticks { fill: none; stroke: color-mix(in srgb, var(--text-accent) 42%, transparent); stroke-width: 1; }

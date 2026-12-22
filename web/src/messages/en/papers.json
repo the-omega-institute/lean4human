@@ -361,7 +361,7 @@
   "atlasLead": "Start with the public works layer, filter the evidence you need, then open a work to inspect its problems, proof results, sources and timeline. Cross-work links stay unknown until the public API supplies evidence.",
   "atlasFilterLabel": "Filter the knowledge atlas",
   "atlasSearch": "Search works",
-  "atlasSearchHint": "Title or work identifier",
+  "atlasSearchHint": "Title or work identifier…",
   "atlasStatusLabel": "Filter by proof status",
   "atlasStatus-all": "All",
   "atlasStatus-proved": "Proved",

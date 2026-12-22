@@ -104,6 +104,18 @@ export function WorkKnowledgeGraph({ items, title, locale, copy, sourceNote, rou
   const number = new Intl.NumberFormat(locale)
   const arcs = edgeArcs(counts)
 
+  function changeZoom(delta: number) {
+    setZoom(value => Math.min(1.5, Math.max(.75, round(value + delta))))
+  }
+
+  function onSectionKeyDown(event: KeyboardEvent<HTMLElement>) {
+    const target = event.target as HTMLElement
+    if (target.closest('button, a, input, select, textarea')) return
+    if (event.key === '+' || event.key === '=') { event.preventDefault(); changeZoom(.1) }
+    else if (event.key === '-') { event.preventDefault(); changeZoom(-.1) }
+    else if (event.key === '0') { event.preventDefault(); setZoom(1) }
+  }
+
   const present = (key: string | null) => key !== null && byKey.has(key) ? key : null
   const tabKey = present(focusKey) ?? layout.nodes[0]?.key ?? null
   const active = present(hovered) ?? present(selected) ?? (focusWithin ? tabKey : null)
@@ -136,7 +148,7 @@ export function WorkKnowledgeGraph({ items, title, locale, copy, sourceNote, rou
   const linkState = (from: string, to: string) => !chain ? {} : (from === '' ? chain.has(to) : chain.has(from) && chain.has(to))
     ? { 'data-active': true } : { 'data-dim': true }
 
-  return <section className="kg" aria-labelledby={id + '-title'}>
+  return <section className="kg" aria-labelledby={id + '-title'} onKeyDown={onSectionKeyDown}>
     <header className="kg-head">
       <p className="kg-eyebrow engraved-label"><Orbit size={14} aria-hidden="true" />{copy.graphEyebrow}</p>
       <h2 id={id + '-title'}>{copy.graphTitle}</h2>
@@ -156,9 +168,9 @@ export function WorkKnowledgeGraph({ items, title, locale, copy, sourceNote, rou
     {layout.mode === 'cluster' && <p className="kg-note">{copy.graphCluster}</p>}
 
     <div className="kg-zoom" role="group" aria-label={copy.graphZoomLabel}>
-      <button type="button" onClick={() => setZoom(value => Math.max(.75, round(value - .1)))} disabled={zoom <= .75}>{copy.graphZoomOut}</button>
+      <button type="button" onClick={() => changeZoom(-.1)} disabled={zoom <= .75}>{copy.graphZoomOut}</button>
       <span aria-live="polite">{Math.round(zoom * 100)}%</span>
-      <button type="button" onClick={() => setZoom(value => Math.min(1.5, round(value + .1)))} disabled={zoom >= 1.5}>{copy.graphZoomIn}</button>
+      <button type="button" onClick={() => changeZoom(.1)} disabled={zoom >= 1.5}>{copy.graphZoomIn}</button>
       <button type="button" onClick={() => setZoom(1)} disabled={zoom === 1}>{copy.graphZoomReset}</button>
     </div>
     <div className="kg-stage">
