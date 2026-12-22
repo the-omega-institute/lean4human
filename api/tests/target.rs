@@ -1264,6 +1264,387 @@ async fn save_frozen_registration(fixture: &Fixture) {
     }}).await.unwrap();
 }
 
+#[test]
+fn publisher_read_retry_is_limited_to_transient_failures_and_three_delays() {
+    use crate::repository_policy::{publisher_read_action, publisher_read_retry_ms, PublisherRead};
+    for status in [408, 500, 502, 503, 504] {
+        for (used, delay) in [(0, 60_000), (1, 120_000), (2, 240_000)] {
+            assert_eq!(publisher_read_retry_ms(status, false, used, 0), Some(delay));
+        }
+        assert_eq!(publisher_read_retry_ms(status, false, 3, 600), None);
+    }
+    assert_eq!(publisher_read_retry_ms(0, true, 0, 0), Some(60_000));
+    assert_eq!(publisher_read_retry_ms(200, true, 1, 0), Some(120_000));
+    assert_eq!(publisher_read_retry_ms(503, false, 1, 10), Some(120_000));
+    assert_eq!(publisher_read_retry_ms(503, false, 0, 301), Some(301_000));
+    for status in [0, 200, 401, 403, 404, 409, 422, 429, 501, 505] {
+        assert_eq!(publisher_read_retry_ms(status, false, 0, 0), None);
+    }
+    assert_eq!(publisher_read_retry_ms(403, true, 0, 1), None);
+    assert_eq!(publisher_read_retry_ms(503, false, -1, 0), None);
+    assert_eq!(publisher_read_retry_ms(503, true, i32::MAX, 0), None);
+    assert_eq!(
+        publisher_read_action(true, 0, None, 10),
+        PublisherRead::First
+    );
+    assert_eq!(
+        publisher_read_action(false, 0, Some(1), 10),
+        PublisherRead::Stop
+    );
+    assert_eq!(
+        publisher_read_action(true, 0, Some(11), 10),
+        PublisherRead::Wait
+    );
+    assert_eq!(
+        publisher_read_action(true, 0, Some(10), 10),
+        PublisherRead::Retry(1)
+    );
+    assert_eq!(
+        publisher_read_action(true, 2, Some(9), 10),
+        PublisherRead::Retry(3)
+    );
+    assert_eq!(
+        publisher_read_action(true, 3, Some(9), 10),
+        PublisherRead::Stop
+    );
+    assert_eq!(
+        publisher_read_action(true, 3, None, 10),
+        PublisherRead::Stop
+    );
+}
+
+async fn publisher_app(fixture: &Fixture, origin: &url::Url) -> crate::App {
+    let mut env = settings();
+    env.insert(
+        "MONGODB_URI".into(),
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+    );
+    env.insert("MONGODB_DATABASE".into(), fixture.db.name().into());
+    env.insert("GITHUB_WEBHOOK_SECRET".into(), "test-app-key".into());
+    let mut app = crate::Application::new(crate::auth::tests::defaults(), &env)
+        .await
+        .unwrap();
+    Arc::get_mut(&mut app)
+        .unwrap()
+        .problem_provisioner
+        .set_test_origin(origin.clone());
+    app
+}
+
+async fn queue_publisher(app: &crate::App) {
+    assert!(app
+        .problem_provisioner
+        .publisher_completed(
+            REPOSITORY,
+            Some(20),
+            PublisherRun {
+                id: 502,
+                attempt: 1,
+                workflow: 18,
+                head: ADMITTED,
+                event: "workflow_run"
+            },
+            None,
+            false
+        )
+        .await
+        .unwrap());
+}
+
+async fn process_publisher(app: &crate::App) -> Option<i64> {
+    let app = app.clone();
+    tokio::spawn(async move {
+        app.problem_provisioner
+            .verify_pending_publishers(&app)
+            .await
+    })
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+async fn publisher_fixture() -> Fixture {
+    let fixture = Fixture::new(Mock::default()).await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.admit(LEAN, STATEMENT);
+        mock.target.publish_elaboration();
+    }
+    fixture
+}
+
+fn publisher_failure(row: &Document) -> &Document {
+    let failures = row.get_document("publisherReadFailures").unwrap();
+    assert_eq!(failures.len(), 1);
+    failures.values().next().unwrap().as_document().unwrap()
+}
+
+async fn expire_publisher_retry(fixture: &Fixture, row: &Document) {
+    let failures = row.get_document("publisherReadFailures").unwrap();
+    let path = format!(
+        "publisherReadFailures.{}.notBefore",
+        failures.keys().next().unwrap()
+    );
+    let result = fixture
+        .collection
+        .update_one(
+            doc! {"_id": fixture.id, "publisherReadFailures":failures},
+            doc! {"$set":{path:DateTime::from_millis(0)}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.modified_count, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn publisher_repository_503_recovers_original_run_once_across_replicas() {
+    use crate::auth::tests::MockServer;
+    let fixture = publisher_fixture().await;
+    // Match the failing GET exactly. Token issuance and all later reads use the usual GitHub mock.
+    let unavailable = MockServer::start(
+        Router::new()
+            .route(
+                &format!("/repos/lean4human/{NAME}"),
+                axum::routing::get(|headers: axum::http::HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer mock-target-read-token");
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [("x-github-request-id", "AA:50:3"), ("retry-after", "301")],
+                    )
+                }),
+            )
+            .fallback(mock_github)
+            .with_state(fixture.mock.clone()),
+    )
+    .await;
+    let app = publisher_app(&fixture, &unavailable.url).await;
+    queue_publisher(&app).await;
+    let original = fixture.saved().await;
+    let pending = original.get_array("pendingPublisherRuns").unwrap();
+    assert_eq!(pending.len(), 1);
+    let before = fixture.db.run_command(doc! {"hello":1}).await.unwrap();
+    assert_eq!(process_publisher(&app).await, None);
+    let deferred = fixture.saved().await;
+    assert_eq!(deferred.get_array("pendingPublisherRuns").unwrap(), pending);
+    let failure = publisher_failure(&deferred);
+    assert_eq!(failure.get("event"), pending.first());
+    assert_eq!(failure.get_i32("retries").unwrap(), 0);
+    let first = failure.get_document("firstError").unwrap();
+    assert_eq!(first.get_str("code").unwrap(), "repository_unavailable");
+    assert_eq!(first.get_str("requestId").unwrap(), "AA:50:3");
+    assert_eq!(first.get_i32("httpStatus").unwrap(), 503);
+    assert!(
+        failure
+            .get_datetime("notBefore")
+            .unwrap()
+            .timestamp_millis()
+            >= before.get_datetime("localTime").unwrap().timestamp_millis() + 301_000
+    );
+    fixture.assert_waiting_target().await;
+    drop(app);
+    drop(unavailable);
+
+    let restarted = publisher_app(&fixture, &fixture.origin).await;
+    let peer = publisher_app(&fixture, &fixture.origin).await;
+    let requests = fixture.mock.lock().await.provider_requests;
+    assert_eq!(process_publisher(&restarted).await, None);
+    assert_eq!(fixture.mock.lock().await.provider_requests, requests);
+    assert_eq!(fixture.saved().await, deferred);
+    expire_publisher_retry(&fixture, &deferred).await;
+    let (a, b) = tokio::join!(
+        ProblemProvisioner::publisher_actor_cycle(&restarted),
+        ProblemProvisioner::publisher_actor_cycle(&peer)
+    );
+    assert_ne!(a.is_none(), b.is_none());
+    let ready = fixture.saved().await;
+    assert_eq!(ready.get_str("stage").unwrap(), "ready");
+    assert_eq!(
+        ready
+            .get_document("target")
+            .unwrap()
+            .get_str("baselineSha")
+            .unwrap(),
+        ADMITTED
+    );
+    assert!(!ready.contains_key("pendingPublisherRuns"));
+    {
+        let mock = fixture.mock.lock().await;
+        assert_eq!(mock.publisher_attempt_reads, 1);
+        assert_eq!(mock.proof_rule_writes, 1);
+    }
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn publisher_read_budget_survives_redelivery_restart_and_exhaustion() {
+    let fixture = publisher_fixture().await;
+    let baseline = {
+        let mut mock = fixture.mock.lock().await;
+        mock.initial_commit_errors = [
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+        ]
+        .into();
+        mock.initial_commit_reads
+    };
+    let app = publisher_app(&fixture, &fixture.origin).await;
+    queue_publisher(&app).await;
+    let original = fixture.saved().await;
+    let events = original.get_array("pendingPublisherRuns").unwrap();
+    for (used, delay) in [(0, 60_000), (1, 120_000), (2, 240_000)] {
+        let replica = publisher_app(&fixture, &fixture.origin).await;
+        let before = fixture.db.run_command(doc! {"hello":1}).await.unwrap();
+        assert_eq!(process_publisher(&replica).await, None);
+        let deferred = fixture.saved().await;
+        let failure = publisher_failure(&deferred);
+        assert_eq!(failure.get("event"), events.first());
+        assert_eq!(failure.get_i32("retries").unwrap(), used);
+        assert!(
+            failure
+                .get_datetime("notBefore")
+                .unwrap()
+                .timestamp_millis()
+                >= before.get_datetime("localTime").unwrap().timestamp_millis() + delay
+        );
+        queue_publisher(&app).await;
+        assert_eq!(process_publisher(&app).await, None);
+        assert_eq!(fixture.saved().await, deferred);
+        assert_eq!(
+            fixture.mock.lock().await.initial_commit_reads,
+            baseline + used as u32 + 1
+        );
+        expire_publisher_retry(&fixture, &deferred).await;
+    }
+    assert_eq!(process_publisher(&app).await, None);
+    let stopped = fixture.saved().await;
+    let failure = publisher_failure(&stopped);
+    assert_eq!(failure.get_i32("retries").unwrap(), 3);
+    assert!(!failure.contains_key("notBefore"));
+    assert_eq!(
+        failure
+            .get_document("firstError")
+            .unwrap()
+            .get_i32("httpStatus")
+            .unwrap(),
+        503
+    );
+    assert_eq!(
+        failure
+            .get_document("error")
+            .unwrap()
+            .get_i32("httpStatus")
+            .unwrap(),
+        502
+    );
+    assert_eq!(failure.get("event"), events.first());
+    assert!(stopped
+        .get_array("pendingPublisherRuns")
+        .unwrap()
+        .is_empty());
+    let requests = fixture.mock.lock().await.provider_requests;
+    queue_publisher(&app).await;
+    assert_eq!(process_publisher(&app).await, None);
+    assert_eq!(fixture.saved().await, stopped);
+    assert_eq!(fixture.mock.lock().await.provider_requests, requests);
+    assert_eq!(fixture.mock.lock().await.initial_commit_reads, baseline + 4);
+    fixture.assert_waiting_target().await;
+    // Explicit recovery still reads the initialized target after automatic retries end.
+    fixture.service().resume(fixture.id).await.unwrap();
+    let ready = fixture.saved().await;
+    assert_eq!(ready.get_str("stage").unwrap(), "ready");
+    assert_eq!(publisher_failure(&ready), failure);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn publisher_read_denial_and_repository_replacement_stop_without_ready() {
+    let fixture = publisher_fixture().await;
+    let app = publisher_app(&fixture, &fixture.origin).await;
+    fixture
+        .mock
+        .lock()
+        .await
+        .initial_commit_errors
+        .push_back(StatusCode::FORBIDDEN);
+    for code in ["initial_tree_unavailable", "repository_conflict"] {
+        if code == "repository_conflict" {
+            fixture.mock.lock().await.repository.as_mut().unwrap()["id"] = json!(REPOSITORY + 1);
+        }
+        queue_publisher(&app).await;
+        assert_eq!(process_publisher(&app).await, None);
+        let row = fixture.saved().await;
+        assert!(row.get_array("pendingPublisherRuns").unwrap().is_empty());
+        let failure = publisher_failure(&row);
+        assert_eq!(
+            failure
+                .get_document("error")
+                .unwrap()
+                .get_str("code")
+                .unwrap(),
+            code
+        );
+        assert!(!failure.contains_key("notBefore"));
+        let requests = fixture.mock.lock().await.provider_requests;
+        assert_eq!(process_publisher(&app).await, None);
+        assert_eq!(fixture.mock.lock().await.provider_requests, requests);
+        fixture.assert_waiting_target().await;
+    }
+    assert_eq!(fixture.mock.lock().await.proof_rule_writes, 0);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn publisher_retry_interrupted_by_quota_preserves_budget_and_shared_deadline() {
+    let fixture = publisher_fixture().await;
+    let app = publisher_app(&fixture, &fixture.origin).await;
+    fixture
+        .mock
+        .lock()
+        .await
+        .initial_commit_errors
+        .push_back(StatusCode::SERVICE_UNAVAILABLE);
+    queue_publisher(&app).await;
+    assert_eq!(process_publisher(&app).await, None);
+    expire_publisher_retry(&fixture, &fixture.saved().await).await;
+    let reserved = fixture.saved().await;
+    let reset = github::now_seconds() + 600;
+    fixture.mock.lock().await.elaboration_run_rate_limit = Some(reset as u64);
+    assert!(ProblemProvisioner::publisher_actor_cycle(&app)
+        .await
+        .is_some());
+    assert_eq!(fixture.saved().await, reserved);
+    let workers = &app.problem_provisioner.publisher_workers;
+    let lease = doc! {"_id":PUBLISHER_WORKER};
+    let worker = workers.find_one(lease.clone()).await.unwrap().unwrap();
+    assert_eq!(
+        worker
+            .get_datetime("deferredUntil")
+            .unwrap()
+            .timestamp_millis(),
+        reset * 1_000
+    );
+    workers
+        .update_one(lease, doc! {"$set":{"leaseUntil":DateTime::from_millis(0)}})
+        .await
+        .unwrap();
+    let requests = fixture.mock.lock().await.provider_requests;
+    let peer = publisher_app(&fixture, &fixture.origin).await;
+    assert!(ProblemProvisioner::publisher_actor_cycle(&peer)
+        .await
+        .is_some());
+    assert_eq!(fixture.mock.lock().await.provider_requests, requests);
+    assert_eq!(fixture.saved().await, reserved);
+    fixture.finish(1).await;
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candidate() {

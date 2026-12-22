@@ -307,9 +307,8 @@ if not pending then redis.call('PUBLISH', ARGV[4], ARGV[5]) end
 const CALIBRATE: &str = r#"
 local last = redis.call('HGET', KEYS[1], 'window')
 if last and tonumber(last) >= tonumber(ARGV[1]) then return 0 end
-redis.call('HSET', KEYS[1], 'window', ARGV[1])
-if ARGV[2] == '1' then redis.call('HSET', KEYS[1], 'pending', '*') end
-redis.call('PUBLISH', ARGV[3], ARGV[4])
+redis.call('HSET', KEYS[1], 'window', ARGV[1], 'pending', '*')
+redis.call('PUBLISH', ARGV[2], ARGV[3])
 return 1
 "#;
 
@@ -674,21 +673,12 @@ return {redis.call('ZCARD', KEYS[1]), now}
         .map(drop)
     }
 
-    // verus-boundary 4ae89f6a28db61af91d342537f5ec6c13ef2d57a7f2051907d930f9d57f31c9f Publish the catalog notification or mark the shared feed dirty according to shared_stats_payload.
+    // verus-boundary ae02be399f54726576e4d35eed1510b36b147919ea2dc912e4ab84defade906b Request a full Redis refresh and notify subscribers on the first dirty transition.
     pub(crate) async fn invalidate(&self, kind: FeedKind) -> RedisResult<()> {
-        if !crate::catalog_policy::shared_stats_payload(kind) {
-            let notice = Notice::Invalidated(kind).encode()?;
-            return self
-                .execute_as(
-                    "coordination",
-                    redis::cmd("PUBLISH").arg(&self.channel).arg(notice),
-                )
-                .await;
-        }
         self.invalidate_id(kind, "").await
     }
 
-    // verus-boundary 790ea16afb21d5b09e9e01716b59192d1004d5cc5e85755183bb7914aa480ba0 Use Redis server-side comparison to elect one refresh initiator for this feed and UTC window.
+    // verus-boundary a91a63e43a808c5f57779acd87db60236a28b31f6cbb74c672c2c26f860aa6ba Use Redis server-side comparison to elect one refresh initiator for this feed and UTC window.
     pub(crate) async fn calibrate(&self, kind: FeedKind, window: i64) -> RedisResult<bool> {
         self.execute_as(
             "coordination",
@@ -697,7 +687,6 @@ return {redis.call('ZCARD', KEYS[1]), now}
                 .arg(1)
                 .arg(self.key(kind))
                 .arg(window)
-                .arg(u8::from(crate::catalog_policy::shared_stats_payload(kind)))
                 .arg(&self.channel)
                 .arg(Notice::Invalidated(kind).encode()?),
         )
@@ -888,6 +877,14 @@ fn invalid_reply() -> RedisError {
 
 #[cfg(test)]
 impl SiteRedis {
+    pub(crate) async fn expire_fixture_lease(&self, kind: FeedKind) {
+        let lease = format!("{}:lease", self.key(kind));
+        assert!(self
+            .execute::<bool>(redis::cmd("PEXPIRE").arg(lease).arg(0))
+            .await
+            .unwrap());
+    }
+
     pub(crate) async fn fixture_bytes(&self, kind: FeedKind) -> usize {
         self.execute(redis::cmd("MEMORY").arg("USAGE").arg(self.key(kind)))
             .await
@@ -1373,9 +1370,9 @@ mod tests {
 
         a.invalidate_vote("y").await.unwrap();
         let abandoned = ticket(&a, kind).await;
-        let lease_key = format!("{}:lease", a.key(kind));
         // Expire just this test's lease. The new owner must rebuild the work
         // captured by the crashed worker, including its removed vote IDs.
+        let lease_key = format!("{}:lease", a.key(kind));
         a.execute::<()>(redis::cmd("PEXPIRE").arg(&lease_key).arg(0))
             .await
             .unwrap();
