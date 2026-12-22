@@ -4373,6 +4373,8 @@ const RECOVERY_REPO: u64 = 1492273152;
 const RECOVERY_BASE: &str = "953ab7ac4c304fe4e72b87cd803cca2fc208d415";
 const RECOVERY_AUTHOR: u64 = 1593871;
 const RECOVERY_BYTES: &[u8] = include_bytes!("fixtures/mathesis/paper-proof-recovery.yml");
+const RECOVERY_FILEMAP_BYTES: &[u8] = include_bytes!("fixtures/mathesis/filemap.project.json");
+const RECOVERY_FILEMAP_BLOB: &str = "6666666666666666666666666666666666666666";
 
 #[test]
 fn recovery_installation_is_limited_to_the_registered_topic_and_checker() {
@@ -4415,7 +4417,11 @@ fn recovery_installation_is_limited_to_the_registered_topic_and_checker() {
         RECOVERY_WORKFLOW,
         ".github/workflows/paper-proof-recovery.yml"
     );
+    assert_eq!(RECOVERY_FILEMAP, ".chrono-harness/filemap.project.json");
     assert!(policy::recovery_workflow_digest(&hash(RECOVERY_BYTES)));
+    assert!(policy::recovery_filemap_digest(&hash(
+        RECOVERY_FILEMAP_BYTES
+    )));
     assert!(std::str::from_utf8(RECOVERY_BYTES)
         .unwrap()
         .lines()
@@ -4426,16 +4432,21 @@ fn recovery_comparison() -> Value {
     json!({
         "base_commit":{"sha":RECOVERY_BASE}, "merge_base_commit":{"sha":RECOVERY_BASE},
         "total_commits":1, "commits":[{"sha":HEAD,"parents":[{"sha":RECOVERY_BASE}]}],
-        "files":[{"filename":RECOVERY_WORKFLOW,"status":"added","sha":LATER_HEAD}]
+        "files":[
+            {"filename":RECOVERY_WORKFLOW,"status":"added","sha":LATER_HEAD},
+            {"filename":RECOVERY_FILEMAP,"status":"added","sha":RECOVERY_FILEMAP_BLOB}
+        ]
     })
 }
 
 fn recovery_tree(candidate: bool) -> Value {
     let mut entries = vec![
+        json!({"path":".chrono-harness","mode":"040000","type":"tree","sha":if candidate { TEST_TREE } else { LATER_HEAD }}),
         json!({"path":".github","mode":"040000","type":"tree","sha":if candidate { HEAD } else { BASE }}),
         json!({"path":".github/workflows","mode":"040000","type":"tree","sha":if candidate { LATER_HEAD } else { HEAD }}),
     ];
     for path in [
+        ".chrono-harness/FILEMAP.json",
         TARGET_REGISTRY,
         PROOF_WORKFLOW,
         PUBLISH_WORKFLOW,
@@ -4444,6 +4455,7 @@ fn recovery_tree(candidate: bool) -> Value {
         entries.push(json!({"path":path,"mode":"100644","type":"blob","sha":BASE}));
     }
     if candidate {
+        entries.push(json!({"path":RECOVERY_FILEMAP,"mode":"100644","type":"blob","sha":RECOVERY_FILEMAP_BLOB}));
         entries
             .push(json!({"path":RECOVERY_WORKFLOW,"mode":"100644","type":"blob","sha":LATER_HEAD}));
     }
@@ -4451,68 +4463,183 @@ fn recovery_tree(candidate: bool) -> Value {
 }
 
 #[test]
-fn recovery_requires_a_direct_commit_and_one_exact_workflow() {
+fn recovery_requires_a_direct_commit_with_the_exact_workflow_and_filemap() {
     let delta = json!({"compare":recovery_comparison(),"old":recovery_tree(false),"new":recovery_tree(true)});
-    let check = |data: &Value, bytes: &[u8]| {
+    let verify = |data: &Value, workflow: &[u8], filemap: &[u8]| {
         check_recovery_delta(
             &data["compare"],
             &data["old"],
             &data["new"],
             RECOVERY_BASE,
             HEAD,
-            bytes,
+            workflow,
+            filemap,
         )
     };
-    assert_eq!(check(&delta, RECOVERY_BYTES), Ok(()));
-    let mut changed = RECOVERY_BYTES.to_vec();
-    changed.push(b'\n');
-    assert_eq!(check(&delta, &changed), Err(INVALID_UPGRADE));
-    let mut missing = delta.clone();
-    missing["compare"]["files"][0]
-        .as_object_mut()
+    let check = |data: &Value| verify(data, RECOVERY_BYTES, RECOVERY_FILEMAP_BYTES);
+    assert_eq!(check(&delta), Ok(()));
+    let mut reordered = delta.clone();
+    reordered["compare"]["files"]
+        .as_array_mut()
         .unwrap()
-        .remove("sha");
-    assert_eq!(check(&missing, RECOVERY_BYTES), Err(INVALID_UPGRADE));
+        .reverse();
+    assert_eq!(check(&reordered), Ok(()));
+    reordered["new"]["tree"].as_array_mut().unwrap().reverse();
+    assert_eq!(check(&reordered), Ok(()));
+    // Reordering the entries is valid. Swapping only the referenced blobs is not.
+    reordered["compare"]["files"][0]["sha"] = json!(LATER_HEAD);
+    reordered["compare"]["files"][1]["sha"] = json!(RECOVERY_FILEMAP_BLOB);
+    assert_eq!(check(&reordered), Err(INVALID_UPGRADE));
+
+    let mut workflow = RECOVERY_BYTES.to_vec();
+    workflow.push(b'\n');
+    let mut filemap = RECOVERY_FILEMAP_BYTES.to_vec();
+    filemap.push(b'\n');
+    assert_eq!(
+        verify(&delta, &workflow, RECOVERY_FILEMAP_BYTES),
+        Err(INVALID_UPGRADE)
+    );
+    assert_eq!(
+        verify(&delta, RECOVERY_BYTES, &filemap),
+        Err(INVALID_UPGRADE)
+    );
+
     for (field, wrong) in [
         ("/compare/base_commit/sha", json!(BASE)),
         ("/compare/merge_base_commit/sha", json!(BASE)),
         ("/compare/total_commits", json!(2)),
+        ("/compare/commits", json!([])),
         ("/compare/commits/0/sha", json!(LATER_HEAD)),
         ("/compare/commits/0/parents/0/sha", json!(BASE)),
         (
             "/compare/commits/0/parents",
             json!([{"sha":RECOVERY_BASE},{"sha":BASE}]),
         ),
-        ("/compare/files/0/filename", json!(PROOF_WORKFLOW)),
-        ("/compare/files/0/status", json!("modified")),
-        ("/compare/files/0/sha", json!(BASE)),
+        ("/compare/files", Value::Null),
         ("/old/truncated", json!(true)),
         ("/new/truncated", json!(true)),
-        ("/new/tree/5/sha", json!(LATER_HEAD)),
-        ("/new/tree/6/mode", json!("120000")),
-        ("/new/tree/6/mode", json!("100755")),
-        ("/new/tree/6/type", json!("tree")),
-        ("/new/tree/6/sha", Value::Null),
     ] {
         let mut mutated = delta.clone();
         *mutated.pointer_mut(field).unwrap() = wrong;
+        assert_eq!(check(&mutated), Err(INVALID_UPGRADE), "{field}");
+    }
+    let tree_index = |path: &str| {
+        delta["new"]["tree"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|entry| entry["path"] == path)
+            .unwrap()
+    };
+    // Both trees must retain real parent directories, even when they agree on an invalid shape.
+    for parent in [".chrono-harness", ".github", ".github/workflows"] {
+        let index = tree_index(parent);
+        for side in ["old", "new"] {
+            let mut missing = delta.clone();
+            missing[side]["tree"].as_array_mut().unwrap().remove(index);
+            assert_eq!(check(&missing), Err(INVALID_UPGRADE), "{parent} {side}");
+            for (key, value) in [("mode", "100644"), ("type", "blob")] {
+                let mut bad = delta.clone();
+                bad[side]["tree"][index][key] = json!(value);
+                assert_eq!(check(&bad), Err(INVALID_UPGRADE), "{parent} {side} {key}");
+            }
+        }
+        let mut absent = delta.clone();
+        for side in ["old", "new"] {
+            absent[side]["tree"].as_array_mut().unwrap().remove(index);
+        }
         assert_eq!(
-            check(&mutated, RECOVERY_BYTES),
+            check(&absent),
             Err(INVALID_UPGRADE),
-            "{field}"
+            "{parent} absent from both"
         );
+    }
+
+    for (index, path) in [RECOVERY_WORKFLOW, RECOVERY_FILEMAP]
+        .into_iter()
+        .enumerate()
+    {
+        let row = tree_index(path);
+        let mut missing = delta.clone();
+        missing["compare"]["files"]
+            .as_array_mut()
+            .unwrap()
+            .remove(index);
+        assert_eq!(
+            check(&missing),
+            Err(INVALID_UPGRADE),
+            "compare missing {path}"
+        );
+        missing["new"]["tree"].as_array_mut().unwrap().remove(row);
+        assert_eq!(check(&missing), Err(INVALID_UPGRADE), "both missing {path}");
+        let mut missing_tree = delta.clone();
+        missing_tree["new"]["tree"]
+            .as_array_mut()
+            .unwrap()
+            .remove(row);
+        assert_eq!(
+            check(&missing_tree),
+            Err(INVALID_UPGRADE),
+            "tree missing {path}"
+        );
+
+        let mut no_sha = delta.clone();
+        no_sha["compare"]["files"][index]
+            .as_object_mut()
+            .unwrap()
+            .remove("sha");
+        assert_eq!(check(&no_sha), Err(INVALID_UPGRADE), "no sha for {path}");
+        let mut duplicate = delta.clone();
+        duplicate["compare"]["files"][index] = delta["compare"]["files"][1 - index].clone();
+        assert_eq!(
+            check(&duplicate),
+            Err(INVALID_UPGRADE),
+            "duplicate instead of {path}"
+        );
+        for (key, value) in [
+            ("filename", PROOF_WORKFLOW),
+            ("status", "modified"),
+            ("previous_filename", "renamed"),
+            ("sha", BASE),
+        ] {
+            let mut bad = delta.clone();
+            bad["compare"]["files"][index][key] = json!(value);
+            assert_eq!(check(&bad), Err(INVALID_UPGRADE), "compare {path} {key}");
+        }
+        for (key, value) in [
+            ("mode", json!("120000")),
+            ("mode", json!("100755")),
+            ("type", json!("tree")),
+            ("sha", Value::Null),
+            ("sha", json!(BASE)),
+        ] {
+            let mut bad = delta.clone();
+            bad["new"]["tree"][row][key] = value;
+            assert_eq!(check(&bad), Err(INVALID_UPGRADE), "tree {path} {key}");
+        }
+        for side in ["old", "new"] {
+            let mut bad = delta.clone();
+            bad[side]["tree"]
+                .as_array_mut()
+                .unwrap()
+                .push(delta["new"]["tree"][row].clone());
+            assert_eq!(check(&bad), Err(INVALID_UPGRADE), "extra {side} {path}");
+        }
+    }
+    for path in [".chrono-harness/FILEMAP.json", "Proof.lean"] {
+        let mut changed = delta.clone();
+        changed["new"]["tree"][tree_index(path)]["sha"] = json!(LATER_HEAD);
+        assert_eq!(check(&changed), Err(INVALID_UPGRADE), "{path}");
     }
     for (field, extra) in [
         (
             "/compare/files",
-            json!({"filename":"Proof.lean","status":"modified"}),
+            json!({"filename":"Proof.lean","status":"modified","sha":HEAD}),
         ),
         (
             "/new/tree",
             json!({"path":"Extra.lean","mode":"100644","type":"blob","sha":HEAD}),
         ),
-        ("/new/tree", delta["new"]["tree"][6].clone()),
-        ("/old/tree", delta["new"]["tree"][6].clone()),
     ] {
         let mut mutated = delta.clone();
         mutated
@@ -4521,11 +4648,7 @@ fn recovery_requires_a_direct_commit_and_one_exact_workflow() {
             .as_array_mut()
             .unwrap()
             .push(extra);
-        assert_eq!(
-            check(&mutated, RECOVERY_BYTES),
-            Err(INVALID_UPGRADE),
-            "{field}"
-        );
+        assert_eq!(check(&mutated), Err(INVALID_UPGRADE), "{field}");
     }
 }
 
@@ -4546,22 +4669,35 @@ fn recovery_delta_checks_6285_sized_trees_with_four_readers() {
         after["tree"].as_array_mut().unwrap().push(entry);
     }
     assert_eq!(before["tree"].as_array().unwrap().len(), 674);
-    assert_eq!(after["tree"].as_array().unwrap().len(), 675);
-    let mut tampered = RECOVERY_BYTES.to_vec();
-    tampered[0] ^= 1;
+    assert_eq!(after["tree"].as_array().unwrap().len(), 676);
+    let mut bad_workflow = RECOVERY_BYTES.to_vec();
+    bad_workflow[0] ^= 1;
+    let mut bad_filemap = RECOVERY_FILEMAP_BYTES.to_vec();
+    bad_filemap[0] ^= 1;
     let start = std::sync::Barrier::new(READERS);
     let measure = |reader: usize| {
         let mut times = Vec::with_capacity(ROUNDS);
         start.wait();
         for round in 0..ROUNDS {
-            let (bytes, expected) = if (reader + round).is_multiple_of(2) {
-                (RECOVERY_BYTES, Ok(()))
-            } else {
-                (tampered.as_slice(), Err(INVALID_UPGRADE))
+            let (workflow, filemap, expected) = match (reader + round) % 4 {
+                1 => (
+                    bad_workflow.as_slice(),
+                    RECOVERY_FILEMAP_BYTES,
+                    Err(INVALID_UPGRADE),
+                ),
+                3 => (RECOVERY_BYTES, bad_filemap.as_slice(), Err(INVALID_UPGRADE)),
+                _ => (RECOVERY_BYTES, RECOVERY_FILEMAP_BYTES, Ok(())),
             };
             let begin = std::time::Instant::now();
-            let result =
-                check_recovery_delta(&comparison, &before, &after, RECOVERY_BASE, HEAD, bytes);
+            let result = check_recovery_delta(
+                &comparison,
+                &before,
+                &after,
+                RECOVERY_BASE,
+                HEAD,
+                workflow,
+                filemap,
+            );
             times.push(begin.elapsed());
             assert_eq!(result, expected, "reader={reader} round={round}");
         }
@@ -4580,7 +4716,7 @@ fn recovery_delta_checks_6285_sized_trees_with_four_readers() {
     samples.sort_unstable();
     let p95 = samples[(95 * samples.len()).div_ceil(100) - 1];
     eprintln!(
-        "check_recovery_delta nodes=674/675 readers={READERS} rounds={ROUNDS} correct={} p95_us={}",
+        "check_recovery_delta nodes=674/676 readers={READERS} rounds={ROUNDS} correct={} p95_us={}",
         samples.len(),
         p95.as_micros()
     );
@@ -4753,7 +4889,13 @@ enum RecoveryFault {
     #[default]
     Healthy,
     Fork,
-    WrongBytes,
+    WorkflowOnly,
+    FilemapOnly,
+    WorkflowUnavailable,
+    FilemapUnavailable,
+    WrongWorkflowBytes,
+    WrongFilemapBytes,
+    WrongFilemapMode,
     RegistryChanged,
     WrongAuthor,
     Closed,
@@ -4773,6 +4915,8 @@ enum RecoveryFault {
 struct RecoveryState {
     fault: RecoveryFault,
     downloads: usize,
+    workflow_reads: usize,
+    filemap_reads: usize,
     statuses: Vec<String>,
     merge_writes: usize,
 }
@@ -4891,11 +5035,26 @@ impl RecoveryProvider {
                 }
                 (PROOF_WORKFLOW, RECOVERY_BASE) => self.checker.clone().into_response(),
                 (RECOVERY_WORKFLOW, HEAD) => {
+                    state.workflow_reads += 1;
+                    if fault == WorkflowUnavailable {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
                     let mut workflow = RECOVERY_BYTES.to_vec();
-                    if fault == WrongBytes {
+                    if fault == WrongWorkflowBytes {
                         workflow.push(b'\n');
                     }
                     workflow.into_response()
+                }
+                (RECOVERY_FILEMAP, HEAD) => {
+                    state.filemap_reads += 1;
+                    if fault == FilemapUnavailable {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    let mut filemap = RECOVERY_FILEMAP_BYTES.to_vec();
+                    if fault == WrongFilemapBytes {
+                        filemap.push(b'\n');
+                    }
+                    filemap.into_response()
                 }
                 _ => panic!("unexpected raw request {}", request.uri),
             };
@@ -4953,7 +5112,15 @@ impl RecoveryProvider {
             }
             path if path == format!("/compare/{RECOVERY_BASE}...{HEAD}") => {
                 assert_eq!(query, Some("per_page=1"));
-                recovery_comparison()
+                let mut comparison = recovery_comparison();
+                let files = comparison["files"].as_array_mut().unwrap();
+                files.reverse();
+                match fault {
+                    WorkflowOnly => files.retain(|file| file["filename"] == RECOVERY_WORKFLOW),
+                    FilemapOnly => files.retain(|file| file["filename"] == RECOVERY_FILEMAP),
+                    _ => {}
+                }
+                comparison
             }
             path if path == format!("/compare/{SOLUTION_BASE}...{RECOVERY_BASE}") => {
                 assert_eq!(query, Some("per_page=100&page=1"));
@@ -4969,7 +5136,17 @@ impl RecoveryProvider {
                 assert_eq!(query, Some("recursive=1"));
                 let revision = path.strip_prefix("/git/trees/").unwrap();
                 assert!(matches!(revision, RECOVERY_BASE | HEAD));
-                recovery_tree(revision == HEAD)
+                let mut tree = recovery_tree(revision == HEAD);
+                if fault == WrongFilemapMode && revision == HEAD {
+                    let file = tree["tree"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|row| row["path"] == RECOVERY_FILEMAP)
+                        .unwrap();
+                    file["mode"] = json!("120000");
+                }
+                tree
             }
             path if path == format!("/git/commits/{HEAD}") => json!({
                 "sha":HEAD, "tree":{"sha":TEST_TREE},
@@ -5185,8 +5362,18 @@ async fn reviewer_recovers_one_workflow_and_confirms_the_protected_merge() {
         Some(INVALID_UPGRADE)
     );
     let run = maintenance.fetch_run(&access).await.unwrap();
+    let raw_reads = || {
+        let state = provider.state.lock().unwrap();
+        (state.workflow_reads, state.filemap_reads)
+    };
     for (fault, reason) in [
-        (WrongBytes, INVALID_UPGRADE),
+        (WorkflowOnly, INVALID_UPGRADE),
+        (FilemapOnly, INVALID_UPGRADE),
+        (WorkflowUnavailable, "topic_workflow_unavailable"),
+        (FilemapUnavailable, "topic_workflow_unavailable"),
+        (WrongWorkflowBytes, INVALID_UPGRADE),
+        (WrongFilemapBytes, INVALID_UPGRADE),
+        (WrongFilemapMode, INVALID_UPGRADE),
         (RegistryChanged, INVALID_UPGRADE),
         (WrongAuthor, "canonical_pull_request_mismatch"),
         (Closed, "merge_candidate_stale"),
@@ -5198,6 +5385,7 @@ async fn reviewer_recovers_one_workflow_and_confirms_the_protected_merge() {
         (ReadOnly, "proof_author_or_write_access_required"),
     ] {
         set_fault(fault);
+        let prior_reads = raw_reads();
         assert_eq!(
             Box::pin(maintenance.verify_receipt(&app, &access, &run))
                 .await
@@ -5205,6 +5393,9 @@ async fn reviewer_recovers_one_workflow_and_confirms_the_protected_merge() {
             Some(reason),
             "{fault:?}"
         );
+        if matches!(fault, WorkflowOnly | FilemapOnly) {
+            assert_eq!(raw_reads(), prior_reads, "{fault:?}");
+        }
     }
 
     set_fault(Healthy);
@@ -5230,6 +5421,7 @@ async fn reviewer_recovers_one_workflow_and_confirms_the_protected_merge() {
         output
     };
     let initial_downloads = provider.state.lock().unwrap().downloads;
+    let (workflow_reads, filemap_reads) = raw_reads();
     assert_eq!(
         post("replay", &reviewer, 200).await["status"],
         POLICY_UPGRADE
@@ -5316,6 +5508,8 @@ async fn reviewer_recovers_one_workflow_and_confirms_the_protected_merge() {
         let state = provider.state.lock().unwrap();
         assert_eq!(state.merge_writes, 1);
         assert_eq!(state.downloads, initial_downloads + 1);
+        assert_eq!(state.workflow_reads, workflow_reads + 1);
+        assert_eq!(state.filemap_reads, filemap_reads + 1);
         assert_eq!(state.statuses, [TEST_CANDIDATE, HEAD]);
     }
     stop.send(()).unwrap();

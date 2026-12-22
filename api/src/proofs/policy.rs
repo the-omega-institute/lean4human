@@ -1227,19 +1227,36 @@ pub(crate) fn recovery_workflow_digest(digest: &str) -> bool {
     )
 }
 
-/// The provider comparison must agree with the complete pair of Git trees.
+/// Only the reviewed downstream registration for the recovery workflow is admitted.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (direct_commit && single_addition && regular_blob && other_entries_unchanged
-        && digest_matches),
+    allowed == (digest.spec_bytes() == "8e93dcd9284a7a1b968a8d3ed1ea9d327bdff04e3ba97e34959f8951e6dc46b8".spec_bytes()),
+))]
+pub(crate) fn recovery_filemap_digest(digest: &str) -> bool {
+    same_text(
+        digest,
+        "8e93dcd9284a7a1b968a8d3ed1ea9d327bdff04e3ba97e34959f8951e6dc46b8",
+    )
+}
+
+/// Both ordinary file additions must match their own comparison entries and pinned bytes.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (direct_commit && workflow_added && filemap_added && other_entries_unchanged
+        && workflow_digest_matches && filemap_digest_matches),
 ))]
 pub(crate) fn recovery_delta(
     direct_commit: bool,
-    single_addition: bool,
-    regular_blob: bool,
+    workflow_added: bool,
+    filemap_added: bool,
     other_entries_unchanged: bool,
-    digest_matches: bool,
+    workflow_digest_matches: bool,
+    filemap_digest_matches: bool,
 ) -> bool {
-    direct_commit && single_addition && regular_blob && other_entries_unchanged && digest_matches
+    direct_commit
+        && workflow_added
+        && filemap_added
+        && other_entries_unchanged
+        && workflow_digest_matches
+        && filemap_digest_matches
 }
 
 /// A recovery receipt cannot migrate the checker or double as a template authorization.
