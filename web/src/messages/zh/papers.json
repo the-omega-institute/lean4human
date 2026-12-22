@@ -382,6 +382,8 @@
   "atlasProofState": "证明状态",
   "atlasCollected": "收录时间",
   "atlasProgress": "进展更新时间",
+  "atlasSolver": "公开解题账号",
+  "atlasVerified": "回执验证时间",
   "atlasMatchedProblems": "匹配的公开题目",
   "atlasOpenWork": "打开作品",
   "atlasProblemUnit": "题",

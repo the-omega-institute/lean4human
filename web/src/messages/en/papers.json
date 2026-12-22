@@ -382,6 +382,8 @@
   "atlasProofState": "Proof state",
   "atlasCollected": "Collected",
   "atlasProgress": "Progress updated",
+  "atlasSolver": "Public solver account",
+  "atlasVerified": "Receipt verified",
   "atlasMatchedProblems": "Matched public problems",
   "atlasOpenWork": "Open this work",
   "atlasProblemUnit": "problems",
