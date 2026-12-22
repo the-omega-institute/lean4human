@@ -93,6 +93,7 @@ export function WorkKnowledgeGraph({ items, title, locale, copy, sourceNote, rou
   const [hovered, setHovered] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState<string | null>(null)
   const [focusWithin, setFocusWithin] = useState(false)
+  const [zoom, setZoom] = useState(1)
   const nodeRefs = useRef(new Map<string, SVGGElement>())
 
   const counts = useMemo(() => countGraphItems(items), [items])
@@ -154,9 +155,15 @@ export function WorkKnowledgeGraph({ items, title, locale, copy, sourceNote, rou
     </div>
     {layout.mode === 'cluster' && <p className="kg-note">{copy.graphCluster}</p>}
 
+    <div className="kg-zoom" role="group" aria-label={copy.graphZoomLabel}>
+      <button type="button" onClick={() => setZoom(value => Math.max(.75, round(value - .1)))} disabled={zoom <= .75}>{copy.graphZoomOut}</button>
+      <span aria-live="polite">{Math.round(zoom * 100)}%</span>
+      <button type="button" onClick={() => setZoom(value => Math.min(1.5, round(value + .1)))} disabled={zoom >= 1.5}>{copy.graphZoomIn}</button>
+      <button type="button" onClick={() => setZoom(1)} disabled={zoom === 1}>{copy.graphZoomReset}</button>
+    </div>
     <div className="kg-stage">
       <div className="kg-figure">
-        <svg viewBox={`${-graphView.half} ${-graphView.half} ${graphView.half * 2} ${graphView.half * 2}`} role="group"
+        <svg style={{ transform: `scale(${zoom})` }} viewBox={`${-graphView.half} ${-graphView.half} ${graphView.half * 2} ${graphView.half * 2}`} role="group"
           aria-label={copy.graphChart.replace('{title}', title).replace('{count}', number.format(layout.nodes.length))}
           data-mode={layout.mode} data-focus={chain ? true : undefined}>
           <defs>

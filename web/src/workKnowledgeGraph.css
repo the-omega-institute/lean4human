@@ -57,6 +57,10 @@
 }
 
 .kg-stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start; }
+.kg-zoom { display: flex; align-items: center; justify-content: flex-end; gap: .35rem; }
+.kg-zoom button { min-height: 2.25rem; padding: .35rem .6rem; border: 1px solid var(--line); background: var(--panel); color: var(--fg); cursor: pointer; font: 600 .8rem/1.1 var(--font); }
+.kg-zoom button:disabled { opacity: .45; cursor: default; }
+.kg-zoom span { min-width: 3.5rem; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
 @media (min-width: 960px) {
   .kg-stage { grid-template-columns: minmax(0, 1fr) 18rem; }
 }
@@ -97,6 +101,7 @@
 .kg [data-edge="derived"] > .kg-shape { fill: var(--node); stroke: none; }
 .kg [data-status="admission"] > .kg-shape, .kg-shape[data-status="admission"] { fill: none; stroke-dasharray: 3 2.5; }
 .kg :is([data-status="failed"], [data-status="preparation-failed"], [data-status="deleted"]) > .kg-shape { fill: none; stroke-width: 2.5; }
+.kg .kg-node[data-edge="local"] { --node: var(--edge-local); }
 .kg-label { fill: var(--muted); font: 500 13px var(--font); pointer-events: none; }
 .kg-node[data-active] .kg-label { fill: var(--fg); }
 @container (max-width: 480px) {
@@ -156,4 +161,8 @@
 @media (prefers-reduced-motion: reduce) {
   .kg-core-glow, .kg-link { animation: none !important; }
   .kg-node, .kg-link { transition: none; }
+}
+@media (forced-colors: active) {
+  .kg-tabs button, .kg-zoom button { border: 2px solid ButtonText; }
+  .kg-node:focus-visible .kg-focus { stroke: Highlight; }
 }

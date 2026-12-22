@@ -2,6 +2,10 @@
   "schema_version": 2,
   "status": "active",
   "files": [
+    {"path": "web/src/KnowledgeAtlas.tsx", "owner": "web", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "runtime-input", "to": "file:web/src/PaperDirectory.tsx"}, {"kind": "runtime-input", "to": "file:web/src/paperDiscoveryModel.ts"}, {"kind": "runtime-input", "to": "file:web/src/paperAtlasModel.ts"}]},
+    {"path": "web/src/knowledgeAtlas.css", "owner": "web", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "runtime-input", "to": "file:web/src/KnowledgeAtlas.tsx"}]},
+    {"path": "web/src/paperAtlasModel.ts", "owner": "web", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "file:web/src/KnowledgeAtlas.tsx"}, {"kind": "runtime-input", "to": "file:web/src/paperAtlasModel.test.ts"}]},
+    {"path": "web/src/paperAtlasModel.test.ts", "owner": "web-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "docs/reliability-lab.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "api/src/papers/files/cdn.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "file:api/src/papers/files.rs"}]},
     {"path": "api/src/papers/files.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "runtime-input", "to": "file:api/src/papers.rs"}, {"kind": "runtime-input", "to": "file:api/src/papers/tree/review.rs"}, {"kind": "runtime-input", "to": "file:api/src/papers/works/tree.rs"}]},

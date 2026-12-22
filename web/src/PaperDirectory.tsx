@@ -18,6 +18,7 @@ import type { Locale } from './locale'
 import { ShareHonorBar } from './ShareHonorBar'
 import { buildPaperWorkTrophySubject } from './trophyCard'
 import { WorkKnowledgeGraph } from './WorkKnowledgeGraph'
+import { KnowledgeAtlas } from './KnowledgeAtlas'
 import { workGraph } from './workKnowledgeGraphModel'
 import { usePaperRefresh } from './usePaperRefresh'
 import { PaperUpdates } from './PaperUpdates'
@@ -207,6 +208,10 @@ export function WorkCatalog({ route, locale, copy, subject }: Props & { route: R
   const author = fields.get('authorId')
   const updates = advanced && <PaperUpdates route={route} locale={locale} copy={copy} subject={subject}/>
   if(panel==='updates' || panel==='following') return updates
+  if(panel==='atlas') return <>
+    <DiscoverySearch route={route} locale={locale} copy={copy}/>
+    <KnowledgeAtlas locale={locale} copy={copy} />
+  </>
   const path = advanced ? discoveryUrl(route,locale) : '/api/v1/paper-works?' + params
   return <>
     {advanced ? <>
@@ -222,7 +227,10 @@ export function WorkCatalog({ route, locale, copy, subject }: Props & { route: R
         <button type="submit" className="primary-button">{copy.searchButton}</button>
       </div>
     </form>
-    <a className="discovery-entry" href={directoryHref(locale,{view:'works',q:route.q,discovery:''})}>{copy.discoverTitle} <ArrowRight size={16}/></a>
+    <div className="discovery-entry">
+      <a href={directoryHref(locale,{view:'works',q:route.q,discovery:''})}>{copy.discoverTitle} <ArrowRight size={16}/></a>
+      <a href={directoryHref(locale,{view:'works',q:route.q,discovery:'panel=atlas'})}>{copy.atlasEntry} <ArrowRight size={16}/></a>
+    </div>
     <ReviewActivity locale={locale} copy={copy} />
     <ProgressStrip locale={locale} copy={copy} />
     </>}
