@@ -865,7 +865,7 @@ impl ProofAccess<'_> {
         expect_status(response, StatusCode::CREATED, code).await
     }
 
-    // verus-boundary 9c9071593105236b15b4328ac2d8fa0fc7a3af68beb37ed39a112732e040c25e Rechecks the live rulesets before constructing the merge request pinned to its expected proof head.
+    // verus-boundary 4a57ed1586c66e92ed1844edc4a599769c5aad4e5d7e8d3faafaacc1054a1025 Rechecks the live rulesets before constructing the merge request pinned to its expected proof head.
     pub(crate) async fn prepare_guarded_merge(
         &self,
         installation: &str,
@@ -873,7 +873,7 @@ impl ProofAccess<'_> {
         number: u64,
         revisions: (&str, &str),
         status_url: &str,
-        official_upgrade: bool,
+        workflow_change: bool,
     ) -> Result<RequestBuilder, Failure> {
         let (repository, slug) = topic;
         let (base, head) = revisions;
@@ -898,14 +898,7 @@ impl ProofAccess<'_> {
             .await?;
         let prefix = format!("repos/{slug}");
         let pull_path = format!("{prefix}/pulls/{number}");
-        self.proof_status(
-            installation,
-            repository,
-            &format!("{prefix}/statuses/{head}"),
-            status_url,
-        )
-        .await?;
-        let permissions = if official_upgrade {
+        let permissions = if workflow_change {
             json!({"contents":"write","workflows":"write"})
         } else {
             json!({"contents":"write"})
@@ -929,6 +922,14 @@ impl ProofAccess<'_> {
         {
             return Err(conflict.into());
         }
+        // Do not leave a green head when write access or the final PR read fails.
+        self.proof_status(
+            installation,
+            repository,
+            &format!("{prefix}/statuses/{head}"),
+            status_url,
+        )
+        .await?;
         Ok(self
             .github
             .request(Method::PUT, &format!("{pull_path}/merge"))

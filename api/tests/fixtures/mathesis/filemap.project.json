@@ -1,0 +1,32 @@
+{
+  "files": [
+    {
+      "path": ".chrono-harness/filemap.project.json",
+      "owner": "maintenance",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {"kind": "runtime-input", "to": "file:tools/ci/harness_check.py"},
+        {"kind": "test-execution", "to": "test:filemap-inventory"}
+      ],
+      "verification": {"role": "data", "roots": []}
+    },
+    {
+      "path": ".github/workflows/paper-proof-recovery.yml",
+      "owner": "verification",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {"kind": "test-execution", "to": "test:tbook"},
+        {"kind": "test-execution", "to": "test:filemap-inventory"},
+        {"kind": "test-execution", "to": "test:paper-policy-tests"}
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {"path": ".chrono-harness/verification/filemap_inventory.rs", "operation": "verify.filemap-inventory"}
+        ]
+      }
+    }
+  ]
+}
