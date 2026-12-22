@@ -2736,11 +2736,8 @@ mod tests {
         .unwrap();
         let mut registry = contract["registry"].clone();
         let revision = registry["harness_revision"].as_str().unwrap();
-        assert_eq!(revision, super::COMPILER_CHECKER);
-        let previous = super::paper_policy(super::GENERATED_PROOF_CHECKER).unwrap();
+        assert_eq!(revision, super::SERIALIZED_PUBLISHER);
         let policy = super::paper_policy(revision).unwrap();
-        assert_ne!(previous.proof_digest, policy.proof_digest);
-        assert_ne!(previous.publish_digest, policy.publish_digest);
         assert!(super::supports_site_review(&registry));
         assert_eq!(contract["proofSha256"], policy.proof_digest);
         assert_eq!(contract["publishSha256"], policy.publish_digest);
@@ -2751,12 +2748,17 @@ mod tests {
             super::workspace_registry(&bytes, super::TEMPLATE, "main").unwrap(),
             registry
         );
-        registry["harness_revision"] = json!(previous.checker);
-        let bytes = serde_json::to_vec(&registry).unwrap();
-        assert_eq!(
-            super::workspace_registry(&bytes, super::TEMPLATE, "main").unwrap(),
-            registry
-        );
+        for checker in [super::COMPILER_CHECKER, super::GENERATED_PROOF_CHECKER] {
+            let previous = super::paper_policy(checker).unwrap();
+            assert_ne!(previous.proof_digest, policy.proof_digest);
+            assert_ne!(previous.publish_digest, policy.publish_digest);
+            registry["harness_revision"] = json!(checker);
+            let bytes = serde_json::to_vec(&registry).unwrap();
+            assert_eq!(
+                super::workspace_registry(&bytes, super::TEMPLATE, "main").unwrap(),
+                registry
+            );
+        }
         registry["harness_revision"] = json!("a".repeat(40));
         let bytes = serde_json::to_vec(&registry).unwrap();
         assert!(super::workspace_registry(&bytes, super::TEMPLATE, "main").is_err());
