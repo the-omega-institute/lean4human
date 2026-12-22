@@ -14,6 +14,18 @@ type Copy = Record<string, string>
 type Settings = Parameters<typeof saveOrganizationSettings>[1]
 type SaveSettings = (change: Settings) => void
 
+function MembershipLink({ copy }: { copy: Copy }) {
+  return <a className="honors-cta" href="https://nyxid.ai/orgs" target="_blank" rel="noopener noreferrer">
+    {copy.createOrJoin} <ArrowUpRight size={15} aria-hidden="true" />
+  </a>
+}
+
+export function AffiliationLink({ locale }: { locale: Locale }) {
+  return <a className="honors-cta" href={pageHref(locale, 'account') + '#research-affiliation'}>
+    {messages(locale, 'organizations').setAffiliation} <ArrowRight size={15} aria-hidden="true" />
+  </a>
+}
+
 function PublicationSettings({ organization, save, copy }: {
   organization: Affiliation['organizations'][number]; save: SaveSettings; copy: Copy
 }) {
@@ -137,8 +149,10 @@ export function AccountOrganization({ locale, subject, refreshSession }: {
   }
   const failed = notice && notice !== 'saved'
   return <section className="account-card" aria-labelledby="research-affiliation">
-    <h2 id="research-affiliation"><Building2 aria-hidden="true" />{copy.mine}</h2>
+    <h2 id="research-affiliation" tabIndex={-1}><Building2 aria-hidden="true" />{copy.mine}</h2>
     <div className="account-body">
+      <MembershipLink copy={copy} />
+      <p>{copy.invitation}</p>
       {notice && <p role={failed ? 'alert' : 'status'}>{copy[notice]}</p>}
       {current ? <AffiliationEditor current={current} save={save} busy={busy} reload={reload} locale={locale} />
         : failed ? <button className="secondary-button" onClick={() => { setNotice(''); reload() }}>
@@ -384,6 +398,11 @@ export function ResearchOrganizations({ locale, id, ranking, search }: {
         </h1>
         {!ranking && <a href={pageHref(locale, 'research-organizations/leaderboard')}><Trophy size={16} aria-hidden="true" />{copy.ranking}</a>}
       </div>
+      <div className="org-actions">
+        <MembershipLink copy={copy} />
+        <AffiliationLink locale={locale} />
+      </div>
+      <p className="org-invitation">{copy.invitation}</p>
     </header>
     {result === undefined ? <p role="status">{copy.loading}</p>
       : result === null ? <p role="status">{copy.missing}</p>

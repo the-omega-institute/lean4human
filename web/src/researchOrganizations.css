@@ -28,6 +28,11 @@
   display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap;
 }
 .org-heading > div { margin-top: 10px; }
+.org-heading .org-actions { font-size: .9375rem; }
+.org-actions .honors-cta { margin-top: 0; }
+.org-actions svg { flex-shrink: 0; }
+.org-invitation { color: var(--muted); font-size: .875rem; line-height: 1.5; }
+#research-affiliation { scroll-margin-top: 6rem; }
 .org-heading h1 { font: 650 2rem/1.18 var(--heading-font); letter-spacing: 0; flex: 1 1 50%; }
 .org-heading div > a, .org-meta a, .org-meta button, .org-pager a, .org-filters a, .org-results a, .org-proof > a:last-child {
   display: inline-flex; align-items: center; gap: 6px; color: var(--text-accent);
