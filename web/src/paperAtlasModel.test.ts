@@ -17,4 +17,5 @@ test('atlasPoint is deterministic and keeps points in the canvas', () => {
   assert.deepEqual(atlasPoint(0), { x: 8, y: 12 })
   assert.deepEqual(atlasPoint(5), { x: 92, y: 12 })
   assert.deepEqual(atlasPoint(6), { x: 8, y: 34 })
+  assert.deepEqual(atlasPoint(3, 3, 2), { x: 8, y: 88 })
 })

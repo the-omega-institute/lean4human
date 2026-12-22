@@ -65,7 +65,7 @@
 @media (min-width: 960px) {
   .kg-stage { grid-template-columns: minmax(0, 1fr) 18rem; }
 }
-.kg-figure { container-type: inline-size; min-width: 0; }
+.kg-figure { container-type: inline-size; min-width: 0; overflow: auto; }
 .kg-figure svg { display: block; width: 100%; max-width: 42rem; height: auto; margin-inline: auto; transform-box: fill-box; transform-origin: center; }
 
 .kg-dial { fill: none; stroke: color-mix(in srgb, var(--text-accent) 20%, transparent); }
@@ -102,7 +102,6 @@
 .kg [data-edge="derived"] > .kg-shape { fill: var(--node); stroke: none; }
 .kg [data-status="admission"] > .kg-shape, .kg-shape[data-status="admission"] { fill: none; stroke-dasharray: 3 2.5; }
 .kg :is([data-status="failed"], [data-status="preparation-failed"], [data-status="deleted"]) > .kg-shape { fill: none; stroke-width: 2.5; }
-.kg .kg-node[data-edge="local"] { --node: var(--edge-local); }
 .kg-label { fill: var(--muted); font: 500 13px var(--font); pointer-events: none; }
 .kg-node[data-active] .kg-label { fill: var(--fg); }
 @container (max-width: 480px) {

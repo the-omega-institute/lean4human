@@ -11,7 +11,10 @@ export function atlasMatchesStatus(work: Pick<DiscoveryWork, 'problemCounts'>, s
   return status === 'all' || work.problemCounts[status] > 0
 }
 
-export function atlasPoint(index: number, columns = 6) {
+export function atlasPoint(index: number, columns = 6, rows?: number) {
   const safeColumns = Math.max(1, Math.floor(columns))
-  return { x: 8 + (index % safeColumns) * (84 / Math.max(1, safeColumns - 1)), y: 12 + Math.floor(index / safeColumns) * 22 }
+  const row = Math.floor(index / safeColumns)
+  const safeRows = rows && rows > 1 ? Math.floor(rows) : 0
+  const y = safeRows ? 12 + row * (76 / (safeRows - 1)) : 12 + row * 22
+  return { x: 8 + (index % safeColumns) * (84 / Math.max(1, safeColumns - 1)), y }
 }
