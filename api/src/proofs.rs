@@ -874,9 +874,10 @@ fn repository_rows(
         .limit(2)
 }
 
-// verus-boundary 93c87f87b2e80d1025429b7ada2d7486ce74b0c62ab09f8414885543f757e617 Opens the indexed MongoDB collection and reads the cursor, reporting an ambiguous registration on a second match.
+// verus-boundary b6525c7e774ec63e572ce9595bdd66b64c6bcf14f658eceb1f6b5a5670bd90c1 Opens the indexed MongoDB collection and reads the cursor, reporting an ambiguous registration on a second match.
 async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>> {
-    let mut rows = repository_rows(app.store.problems().await?, repository).await?;
+    let problems = receipt_storage(app.store.problems()).await??;
+    let mut rows = repository_rows(problems, repository).await?;
     let first = rows.try_next().await?;
     if first.is_some() && rows.try_next().await?.is_some() {
         return Err(BAD_REGISTRY);
@@ -885,7 +886,7 @@ async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>
 }
 
 /// Record identity only. A target, verdict and claim budget do not exist yet.
-// verus-boundary 116042649b2a3506f22d6de1b9c76dd3ae7f683b81b367fb989ef7227346a4dc Conditionally persists the signed identifiers against the MongoDB publisher checkpoint after early_binding.
+// verus-boundary 3ab671e7c95ab91f3e1656dea4cdd5c13c5bf7ea6b7e5b03d6b0768d19ea96c7 Conditionally persists the signed identifiers against the MongoDB publisher checkpoint after early_binding.
 async fn hold_early_run(
     app: &App,
     repository: u64,
@@ -933,6 +934,19 @@ async fn hold_early_run(
         "publicationCommitSha":commit, "runId":run.id.to_string(),
         "runAttempt":run.run_attempt, "workflowId":run.workflow_id.to_string(),
     };
+    // Create the locator first. Only a ready publication can retire it, and
+    // ready excludes the conditional append below. A crash between writes
+    // leaves at most one empty locator and cannot acknowledge a lost event.
+    let id = problem.get_object_id("_id").map_err(|_| BAD_REGISTRY)?;
+    app.store
+        .proof_attempts()
+        .await?
+        .update_one(
+            doc! {"_id": id},
+            doc! {"$setOnInsert": {"earlyPublication":true}},
+        )
+        .upsert(true)
+        .await?;
     filter.extend(doc! {
         "_id": problem.get("_id"), "problemId":problem_id,
         "repository.installationId":installed, "repository.publicationCommitSha":commit,
@@ -965,26 +979,26 @@ async fn hold_early_run(
     Ok(false)
 }
 
-/// Recover a bounded number of pending runs per pass. The sparse index also
-/// skips empty arrays left after the last handoff.
-// verus-boundary 3af65481c2b7672905aca93c27e2e7356a5b9ac5b35d2ef382e4d78d9654258f Reads the indexed MongoDB backlog and acknowledges each durable inbox transfer on the original row.
+/// The inbox primary key separates publication locators (ObjectId) from
+/// attempts (strings). Only fetch ready rows referenced by a locator.
+// verus-boundary 13ca7e44ae9d4f579a4aa76448d8c97a18626c020c6a436a97e11988912af09b Reads the indexed MongoDB backlog and acknowledges each durable inbox transfer on the original row.
 async fn handoff_early_runs(app: &App) -> Result<()> {
     let problems = app.store.problems().await?;
-    let mut filter = problems::ready();
-    filter.insert("pendingProofRuns.runId", doc! {"$exists":true});
-    let mut rows = problems
-        .find(filter)
-        .projection(doc! {
-            "pendingProofRuns":1, "problemId":1, "repository":1, "target":1
-        })
-        .hint(Hint::Keys(doc! {"pendingProofRuns.runId":1}))
+    let inbox = app.store.proof_attempts().await?;
+    let mut rows = inbox
+        .aggregate([
+            doc! {"$match":{"_id":{"$type":"objectId"}, "earlyPublication":true}},
+            doc! {"$lookup":{"from":store::PROBLEMS,"localField":"_id","foreignField":"_id","as":"publication"}},
+            doc! {"$unwind":"$publication"},
+            doc! {"$replaceWith":"$publication"},
+            doc! {"$match":problems::ready()},
+            doc! {"$project":{"pendingProofRuns":1, "problemId":1, "repository":1, "target":1}},
+        ])
+        .hint(Hint::Keys(doc! {"_id":1}))
         .await?;
     let mut transferred = 0;
     while let Some(row) = rows.try_next().await? {
-        for item in row
-            .get_array("pendingProofRuns")
-            .map_err(|_| BAD_REGISTRY)?
-        {
+        for item in row.get_array("pendingProofRuns").into_iter().flatten() {
             let Some(saved) = item.as_document() else {
                 tracing::error!(event = "invalid_pending_proof");
                 continue;
@@ -1022,6 +1036,17 @@ async fn handoff_early_runs(app: &App) -> Result<()> {
             if transferred == RECEIPT_BATCH_SIZE {
                 return Ok(());
             }
+        }
+        let id = row.get_object_id("_id").map_err(|_| BAD_REGISTRY)?;
+        if problems
+            .find_one(doc! {"_id":id, "stage":"ready", "pendingProofRuns.0":{"$exists":false}})
+            .projection(doc! {"_id":1})
+            .await?
+            .is_some()
+        {
+            inbox
+                .delete_one(doc! {"_id":id, "earlyPublication":true})
+                .await?;
         }
     }
     Ok(())
