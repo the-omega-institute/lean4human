@@ -449,6 +449,14 @@ mod namespace_tests {
         )
         .await;
         let redis = apps[0].public_stats.redis().unwrap();
+        // Finish the per-process tag migration inventory before measuring
+        // steady-state taxonomy reads. It is a separate MongoDB aggregate.
+        for app in &apps {
+            app.public_problems
+                .tagged_collection(&app.store)
+                .await
+                .unwrap();
+        }
         db.run_command(doc! {
             "profile": 2,
             "filter": {"command.aggregate": "proofProblems"}
@@ -467,8 +475,11 @@ mod namespace_tests {
         first.unwrap();
         second.unwrap();
         third.unwrap();
+        let shared = redis.latest(FeedKind::Taxonomy).await.unwrap().unwrap();
+        let version = (shared.epoch, shared.revision);
         for (replica, app) in replicas.iter_mut().zip(&apps) {
             replica.sync(app, &redis, FeedKind::Taxonomy).await.unwrap();
+            assert_eq!(replica.installed.as_ref(), Some(&version));
         }
         let aggregates = db
             .collection::<Document>("system.profile")

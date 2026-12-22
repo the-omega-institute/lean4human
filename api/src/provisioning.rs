@@ -943,7 +943,7 @@ impl ProblemProvisioner {
             .await
     }
 
-    // verus-boundary 55b74f3b3391475dd307cc7c7b5a921ba974d34aec002fe5e53109672b0b3848 Reads the indexed MongoDB inbox and server time and acknowledges events after the provider handlers finish.
+    // verus-boundary fb96adb29ae06472525b4655f5874dcc1663a0d3458b4b93ba9d2fbc426d55ac Reads the indexed MongoDB inbox and server time and acknowledges events after the provider handlers finish.
     async fn process_pending_publishers(&self, app: &crate::App) -> Result<(), ResumeError> {
         let Some(github) = &self.github else {
             return Ok(());
@@ -1034,9 +1034,9 @@ impl ProblemProvisioner {
                     } else if snapshot.skipped_review {
                         publisher.wake_skipped_review(github, &snapshot).await
                     } else {
-                        publisher
-                            .verify(github, &snapshot, saved, &publication)
-                            .await?
+                        // The publisher task also retains its lease and timeout
+                        // futures. Keep the full provider readback off its stack.
+                        Box::pin(publisher.verify(github, &snapshot, saved, &publication)).await?
                     };
                     if publisher_retry_at().is_some() {
                         // Keep the original signed event for verification after the reset.
