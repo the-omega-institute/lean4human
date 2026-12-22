@@ -48,6 +48,28 @@ const TARGET_REGISTRY: &str = "lean/targets.json";
 const RECOVERY_WORKFLOW: &str = ".github/workflows/paper-proof-recovery.yml";
 const RECOVERY_FILEMAP: &str = ".chrono-harness/filemap.project.json";
 const RECOVERY_PUBLISHER: &str = "d832787af26e4f2ea4a262b93ab60abdcec4e8cf";
+// The registered Mathesis 0.8.11 -> 0.8.13 update in the reviewed 6285 tree.
+const RECOVERY_LAYER_FILES: [&str; 8] = [
+    "docs/layer-mathesis/CHANGELOG.md",
+    "docs/layer-mathesis/LAYOUT.md",
+    "docs/layer-mathesis/native/Cargo.lock",
+    "docs/layer-mathesis/native/Cargo.toml",
+    "docs/layer-mathesis/native/src/layout.rs",
+    "docs/layer-mathesis/native/tests/paper_policy.rs",
+    "template.d/mathesis.manifest.json",
+    "template.d/mathesis.toml",
+];
+const RECOVERY_PARENTS: [&str; 9] = [
+    ".chrono-harness",
+    ".github",
+    ".github/workflows",
+    "docs",
+    "docs/layer-mathesis",
+    "docs/layer-mathesis/native",
+    "docs/layer-mathesis/native/src",
+    "docs/layer-mathesis/native/tests",
+    "template.d",
+];
 const UPLOAD_STEP: &str = "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
 const SOURCE_QUERY: &str = r#"
 query($suite:ID!) {
@@ -1127,7 +1149,7 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary 485d911402a5dccc2299f9158f84ab30a6e252e994ee43c529c36ce5ce70b682 Checks the GitHub merge candidate, parent commits, protected base, current pull and contributor permission.
+    // verus-boundary cc440820c1c9bbb94971c8d20ba119f90b8abe7d9bce53bc04f55bd9b46c91b4 Checks the GitHub candidate and head commits, recovery tree, protected base, pull and contributor permission.
     pub(super) async fn current_merge_candidate(
         &self,
         app: &App,
@@ -1155,14 +1177,12 @@ impl Attempt<'_> {
             json::<Value>(access.request(Method::GET, &format!("{prefix}/git/commits/{head}"))),
         )?;
         check_candidate(&candidate, &head_commit, base, head, merge)?;
+        if *recovery && !recovery_head(&head_commit["parents"], &head_commit["tree"], base) {
+            return Err("merge_candidate_mismatch");
+        }
         // A parent edge on the authenticated head proves ancestry. Otherwise
         // use GitHub's merge-base decision for indirect or missing history.
         let parents = head_commit["parents"].as_array();
-        if *recovery
-            && !matches!(parents.map(Vec::as_slice), Some([parent]) if parent["sha"] == base)
-        {
-            return Err("merge_candidate_mismatch");
-        }
         if !policy::direct_merge_ancestry(
             head_commit["sha"] == head,
             parents.is_some_and(|rows| rows.iter().any(|parent| parent["sha"] == base)),
@@ -1199,7 +1219,7 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary 382007816da74d432ed5ad71bc3c07cad0c8a5aedceaf2b7555596532f6f22b7 Retrieves GitHub merge and ancestry records and checks the candidate against the captured base and head.
+    // verus-boundary 263ea9f7bec3300d22ab63c304ffc6f789195aed88e0c5f0cce84b897ee9e934 Reads GitHub merge and ancestry records and verifies the landed tree against the head and the recovery pin when applicable.
     pub(super) async fn landed_merge(
         &self,
         access: &ProofAccess<'_>,
@@ -1248,6 +1268,9 @@ impl Attempt<'_> {
             protected_main(access, self.slug, self.repository),
         )?;
         check_candidate(&commit, &head, &evidence.base, &evidence.head, landed)?;
+        if evidence.recovery && !recovery_head(&head["parents"], &head["tree"], &evidence.base) {
+            return Err("merge_candidate_mismatch");
+        }
         if main != landed {
             let comparison: Value = json(access.request(
                 Method::GET,
@@ -3070,9 +3093,17 @@ pub(super) fn recovery_maintenance(citation: &Document) -> bool {
     )
 }
 
+// verus-boundary eb4c0668d3e63b15e952d7fcd65104c34613ebf85518c95b377cfc12321b5335 Decodes the GitHub commit's parent list and tree reference for recovery_commit at admission and merge.
+fn recovery_head(parents: &Value, tree: &Value, base: &str) -> bool {
+    policy::recovery_commit(
+        tree["sha"].as_str().unwrap_or_default(),
+        matches!(parents.as_array().map(Vec::as_slice), Some([parent]) if parent["sha"] == base),
+    )
+}
+
 type RecoveryEntries<'a> = BTreeMap<&'a str, (&'a str, &'a str, &'a str)>;
 
-// verus-boundary 960a13061fa5e56353fdbd76765b5f2c7b44b6a66a61b36c76938a919a8ceb2c Decodes complete recursive GitHub trees, retaining every mode and all OIDs outside the three parent directories of the additions.
+// verus-boundary 51d747beb99e9b55f2889e8307399ab7d20730d2b1471a413d8bf1cca7e37e31 Decodes a complete recursive GitHub tree and excludes only the nine validated ancestor directories from the entry comparison.
 fn recovery_entries(tree: &Value) -> Verification<RecoveryEntries<'_>> {
     if tree["truncated"] != false {
         return Err(INVALID_UPGRADE);
@@ -3089,22 +3120,19 @@ fn recovery_entries(tree: &Value) -> Verification<RecoveryEntries<'_>> {
             .as_str()
             .filter(|s| sha(s))
             .ok_or(INVALID_UPGRADE)?;
-        let oid = if matches!(path, ".github" | ".github/workflows" | ".chrono-harness") {
-            if (kind, mode) != ("tree", "040000") {
-                return Err(INVALID_UPGRADE);
-            }
-            ""
-        } else {
-            oid
-        };
         if entries.insert(path, (kind, mode, oid)).is_some() {
+            return Err(INVALID_UPGRADE);
+        }
+    }
+    for parent in RECOVERY_PARENTS {
+        if !matches!(entries.remove(parent), Some(("tree", "040000", _))) {
             return Err(INVALID_UPGRADE);
         }
     }
     Ok(entries)
 }
 
-// verus-boundary 10635a420bab4ca45caa116f4812400fdcb0b278146da5dda1697ba3c8287994 Reads the two added blob IDs from GitHub's comparison by path and checks its cardinality before requesting their contents.
+// verus-boundary 216081ba3e15ae2ba5d3764d6c1af41dad5328c22b54a9f7ca2ccbe42133a8b1 Reads the two added blob IDs from GitHub's comparison by path and checks its cardinality before requesting their contents.
 fn recovery_additions(comparison: &Value) -> Verification<Option<(&str, &str)>> {
     let Some(files) = comparison["files"].as_array() else {
         return Ok(None);
@@ -3117,7 +3145,7 @@ fn recovery_additions(comparison: &Value) -> Verification<Option<(&str, &str)>> 
             Some(RECOVERY_FILEMAP) => &mut filemap,
             _ => continue,
         };
-        if file["status"] != "added" || file.get("previous_filename").is_some() {
+        if slot.is_some() || file["status"] != "added" || file.get("previous_filename").is_some() {
             return Err(INVALID_UPGRADE);
         }
         *slot = Some(
@@ -3131,12 +3159,12 @@ fn recovery_additions(comparison: &Value) -> Verification<Option<(&str, &str)>> 
         return Ok(None);
     }
     let pair = workflow.zip(filemap);
-    policy::upgrade_paths(files.len(), 2, pair.is_some())
+    policy::upgrade_paths(files.len(), 2 + RECOVERY_LAYER_FILES.len(), pair.is_some())
         .then_some(pair)
         .ok_or(INVALID_UPGRADE)
 }
 
-// verus-boundary 9e4fd3ea873af054dcb2f8b71afaa8fbd4f5d710ab07e469bd2dbd3623e093b1 Binds both added blob IDs to the single commit, complete recursive trees and raw contents at the checked head for recovery_delta.
+// verus-boundary 428f86cfdf7b776a6c688cd1ca7cc5289856bdbe37648c29c1855bb8d1765684 Joins GitHub comparison paths to ordinary blobs in both recursive trees and passes the commit, layer changes and raw file digests to recovery policy.
 fn check_recovery_delta(
     comparison: &Value,
     before: &Value,
@@ -3147,10 +3175,32 @@ fn check_recovery_delta(
     filemap: &[u8],
 ) -> Verification<()> {
     let (workflow_oid, filemap_oid) = recovery_additions(comparison)?.ok_or(INVALID_UPGRADE)?;
-    let old = recovery_entries(before)?;
+    let mut old = recovery_entries(before)?;
     let mut new = recovery_entries(after)?;
     let workflow_entry = new.remove(RECOVERY_WORKFLOW);
     let filemap_entry = new.remove(RECOVERY_FILEMAP);
+    // Ten comparison entries and ten distinct required paths leave no room for other changes.
+    let files = comparison["files"].as_array().ok_or(INVALID_UPGRADE)?;
+    let layer_matches = RECOVERY_LAYER_FILES.into_iter().all(|path| {
+        let (Some(("blob", "100644", previous)), Some(("blob", "100644", current))) =
+            (old.remove(path), new.remove(path))
+        else {
+            return false;
+        };
+        files
+            .iter()
+            .find(|file| file["filename"] == path)
+            .is_some_and(|file| {
+                policy::recovery_layer_file(
+                    previous,
+                    current,
+                    file["sha"].as_str().unwrap_or_default(),
+                    file["status"] == "modified" && file.get("previous_filename").is_none(),
+                )
+            })
+    });
+    // A recursive tree requested by commit can echo that commit as its top-level SHA.
+    // Compare embeds the actual tree reference in the Git commit object.
     let commits = comparison["commits"].as_array().map(Vec::as_slice);
     let direct = head != base
         && sha(head)
@@ -3158,15 +3208,13 @@ fn check_recovery_delta(
         && comparison["merge_base_commit"]["sha"] == base
         && comparison["total_commits"] == 1
         && matches!(commits, Some([commit]) if commit["sha"] == head
-            && matches!(commit["parents"].as_array().map(Vec::as_slice), Some([parent]) if parent["sha"] == base));
+            && recovery_head(&commit["parents"], &commit["commit"]["tree"], base));
     policy::recovery_delta(
         direct,
         workflow_entry == Some(("blob", "100644", workflow_oid)),
         filemap_entry == Some(("blob", "100644", filemap_oid)),
-        old == new
-            && old.contains_key(".github")
-            && old.contains_key(".github/workflows")
-            && old.contains_key(".chrono-harness")
+        layer_matches
+            && old == new
             && [TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW]
                 .iter()
                 .all(|path| matches!(old.get(path), Some(("blob", "100644", _)))),

@@ -1238,23 +1238,46 @@ pub(crate) fn recovery_filemap_digest(digest: &str) -> bool {
     )
 }
 
-/// Both ordinary file additions must match their own comparison entries and pinned bytes.
+/// Admission and merge replay must identify the same reviewed 6285 tree.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (direct_commit && workflow_added && filemap_added && other_entries_unchanged
+    allowed == (single_base_parent
+        && tree.spec_bytes() == "22621fa9233a6e80dfdb02633e6245e688d5a79b".spec_bytes()),
+))]
+pub(crate) fn recovery_commit(tree: &str, single_base_parent: bool) -> bool {
+    single_base_parent && same_text(tree, "22621fa9233a6e80dfdb02633e6245e688d5a79b")
+}
+
+/// Each reviewed layer path must change to the blob named by the comparison.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (modified && before.spec_bytes() != after.spec_bytes()
+        && after.spec_bytes() == compared.spec_bytes()),
+))]
+pub(crate) fn recovery_layer_file(
+    before: &str,
+    after: &str,
+    compared: &str,
+    modified: bool,
+) -> bool {
+    modified && !same_text(before, after) && same_text(after, compared)
+}
+
+/// The pinned direct commit adds two byte-checked files and changes only the reviewed layer.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (pinned_direct_commit && workflow_added && filemap_added && exact_layer_update
         && workflow_digest_matches && filemap_digest_matches),
 ))]
 pub(crate) fn recovery_delta(
-    direct_commit: bool,
+    pinned_direct_commit: bool,
     workflow_added: bool,
     filemap_added: bool,
-    other_entries_unchanged: bool,
+    exact_layer_update: bool,
     workflow_digest_matches: bool,
     filemap_digest_matches: bool,
 ) -> bool {
-    direct_commit
+    pinned_direct_commit
         && workflow_added
         && filemap_added
-        && other_entries_unchanged
+        && exact_layer_update
         && workflow_digest_matches
         && filemap_digest_matches
 }
