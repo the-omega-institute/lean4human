@@ -22,7 +22,10 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
   const personalPapers = Boolean(agent && account.session?.hostedNyxID)
   const prompt = config && cliServicePrompt(copy, location.origin, agent, personalPapers)
   const { session, leaving, error } = account
-  const pendingAffiliation = useRef(location.hash === '#research-affiliation')
+  // Keep an incoming affiliation link above the asynchronously expanding honors and GitHub sections.
+  // Same-page anchor changes must not move or remount a draft.
+  const [affiliationFirst] = useState(() => location.hash === '#research-affiliation')
+  const pendingAffiliation = useRef(affiliationFirst)
   useEffect(() => {
     if (!pendingAffiliation.current || account.checkingSession || !session) return
     pendingAffiliation.current = false
@@ -91,7 +94,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
       <dl className="account-details">
         <dt>{copy.accountId}</dt><dd><code><bdi translate="no">{session.user.subject}</bdi></code></dd>
       </dl>
-      {account.confirmedSubject && <AffiliationLink locale={locale} />}
+      {account.confirmedSubject && !affiliationFirst && <AffiliationLink locale={locale} />}
     </>
     sessionAction = <button disabled={leaving} className="secondary-button" onClick={logout}><LogOut size={15} aria-hidden="true" />{leaving ? copy.signingOut : copy.signOut}</button>
   } else if (session.enabled) {
@@ -101,6 +104,9 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
     identityDescription = <p>{copy.disabled}</p>
     sessionAction = <a className="secondary-button" href={oauthSetupHref(locale)} target="_blank" rel="noreferrer">{copy.setup} <ArrowUpRight size={14} aria-hidden="true" /></a>
   }
+
+  const affiliation = session?.user && !error && !account.checkingSession && !leaving && <AccountOrganization
+    key={JSON.stringify([session.user.subject, binding?.revision ?? 0])} locale={locale} subject={session.user.subject} refreshSession={account.refresh} />
 
   return <main className="shell account">
     <header className="account-heading">
@@ -116,6 +122,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
         {identityDescription}
       </div>
       {sessionAction}
+      {affiliationFirst && affiliation}
       {account.confirmedSubject && <OrcidAccount key={account.confirmedSubject} locale={locale}
         subject={account.confirmedSubject} refreshSession={account.refresh} />}
     </section>
@@ -141,8 +148,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
       </a>}
       {account.confirmedSubject && <GitHubAccount key={account.confirmedSubject} locale={locale}
         subject={account.confirmedSubject} onIdentity={githubChanged} refreshSession={account.refresh} />}
-      {session?.user && !error && !account.checkingSession && !leaving && <AccountOrganization
-        key={JSON.stringify([session.user.subject, binding?.revision ?? 0])} locale={locale} subject={session.user.subject} refreshSession={account.refresh} />}
+      {!affiliationFirst && affiliation}
       {(agent || prompt) && <section className="account-card" aria-labelledby="registration-heading">
         <h2 id="registration-heading" tabIndex={-1}><Network aria-hidden="true" />{copy.registration}</h2>
         <div className="account-body">
