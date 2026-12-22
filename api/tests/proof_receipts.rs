@@ -4374,7 +4374,105 @@ const RECOVERY_BASE: &str = "953ab7ac4c304fe4e72b87cd803cca2fc208d415";
 const RECOVERY_AUTHOR: u64 = 1593871;
 const RECOVERY_BYTES: &[u8] = include_bytes!("fixtures/mathesis/paper-proof-recovery.yml");
 const RECOVERY_FILEMAP_BYTES: &[u8] = include_bytes!("fixtures/mathesis/filemap.project.json");
-const RECOVERY_FILEMAP_BLOB: &str = "6666666666666666666666666666666666666666";
+// Git objects from the registered 6285 upgrade, independently of the production allowlist.
+const TEST_TREE: &str = "22621fa9233a6e80dfdb02633e6245e688d5a79b";
+const TWO_FILE_TREE: &str = "daa23bd7247e56c06f3c69e0bd5e3fd27049a6a9";
+const TEST_ADDITIONS: [(&str, &str); 2] = [
+    (RECOVERY_FILEMAP, "f63790b189aff6603fe6f039f30674f065b6f4f6"),
+    (
+        RECOVERY_WORKFLOW,
+        "0e3722d58b76f207a591c71560b18f37a191ba22",
+    ),
+];
+const TEST_LAYER_UPDATES: [(&str, &str, &str); 8] = [
+    (
+        "docs/layer-mathesis/CHANGELOG.md",
+        "9d4006f1a4dc79eb159baf52995f4e85a76b28a2",
+        "9c34f25cb54ea22b9cb81069c0234f1c831ab612",
+    ),
+    (
+        "docs/layer-mathesis/LAYOUT.md",
+        "04ca8803624f4f948f8fc5b67ff8d6cb54e4bdec",
+        "3003af67321aaf9986f2e30c5fc3aac14978564d",
+    ),
+    (
+        "docs/layer-mathesis/native/Cargo.lock",
+        "0f6d882c3f15965384509a83a35e978655ebd339",
+        "335faaa7717d726401f3efbe036e32721c9f5e53",
+    ),
+    (
+        "docs/layer-mathesis/native/Cargo.toml",
+        "348131f050cc546d451f38859aa5bd3e5eb0d500",
+        "23ee2608ca3946dea34e7c98ab62bf3628b3aa11",
+    ),
+    (
+        "docs/layer-mathesis/native/src/layout.rs",
+        "bd838754d80872b943c9e6aaf7af9ee94544b139",
+        "bf632e1d73ec52d787b8bd05b91f0fe559897867",
+    ),
+    (
+        "docs/layer-mathesis/native/tests/paper_policy.rs",
+        "0ec51d3135cecb16bae0623b9b2760458217177b",
+        "8d73bc14d94b911fd61e7471b4b159153017e2c5",
+    ),
+    (
+        "template.d/mathesis.manifest.json",
+        "2d148b4fcac16378459cbfc0a626b4f3afee2921",
+        "9e28eff23041cb361cf023ef132c6e72e402148e",
+    ),
+    (
+        "template.d/mathesis.toml",
+        "0b942a3f23366d74dbf8040d697f8744a38de2af",
+        "b3214fc1db989756da5cbefeab9907c33d77556e",
+    ),
+];
+const TEST_CHANGED_DIRS: [(&str, &str, &str); 9] = [
+    (
+        ".chrono-harness",
+        "6c018102f2cc470cf5aa310effecba58c7b6f709",
+        "b48a4ffe23b6a7d8c962dbf16ecc6ad00b255377",
+    ),
+    (
+        ".github",
+        "93fc8925e5db2b48242f1983a531ed36f9685af4",
+        "e28bd152b7d46de0ce771495cf950c95731db8d4",
+    ),
+    (
+        ".github/workflows",
+        "d2fed1ae18e92e65006eebe9c22fd51e048afb8d",
+        "380b8014699d09ba5107a32c06b7d3ac0558a63e",
+    ),
+    (
+        "docs",
+        "bc9e325d15fbf4e37711b962c9adf58f5f34f77d",
+        "3b2865a4c04a4ca1afc6163ef63f691abe9dda24",
+    ),
+    (
+        "docs/layer-mathesis",
+        "bfc838df4d0e25bb7c705259c25dd5df2750c946",
+        "c4b310e00321978e3f6a59bc826dedc353aa447d",
+    ),
+    (
+        "docs/layer-mathesis/native",
+        "7471edcee3b4e46260b716d96cc791147dfa2d76",
+        "92aba029531e8e918841257a33f467f2c0dfb3bf",
+    ),
+    (
+        "docs/layer-mathesis/native/src",
+        "e7e7ffcf6ba50869bbca7fe0b0206f7cf76f0b16",
+        "f1aa6e9c14c38482639f7546944c901950b91915",
+    ),
+    (
+        "docs/layer-mathesis/native/tests",
+        "035b528802d4343438bd426573cf2603e72e176c",
+        "827082e576c77ecf1b140fe335c1a809fc2dc5bd",
+    ),
+    (
+        "template.d",
+        "edcced8636386d309689b2e8bb099836d3455371",
+        "88db4de50a026127a1df121a973a298d083e0b48",
+    ),
+];
 
 #[test]
 fn recovery_installation_is_limited_to_the_registered_topic_and_checker() {
@@ -4429,37 +4527,76 @@ fn recovery_installation_is_limited_to_the_registered_topic_and_checker() {
 }
 
 fn recovery_comparison() -> Value {
+    let mut files = Vec::new();
+    for (path, oid) in TEST_ADDITIONS {
+        files.push(json!({"filename":path,"status":"added","sha":oid}));
+    }
+    for (path, _, oid) in TEST_LAYER_UPDATES {
+        files.push(json!({"filename":path,"status":"modified","sha":oid}));
+    }
     json!({
         "base_commit":{"sha":RECOVERY_BASE}, "merge_base_commit":{"sha":RECOVERY_BASE},
-        "total_commits":1, "commits":[{"sha":HEAD,"parents":[{"sha":RECOVERY_BASE}]}],
-        "files":[
-            {"filename":RECOVERY_WORKFLOW,"status":"added","sha":LATER_HEAD},
-            {"filename":RECOVERY_FILEMAP,"status":"added","sha":RECOVERY_FILEMAP_BLOB}
-        ]
+        "total_commits":1, "commits":[{
+            "sha":HEAD, "parents":[{"sha":RECOVERY_BASE}], "commit":{"tree":{"sha":TEST_TREE}}
+        }],
+        "files":files
     })
 }
 
 fn recovery_tree(candidate: bool) -> Value {
-    let mut entries = vec![
-        json!({"path":".chrono-harness","mode":"040000","type":"tree","sha":if candidate { TEST_TREE } else { LATER_HEAD }}),
-        json!({"path":".github","mode":"040000","type":"tree","sha":if candidate { HEAD } else { BASE }}),
-        json!({"path":".github/workflows","mode":"040000","type":"tree","sha":if candidate { LATER_HEAD } else { HEAD }}),
-    ];
-    for path in [
-        ".chrono-harness/FILEMAP.json",
-        TARGET_REGISTRY,
-        PROOF_WORKFLOW,
-        PUBLISH_WORKFLOW,
-        "Proof.lean",
+    let mut entries = Vec::new();
+    for (path, old, new) in TEST_CHANGED_DIRS {
+        entries.push(
+            json!({"path":path,"mode":"040000","type":"tree","sha":if candidate {new} else {old}}),
+        );
+    }
+    for (path, old, new) in TEST_LAYER_UPDATES {
+        entries.push(
+            json!({"path":path,"mode":"100644","type":"blob","sha":if candidate {new} else {old}}),
+        );
+    }
+    // Include unchanged siblings under the affected directories and the original solution.
+    for (path, oid) in [
+        (
+            ".chrono-harness/FILEMAP.json",
+            "c1fed916735c998030f7a2a09c2bd9c778a34047",
+        ),
+        (TARGET_REGISTRY, "c22b2c5585262a00f92a279b4807471090c18768"),
+        (PROOF_WORKFLOW, "4e5ee4ddcc74915ca8e162a2b2d38586ed038d1c"),
+        (PUBLISH_WORKFLOW, "9cd746b97b66658b7b50466753d54cd5b8c647f7"),
+        (
+            "docs/layer-mathesis/native/src/lib.rs",
+            "4bab710e528813e7f6f5636f31dc7fab67f0041a",
+        ),
+        (
+            "lean/proofs/proposition/Solution.lean",
+            "dce0b0ed1174574451d433dd5bc089298dccc2de",
+        ),
     ] {
-        entries.push(json!({"path":path,"mode":"100644","type":"blob","sha":BASE}));
+        entries.push(json!({"path":path,"mode":"100644","type":"blob","sha":oid}));
     }
+    entries.push(
+        json!({"path":"docs/layer-mathesis/harness","type":"tree","mode":"040000",
+        "sha":"f2c9d690cabb205deba48ddd682fb665eb4db55b"}),
+    );
     if candidate {
-        entries.push(json!({"path":RECOVERY_FILEMAP,"mode":"100644","type":"blob","sha":RECOVERY_FILEMAP_BLOB}));
-        entries
-            .push(json!({"path":RECOVERY_WORKFLOW,"mode":"100644","type":"blob","sha":LATER_HEAD}));
+        for (path, oid) in TEST_ADDITIONS {
+            entries.push(json!({"path":path,"mode":"100644","type":"blob","sha":oid}));
+        }
     }
-    json!({"truncated":false, "tree":entries})
+    // GitHub returns the requested commit here. Only compare's nested commit identifies its tree.
+    json!({"sha":if candidate {HEAD} else {RECOVERY_BASE}, "truncated":false, "tree":entries})
+}
+
+fn restore_two_file_tree(tree: &mut Value) {
+    let layer_dirs = TEST_CHANGED_DIRS.into_iter().filter(|(path, _, _)| {
+        *path == "template.d" || *path == "docs" || path.starts_with("docs/")
+    });
+    let rows = tree["tree"].as_array_mut().unwrap();
+    for (path, old, _) in TEST_LAYER_UPDATES.into_iter().chain(layer_dirs) {
+        let row = rows.iter_mut().find(|row| row["path"] == path).unwrap();
+        row["sha"] = json!(old);
+    }
 }
 
 #[test]
@@ -4478,6 +4615,13 @@ fn recovery_requires_a_direct_commit_with_the_exact_workflow_and_filemap() {
     };
     let check = |data: &Value| verify(data, RECOVERY_BYTES, RECOVERY_FILEMAP_BYTES);
     assert_eq!(check(&delta), Ok(()));
+    let mut ordinary = recovery_comparison();
+    ordinary["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|file| file["status"] == "modified");
+    assert!(matches!(recovery_additions(&ordinary), Ok(None)));
+
     let mut reordered = delta.clone();
     reordered["compare"]["files"]
         .as_array_mut()
@@ -4486,10 +4630,21 @@ fn recovery_requires_a_direct_commit_with_the_exact_workflow_and_filemap() {
     assert_eq!(check(&reordered), Ok(()));
     reordered["new"]["tree"].as_array_mut().unwrap().reverse();
     assert_eq!(check(&reordered), Ok(()));
-    // Reordering the entries is valid. Swapping only the referenced blobs is not.
-    reordered["compare"]["files"][0]["sha"] = json!(LATER_HEAD);
-    reordered["compare"]["files"][1]["sha"] = json!(RECOVERY_FILEMAP_BLOB);
+    // Keep all the expected blob IDs but attach the first two to the opposite paths.
+    let files = &mut reordered["compare"]["files"];
+    let left = files[0]["sha"].take();
+    let right = files[1]["sha"].take();
+    files[0]["sha"] = right;
+    files[1]["sha"] = left;
     assert_eq!(check(&reordered), Err(INVALID_UPGRADE));
+
+    let mut missing_tree_oid = delta.clone();
+    missing_tree_oid["compare"]["commits"][0]["commit"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tree");
+    missing_tree_oid["new"]["sha"] = json!(TEST_TREE);
+    assert_eq!(check(&missing_tree_oid), Err(INVALID_UPGRADE));
 
     let mut workflow = RECOVERY_BYTES.to_vec();
     workflow.push(b'\n');
@@ -4510,6 +4665,8 @@ fn recovery_requires_a_direct_commit_with_the_exact_workflow_and_filemap() {
         ("/compare/total_commits", json!(2)),
         ("/compare/commits", json!([])),
         ("/compare/commits/0/sha", json!(LATER_HEAD)),
+        ("/compare/commits/0/commit/tree/sha", json!(TWO_FILE_TREE)),
+        ("/compare/commits/0/commit/tree/sha", json!(HEAD)),
         ("/compare/commits/0/parents/0/sha", json!(BASE)),
         (
             "/compare/commits/0/parents",
@@ -4531,8 +4688,19 @@ fn recovery_requires_a_direct_commit_with_the_exact_workflow_and_filemap() {
             .position(|entry| entry["path"] == path)
             .unwrap()
     };
-    // Both trees must retain real parent directories, even when they agree on an invalid shape.
-    for parent in [".chrono-harness", ".github", ".github/workflows"] {
+    // Reconstruct PR 4 before the required Mathesis layer update.
+    let mut two_files = delta.clone();
+    two_files["compare"]["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|file| file["status"] == "added");
+    two_files["compare"]["commits"][0]["commit"]["tree"]["sha"] = json!(TWO_FILE_TREE);
+    restore_two_file_tree(&mut two_files["new"]);
+    assert_eq!(check(&two_files), Err(INVALID_UPGRADE));
+    two_files["compare"]["commits"][0]["commit"]["tree"]["sha"] = json!(TEST_TREE);
+    assert_eq!(check(&two_files), Err(INVALID_UPGRADE));
+
+    for (parent, _, _) in TEST_CHANGED_DIRS {
         let index = tree_index(parent);
         for side in ["old", "new"] {
             let mut missing = delta.clone();
@@ -4555,10 +4723,14 @@ fn recovery_requires_a_direct_commit_with_the_exact_workflow_and_filemap() {
         );
     }
 
-    for (index, path) in [RECOVERY_WORKFLOW, RECOVERY_FILEMAP]
-        .into_iter()
+    for (index, file) in delta["compare"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
         .enumerate()
     {
+        let path = file["filename"].as_str().unwrap();
+        let modified = file["status"] == "modified";
         let row = tree_index(path);
         let mut missing = delta.clone();
         missing["compare"]["files"]
@@ -4590,7 +4762,13 @@ fn recovery_requires_a_direct_commit_with_the_exact_workflow_and_filemap() {
             .remove("sha");
         assert_eq!(check(&no_sha), Err(INVALID_UPGRADE), "no sha for {path}");
         let mut duplicate = delta.clone();
-        duplicate["compare"]["files"][index] = delta["compare"]["files"][1 - index].clone();
+        duplicate["compare"]["files"][index] = delta["compare"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|other| other["filename"] != path && other["status"] == file["status"])
+            .unwrap()
+            .clone();
         assert_eq!(
             check(&duplicate),
             Err(INVALID_UPGRADE),
@@ -4598,7 +4776,7 @@ fn recovery_requires_a_direct_commit_with_the_exact_workflow_and_filemap() {
         );
         for (key, value) in [
             ("filename", PROOF_WORKFLOW),
-            ("status", "modified"),
+            ("status", if modified { "added" } else { "modified" }),
             ("previous_filename", "renamed"),
             ("sha", BASE),
         ] {
@@ -4625,8 +4803,35 @@ fn recovery_requires_a_direct_commit_with_the_exact_workflow_and_filemap() {
                 .push(delta["new"]["tree"][row].clone());
             assert_eq!(check(&bad), Err(INVALID_UPGRADE), "extra {side} {path}");
         }
+        if modified {
+            let mut missing = delta.clone();
+            missing["old"]["tree"].as_array_mut().unwrap().remove(row);
+            assert_eq!(
+                check(&missing),
+                Err(INVALID_UPGRADE),
+                "missing original {path}"
+            );
+            for (key, value) in [("mode", "100755"), ("type", "tree"), ("sha", "invalid")] {
+                let mut bad = delta.clone();
+                bad["old"]["tree"][row][key] = json!(value);
+                assert_eq!(check(&bad), Err(INVALID_UPGRADE), "original {path} {key}");
+            }
+            let mut unchanged = delta.clone();
+            let old = &delta["old"]["tree"][row]["sha"];
+            unchanged["compare"]["files"][index]["sha"] = old.clone();
+            unchanged["new"]["tree"][row]["sha"] = old.clone();
+            assert_eq!(check(&unchanged), Err(INVALID_UPGRADE), "unchanged {path}");
+        }
     }
-    for path in [".chrono-harness/FILEMAP.json", "Proof.lean"] {
+    for path in [
+        ".chrono-harness/FILEMAP.json",
+        "lean/proofs/proposition/Solution.lean",
+        "docs/layer-mathesis/harness",
+        "docs/layer-mathesis/native/src/lib.rs",
+        TARGET_REGISTRY,
+        PROOF_WORKFLOW,
+        PUBLISH_WORKFLOW,
+    ] {
         let mut changed = delta.clone();
         changed["new"]["tree"][tree_index(path)]["sha"] = json!(LATER_HEAD);
         assert_eq!(check(&changed), Err(INVALID_UPGRADE), "{path}");
@@ -4634,7 +4839,7 @@ fn recovery_requires_a_direct_commit_with_the_exact_workflow_and_filemap() {
     for (field, extra) in [
         (
             "/compare/files",
-            json!({"filename":"Proof.lean","status":"modified","sha":HEAD}),
+            json!({"filename":"lean/proofs/proposition/Solution.lean","status":"modified","sha":HEAD}),
         ),
         (
             "/new/tree",
@@ -4891,6 +5096,10 @@ enum RecoveryFault {
     Fork,
     WorkflowOnly,
     FilemapOnly,
+    TwoFileCandidate,
+    WrongLayerBlob,
+    WrongLayerMode,
+    OldTree,
     WorkflowUnavailable,
     FilemapUnavailable,
     WrongWorkflowBytes,
@@ -4923,7 +5132,6 @@ struct RecoveryState {
 
 const TEST_CANDIDATE: &str = "3333333333333333333333333333333333333333";
 const TEST_LANDING: &str = "5555555555555555555555555555555555555555";
-const TEST_TREE: &str = "4444444444444444444444444444444444444444";
 
 const SOLUTION_BASE: &str = "bda027589ed9831f48656ee2e404d3baf5a25587";
 const SOLUTION_HEAD: &str = "2c96c52d1229d08ad77b06c57b31e5d497cd95cc";
@@ -5022,6 +5230,11 @@ impl RecoveryProvider {
             }
         );
         let landed = state.merge_writes != 0;
+        let head_tree = if fault == OldTree {
+            TWO_FILE_TREE
+        } else {
+            TEST_TREE
+        };
         if let Some(file) = relative.strip_prefix("/contents/") {
             assert_eq!(request.headers["accept"], "application/vnd.github.raw+json");
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
@@ -5113,11 +5326,22 @@ impl RecoveryProvider {
             path if path == format!("/compare/{RECOVERY_BASE}...{HEAD}") => {
                 assert_eq!(query, Some("per_page=1"));
                 let mut comparison = recovery_comparison();
+                if matches!(fault, TwoFileCandidate | OldTree) {
+                    comparison["commits"][0]["commit"]["tree"]["sha"] = json!(TWO_FILE_TREE);
+                }
                 let files = comparison["files"].as_array_mut().unwrap();
                 files.reverse();
                 match fault {
                     WorkflowOnly => files.retain(|file| file["filename"] == RECOVERY_WORKFLOW),
                     FilemapOnly => files.retain(|file| file["filename"] == RECOVERY_FILEMAP),
+                    TwoFileCandidate => files.retain(|file| file["status"] == "added"),
+                    WrongLayerBlob => {
+                        let row = files
+                            .iter_mut()
+                            .find(|file| file["filename"] == "template.d/mathesis.toml")
+                            .unwrap();
+                        row["sha"] = json!(BASE);
+                    }
                     _ => {}
                 }
                 comparison
@@ -5137,25 +5361,35 @@ impl RecoveryProvider {
                 let revision = path.strip_prefix("/git/trees/").unwrap();
                 assert!(matches!(revision, RECOVERY_BASE | HEAD));
                 let mut tree = recovery_tree(revision == HEAD);
-                if fault == WrongFilemapMode && revision == HEAD {
+                if fault == TwoFileCandidate && revision == HEAD {
+                    restore_two_file_tree(&mut tree);
+                }
+                let wrong_mode = match (fault, revision) {
+                    (WrongFilemapMode, HEAD) => Some(RECOVERY_FILEMAP),
+                    (WrongLayerMode, RECOVERY_BASE) => {
+                        Some("docs/layer-mathesis/native/src/layout.rs")
+                    }
+                    _ => None,
+                };
+                if let Some(path) = wrong_mode {
                     let file = tree["tree"]
                         .as_array_mut()
                         .unwrap()
                         .iter_mut()
-                        .find(|row| row["path"] == RECOVERY_FILEMAP)
+                        .find(|row| row["path"] == path)
                         .unwrap();
                     file["mode"] = json!("120000");
                 }
                 tree
             }
             path if path == format!("/git/commits/{HEAD}") => json!({
-                "sha":HEAD, "tree":{"sha":TEST_TREE},
+                "sha":HEAD, "tree":{"sha":head_tree},
                 "parents":[{"sha":if fault == WrongParent {BASE} else {RECOVERY_BASE}}]
             }),
             path if path.starts_with("/git/commits/") => {
                 let revision = path.strip_prefix("/git/commits/").unwrap();
                 assert_eq!(revision, if landed { TEST_LANDING } else { TEST_CANDIDATE });
-                json!({"sha":revision,"tree":{"sha":if landed && fault == WrongLanding {BASE} else {TEST_TREE}},
+                json!({"sha":revision,"tree":{"sha":if landed && fault == WrongLanding {BASE} else {head_tree}},
                     "parents":[{"sha":RECOVERY_BASE},{"sha":HEAD}]})
             }
             _ => panic!("unexpected request {}", request.uri),
@@ -5369,6 +5603,10 @@ async fn reviewer_recovers_one_workflow_and_confirms_the_protected_merge() {
     for (fault, reason) in [
         (WorkflowOnly, INVALID_UPGRADE),
         (FilemapOnly, INVALID_UPGRADE),
+        (TwoFileCandidate, INVALID_UPGRADE),
+        (OldTree, INVALID_UPGRADE),
+        (WrongLayerBlob, INVALID_UPGRADE),
+        (WrongLayerMode, INVALID_UPGRADE),
         (WorkflowUnavailable, "topic_workflow_unavailable"),
         (FilemapUnavailable, "topic_workflow_unavailable"),
         (WrongWorkflowBytes, INVALID_UPGRADE),
@@ -5393,7 +5631,7 @@ async fn reviewer_recovers_one_workflow_and_confirms_the_protected_merge() {
             Some(reason),
             "{fault:?}"
         );
-        if matches!(fault, WorkflowOnly | FilemapOnly) {
+        if matches!(fault, WorkflowOnly | FilemapOnly | TwoFileCandidate) {
             assert_eq!(raw_reads(), prior_reads, "{fault:?}");
         }
     }
@@ -5441,6 +5679,23 @@ async fn reviewer_recovers_one_workflow_and_confirms_the_protected_merge() {
     assert!(!denied.contains_key("receiptDueAt"));
     assert!(provider.state.lock().unwrap().statuses.is_empty());
 
+    // A previously archived receipt may predate the layout rule. Matching GitHub
+    // head and merge trees alone must not grant a status for that old candidate.
+    set_fault(OldTree);
+    assert_eq!(
+        post("replay", &reviewer, 200).await["status"],
+        POLICY_UPGRADE
+    );
+    assert_eq!(process_pending(&app).await.unwrap(), 1);
+    let outdated = saved().await;
+    assert_eq!(
+        outdated.get_str("mergeStatus").unwrap(),
+        "merge_candidate_mismatch"
+    );
+    assert_eq!(outdated.get_document("verifiedReceipt").unwrap(), record);
+    assert!(!outdated.contains_key("mergeCommitSha"));
+    assert!(provider.state.lock().unwrap().statuses.is_empty());
+
     set_fault(Healthy);
     for _ in 0..2 {
         assert_eq!(
@@ -5459,6 +5714,7 @@ async fn reviewer_recovers_one_workflow_and_confirms_the_protected_merge() {
         (ReadOnly, 409, "proof_author_or_write_access_required"),
         (WrongUser, 503, "repository_permission_unverified"),
         (WrongParent, 409, "merge_candidate_mismatch"),
+        (OldTree, 409, "merge_candidate_mismatch"),
         (WeakRules, 503, "proof_merge_provider_unavailable"),
     ] {
         set_fault(fault);
@@ -5493,6 +5749,13 @@ async fn reviewer_recovers_one_workflow_and_confirms_the_protected_merge() {
             .unwrap(),
         TEST_LANDING
     );
+    // The readback of a reported merge must also reject a matching pair of stale trees.
+    set_fault(OldTree);
+    assert_eq!(
+        post("merge", &reviewer, 503).await["error"],
+        "proof_merge_outcome_unknown"
+    );
+    assert_eq!(problem().await.get("proofMerge"), locked.get("proofMerge"));
     set_fault(Healthy);
     assert_eq!(
         post("merge", &reviewer, 200).await,
