@@ -45,6 +45,8 @@ const OWNER_UNVERIFIED: &str = "repository_owner_unverified";
 const INVALID_UPGRADE: &str = "invalid_topic_policy_upgrade";
 pub(super) use policy::{maintenance_verdict, POLICY_UPGRADE, TITLE_ERRATUM};
 const TARGET_REGISTRY: &str = "lean/targets.json";
+const RECOVERY_WORKFLOW: &str = ".github/workflows/paper-proof-recovery.yml";
+const RECOVERY_PUBLISHER: &str = "d832787af26e4f2ea4a262b93ab60abdcec4e8cf";
 const UPLOAD_STEP: &str = "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
 const SOURCE_QUERY: &str = r#"
 query($suite:ID!) {
@@ -150,8 +152,14 @@ struct PullAuthor {
     login: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum MaintenanceSource {
+    BookTemplate(String),
+    RecoveryPublisher,
+}
+
 impl PullAuthor {
-    // verus-boundary 95b9254ca26014bcfda124ce17ef05279463cff13186957743baff122f835fbf Fetches GitHub's collaborator permission for the contributor and supplies it to update_access.
+    // verus-boundary 30cfc2fb6332de30bf80efe2bf5e1c0acd809a1d7b49112ec9b53e4557ec216a Resolves the first author from the stored ID and delegates other writers to GitHub collaborator verification.
     async fn can_update(
         &self,
         access: &ProofAccess<'_>,
@@ -165,6 +173,11 @@ impl PullAuthor {
         ) {
             return Ok(true);
         }
+        self.has_write_access(access, slug).await
+    }
+
+    // verus-boundary 9404baf742224a593baf4c8abe6585252fd432675d25730fba92336dc9bdd63b Reads the collaborator's numeric ID and permission from GitHub for update_access without the first-author exemption.
+    async fn has_write_access(&self, access: &ProofAccess<'_>, slug: &str) -> Verification<bool> {
         let login = self
             .login
             .as_deref()
@@ -193,7 +206,7 @@ impl PullAuthor {
             write_access: matches!(level, Some("write" | "maintain" | "admin")),
             read_access: matches!(level, Some("none" | "read" | "triage")),
         };
-        match policy::update_access(first_author, Some(collaborator)) {
+        match policy::update_access(false, Some(collaborator)) {
             policy::UpdateAccess::Allowed => Ok(true),
             policy::UpdateAccess::Denied => Ok(false),
             _ => Err("repository_permission_unverified"),
@@ -524,7 +537,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary 916d1e039c4dfaf2f9e1df62707f8e2977abee1c7e3b88dc2e0dca1d59343dc2 Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
+    // verus-boundary f5dd1f4774a6d714341307421487a7e74b47737aa3f90b884d8849bce2450053 Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -543,11 +556,11 @@ impl Attempt<'_> {
             let (bytes, parsed) = decode_artifact(bytes, read_upgrade_entries).await?;
             let identity = check_upgrade_archive(self, run, pull, &registry, parsed)?;
             artifacts.check_name(artifact, identity.pull_request, self.attempt, true)?;
-            let (topic, _) = self
+            let (topic, canonical) = self
                 .check_topic(access, run, pull, &identity, &upload)
                 .await?;
             let requested = requested_template(&topic.head_branch);
-            let (next_checker, book_release, erratum) = if let Some(revision) = requested {
+            let (next_checker, source, erratum) = if let Some(revision) = requested {
                 // The signed maintenance attempt checks the current topic's original target.
                 // The portal also binds the entire proposed engineering overlay to official main.
                 let next = book_template::latest(
@@ -558,7 +571,11 @@ impl Attempt<'_> {
                     revision,
                 )
                 .await?;
-                (next, Some(revision.to_owned()), None)
+                (
+                    next,
+                    Some(MaintenanceSource::BookTemplate(revision.to_owned())),
+                    None,
+                )
             } else {
                 self.check_policy_change(app, access, &identity).await?
             };
@@ -587,11 +604,28 @@ impl Attempt<'_> {
             if let Some(signed) = erratum {
                 citation.insert("titleErratum", signed);
             }
-            if let Some(revision) = book_release {
-                citation
+            if let Some(source) = source {
+                let evidence = citation
                     .get_document_mut("receiptEvidence")
-                    .map_err(|_| INVALID_UPGRADE)?
-                    .insert("bookTemplateRevision", revision);
+                    .map_err(|_| INVALID_UPGRADE)?;
+                match source {
+                    MaintenanceSource::BookTemplate(revision) => {
+                        evidence.insert("bookTemplateRevision", revision);
+                    }
+                    MaintenanceSource::RecoveryPublisher => {
+                        topic.check(
+                            &canonical,
+                            self,
+                            identity.pull_request,
+                            &identity.base,
+                            &identity.head,
+                        )?;
+                        if !canonical.user.has_write_access(access, self.slug).await? {
+                            return Err("proof_author_or_write_access_required");
+                        }
+                        evidence.insert("recoveryPublisherRevision", RECOVERY_PUBLISHER);
+                    }
+                }
             }
             if let Some(revision) = requested {
                 citation.insert("officialTemplateRevision", revision);
@@ -603,10 +637,10 @@ impl Attempt<'_> {
         let number = evidence.identity.pull_request;
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let (topic, created_at) = if run.topic_workflow() {
-            let (topic, time) = self
+            let (topic, canonical) = self
                 .check_topic(access, run, pull, &evidence.identity, &upload)
                 .await?;
-            (Some(topic), time)
+            (Some(topic), canonical.pull.created_at)
         } else if let Some(original) = pull {
             (None, original.created_at.clone())
         } else {
@@ -652,7 +686,7 @@ impl Attempt<'_> {
         Ok((citation, bytes))
     }
 
-    // verus-boundary 99284f6ab86a3af9f4a1b639521a98b1b179102f5962858467e97e0b0f6334fa Fetches the pinned target registry and original topic files and validates them against the exact run.
+    // verus-boundary 4f51242455147a3f3e771bb7619c9718c2a2d5d647e2626f6e79374d478194cb Reads the canonical pull and protected workflow and returns the same provider response for permission checks.
     async fn check_topic(
         &self,
         access: &ProofAccess<'_>,
@@ -660,7 +694,7 @@ impl Attempt<'_> {
         pull: Option<&RunPull>,
         identity: &Identity,
         upload: &UploadWindow,
-    ) -> Verification<(TopicProof, Option<String>)> {
+    ) -> Verification<(TopicProof, CanonicalPull)> {
         let canonical = self.fetch_pull(access, identity.pull_request).await?;
         self.check_canonical_pull(run, identity, &canonical)?;
         if pull.is_some_and(|original| original.id != canonical.pull.id) {
@@ -672,25 +706,26 @@ impl Attempt<'_> {
             TopicProof {
                 pull_id: canonical.pull.id.to_string(),
                 head_repository: run.head_repository.id.to_string(),
-                head_branch: canonical.pull.head.branch,
+                head_branch: canonical.pull.head.branch.clone(),
                 author_id: canonical.user.id.to_string(),
                 base_sha: Some(identity.base.clone()),
             },
-            canonical.pull.created_at,
+            canonical,
         ))
     }
 
-    // verus-boundary ad835d6c346f470a0d20dd7ab8ae03505e55d00c1ab408062c3481b0e3ecd2fd Compares GitHub pull ownership and collaborator access against the first recorded solution.
+    // verus-boundary 9680afaf9269e8b60971be36c3153b0dd17ded0cd0dcb837ff6a31f9d8c37c21 Rechecks the current contributor and GitHub write access for recovery and the stored first solution for ordinary updates.
     async fn check_proof_author(
         &self,
         app: &App,
         access: &ProofAccess<'_>,
         base: &str,
         policy_upgrade: bool,
+        recovery: bool,
         current: &CanonicalPull,
     ) -> Verification<()> {
         let template = policy_upgrade && requested_template(&current.pull.head.branch).is_some();
-        if !template && base == self.registration.baseline_sha {
+        if !template && !recovery && base == self.registration.baseline_sha {
             return Ok(());
         }
         let inbox = app
@@ -698,11 +733,15 @@ impl Attempt<'_> {
             .proof_attempts()
             .await
             .map_err(|_| OWNER_UNVERIFIED)?;
-        if let Some(owner) = self
+        let owner = self
             .registration
             .repository_owner(access, self.slug, inbox, base, policy_upgrade)
-            .await?
-        {
+            .await?;
+        if recovery {
+            if !current.user.has_write_access(access, self.slug).await? {
+                return Err("proof_author_or_write_access_required");
+            }
+        } else if let Some(owner) = owner {
             if template
                 && check_transfer(access, self.slug, self.repository, &owner, current).await?
             {
@@ -717,13 +756,13 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary 14d29b66adfa4395392c56bf1cddd50cb09e7049d6b86a74d62c8e9217803c72 Reads the fixed Git trees, workflows and registries and passes their facts to the registered maintenance change checks.
+    // verus-boundary 2651b846c7f7269d5a009d05708c03dc097db578bf9b752fbf6f853de7129611 Reads GitHub comparisons, recursive trees and pinned bytes for the applicable recovery, template or migration policy.
     async fn check_policy_change(
         &self,
         app: &App,
         access: &ProofAccess<'_>,
         identity: &Identity,
-    ) -> Verification<(&'static str, Option<String>, Option<Document>)> {
+    ) -> Verification<(&'static str, Option<MaintenanceSource>, Option<Document>)> {
         let prefix = format!("repos/{}", self.slug);
         let base = &identity.base;
         let head = &identity.head;
@@ -739,6 +778,43 @@ impl Attempt<'_> {
             raw_file(access, &prefix, TARGET_REGISTRY, base),
             raw_file(access, &prefix, TARGET_REGISTRY, head),
         )?;
+        let checker = migration_checker(&identity.harness_revision);
+        if comparison["files"].as_array().is_some_and(|files| {
+            files
+                .iter()
+                .any(|file| file["filename"] == RECOVERY_WORKFLOW)
+        }) {
+            let registered: Registry =
+                serde_json::from_slice(&original).map_err(|_| INVALID_UPGRADE)?;
+            if !policy::recovery_install(
+                self.repository,
+                self.slug,
+                base,
+                checker,
+                identity.contributor_id,
+                original == candidate,
+            ) || registered.harness_revision != identity.harness_revision
+                || registered.repository != self.slug
+                || registered.branch != "main"
+                || registered.schema != "mathesis.paper-targets.v1"
+            {
+                return Err(INVALID_UPGRADE);
+            }
+            let (before, workflow) = tokio::try_join!(
+                json::<Value>(access.request(
+                    Method::GET,
+                    &format!("{prefix}/git/trees/{base}?recursive=1"),
+                )),
+                raw_file(access, &prefix, RECOVERY_WORKFLOW, head),
+            )?;
+            check_recovery_delta(&comparison, &before, &tree, base, head, &workflow)?;
+            let paper = paper_policy(&identity.harness_revision).ok_or(INVALID_UPGRADE)?;
+            return Ok((
+                paper.checker,
+                Some(MaintenanceSource::RecoveryPublisher),
+                None,
+            ));
+        }
         if comparison["files"]
             .as_array()
             .is_some_and(|files| files.iter().any(|file| file["filename"] == "README.md"))
@@ -753,7 +829,6 @@ impl Attempt<'_> {
                 .await?;
             return Ok((checker, None, Some(signed)));
         }
-        let checker = migration_checker(&identity.harness_revision);
         if original == candidate && policy::managed_template_checker(checker) {
             let paper = paper_policy(&identity.harness_revision).ok_or(INVALID_UPGRADE)?;
             let publication = matches!(checker, policy::Checker::Publication);
@@ -777,7 +852,11 @@ impl Attempt<'_> {
                 let (topic_base, official) =
                     tokio::try_join!(tree_at(self.slug, base), tree_at(SOURCE, release),)?;
                 book_template::verify(checker, &topic_base, &tree, &official, &official, false)?;
-                return Ok((paper.checker, Some(release.to_owned()), None));
+                return Ok((
+                    paper.checker,
+                    Some(MaintenanceSource::BookTemplate(release.to_owned())),
+                    None,
+                ));
             }
             let (topic_base, old_manifest, new_manifest) = tokio::try_join!(
                 tree_at(self.slug, base),
@@ -814,7 +893,11 @@ impl Attempt<'_> {
                     .map(|(old, new)| (old.as_slice(), new.as_slice())),
             )
             .await?;
-            return Ok((paper.checker, Some(release), None));
+            return Ok((
+                paper.checker,
+                Some(MaintenanceSource::BookTemplate(release)),
+                None,
+            ));
         }
         let next = check_upgrade_registry(&original, &candidate, &identity.harness_revision)?;
         let paths: &[_] = if identity.harness_revision == next {
@@ -998,7 +1081,7 @@ impl Attempt<'_> {
         Ok(merge)
     }
 
-    // verus-boundary a85be99eea57b85d640aae386c23da06a900e584863a93c12b92dee4c8a43416 Decodes a MongoDB topic citation and validates its pull, head and base identifiers.
+    // verus-boundary 563be9dccec2fa34af63a3f6bb9463942e9e73e602cc0b9805c232fa05363428 Decodes archived PR, attempt and workflow bindings for recovery_maintenance and recovery_repository before merge preflight.
     pub(super) fn merge_evidence(&self, citation: &Document) -> Verification<MergeEvidence> {
         let topic: TopicProof = mongodb::bson::deserialize_from_document(
             citation
@@ -1026,15 +1109,27 @@ impl Attempt<'_> {
         if !sha(&base) {
             return Err("invalid_topic_binding");
         }
+        let recovery = citation
+            .get_document("receiptEvidence")
+            .is_ok_and(|evidence| evidence.contains_key("recoveryPublisherRevision"));
+        if recovery
+            && (!recovery_maintenance(citation)
+                || citation.get_str("runId").ok() != Some(self.run.to_string().as_str())
+                || citation.get_i64("runAttempt").ok() != Some(self.attempt)
+                || !policy::recovery_repository(self.repository, self.slug))
+        {
+            return Err(INVALID_UPGRADE);
+        }
         Ok(MergeEvidence {
             topic,
             number,
             head: head.to_owned(),
             base,
+            recovery,
         })
     }
 
-    // verus-boundary 7557e4430e0e47161498e4ee0e146b6fa452b007bfaf5430c57a3a2e041cbe8c Reads the current pull, main ref and candidate commit from GitHub and validates their checked tree.
+    // verus-boundary 485d911402a5dccc2299f9158f84ab30a6e252e994ee43c529c36ce5ce70b682 Checks the GitHub merge candidate, parent commits, protected base, current pull and contributor permission.
     pub(super) async fn current_merge_candidate(
         &self,
         app: &App,
@@ -1048,6 +1143,7 @@ impl Attempt<'_> {
             number,
             head,
             base,
+            recovery,
         } = evidence;
         let (number, head, base) = (*number, head.as_str(), base.as_str());
         topic.check(pull, self, number, base, head)?;
@@ -1064,6 +1160,11 @@ impl Attempt<'_> {
         // A parent edge on the authenticated head proves ancestry. Otherwise
         // use GitHub's merge-base decision for indirect or missing history.
         let parents = head_commit["parents"].as_array();
+        if *recovery
+            && !matches!(parents.map(Vec::as_slice), Some([parent]) if parent["sha"] == base)
+        {
+            return Err("merge_candidate_mismatch");
+        }
         if !policy::direct_merge_ancestry(
             head_commit["sha"] == head,
             parents.is_some_and(|rows| rows.iter().any(|parent| parent["sha"] == base)),
@@ -1087,7 +1188,7 @@ impl Attempt<'_> {
             return Err("topic_main_mismatch");
         }
         topic.check(&current, self, number, base, head)?;
-        self.check_proof_author(app, access, base, policy_upgrade, &current)
+        self.check_proof_author(app, access, base, policy_upgrade, *recovery, &current)
             .await?;
         if current.test_merge_sha()? != merge {
             return Err("merge_candidate_pending");
@@ -1164,7 +1265,7 @@ impl Attempt<'_> {
         Ok(Some(landed.to_owned()))
     }
 
-    // verus-boundary 99b1d233332cd036213fdb7373dc0f690a501f398af54a7b9702f92c5afe7705 Prepares GitHub's guarded merge request with the installation, repository, pull and expected commit IDs.
+    // verus-boundary 6005797284b415cc724ba681fc94ca5698e7481aa0eb988eedc85c190aae29a2 Passes the verified official or recovery workflow scope, installation and exact PR revisions to GitHub guarded merge.
     pub(super) async fn prepare_merge(
         &self,
         access: &ProofAccess<'_>,
@@ -1182,7 +1283,7 @@ impl Attempt<'_> {
                 evidence.number,
                 (&evidence.base, &evidence.head),
                 &url,
-                official_upgrade,
+                official_upgrade || evidence.recovery,
             )
             .await
             .map_err(|error| {
@@ -1448,7 +1549,7 @@ impl Registration {
             .map(|solution| solution.owner))
     }
 
-    // verus-boundary bd0993762d5353dd3a0d5e3e9cf50f97562a635c8943b0346e489695c39c97f0 Traverses paginated first-parent GitHub history and joins each merged pull to its frozen MongoDB receipt and policy migration.
+    // verus-boundary 4a260cf43fc2d231b540ece949e00dbd299fa2ad8708bf64649af8d5da02bb59 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
     pub(super) async fn first_solution(
         &self,
         access: &ProofAccess<'_>,
@@ -1531,7 +1632,15 @@ impl Registration {
             });
             let evidence = inbox
                 .find_one(proof)
-                .projection(doc! {"verifiedReceipt.citation.verdict": 1, "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1, "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision": 1, "verifiedReceipt.citation.receiptEvidence.bookTemplateRevision": 1})
+                .projection(doc! {
+                    "verifiedReceipt.citation.verdict": 1,
+                    "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1,
+                    "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision": 1,
+                    "verifiedReceipt.citation.receiptEvidence.bookTemplateRevision": 1,
+                    "verifiedReceipt.citation.receiptEvidence.recoveryPublisherRevision": 1,
+                    "verifiedReceipt.citation.officialTemplateRevision": 1,
+                    "verifiedReceipt.citation.topicProof.headRepository": 1,
+                })
                 .await
                 .map_err(|_| OWNER_UNVERIFIED)?;
             let Some(evidence) = evidence else {
@@ -1564,7 +1673,27 @@ impl Registration {
                     let evidence = citation
                         .get_document("receiptEvidence")
                         .map_err(|_| OWNER_UNVERIFIED)?;
-                    prior_upgrade = Some(next_policy_upgrade(prior_upgrade, evidence)?);
+                    let next = next_policy_upgrade(prior_upgrade, evidence)?;
+                    if evidence.contains_key("recoveryPublisherRevision") {
+                        let repository = pull.base.repo.id;
+                        let source = citation
+                            .get_document("topicProof")
+                            .and_then(|topic| topic.get_str("headRepository"))
+                            .map_err(|_| OWNER_UNVERIFIED)?;
+                        if citation.contains_key("officialTemplateRevision")
+                            || source != self.repository_id
+                            || !policy::recovery_repository(repository, slug)
+                            || !policy::recovery_origin(
+                                repository,
+                                &previous,
+                                migration_checker(next),
+                                pull.user.id,
+                            )
+                        {
+                            return Err(OWNER_UNVERIFIED);
+                        }
+                    }
+                    prior_upgrade = Some(next);
                 }
                 _ => return Err(OWNER_UNVERIFIED),
             }
@@ -2030,6 +2159,7 @@ pub(super) struct CheckedMerge {
 
 pub(super) struct MergeEvidence {
     topic: TopicProof,
+    recovery: bool,
     pub number: u64,
     pub head: String,
     pub base: String,
@@ -2899,6 +3029,124 @@ fn corrected_readme_titles(original: &str, en: &str, zh: &str) -> Option<String>
     .ok()
 }
 
+// verus-boundary 1a149ad890f6654bac09904fca9d9bbfd5f290f66da4182e5f52a2f6dd5d394d Reads both copies of the archived author and base, the PR origin and the pinned publisher for recovery_citation.
+pub(super) fn recovery_maintenance(citation: &Document) -> bool {
+    let (Ok(evidence), Ok(topic), Ok(author)) = (
+        citation.get_document("receiptEvidence"),
+        citation.get_document("topicProof"),
+        citation
+            .get_document("author")
+            .and_then(|author| author.get_str("githubId")),
+    ) else {
+        return false;
+    };
+    let (Ok(repository), Ok(base), Ok(checker), Ok(branch)) = (
+        topic.get_str("headRepository"),
+        topic.get_str("baseSha"),
+        evidence.get_str("checkerRevision"),
+        topic.get_str("headBranch"),
+    ) else {
+        return false;
+    };
+    policy::recovery_citation(
+        citation.get_str("verdict").ok() == Some(POLICY_UPGRADE),
+        policy::recovery_origin(
+            repository.parse().unwrap_or_default(),
+            base,
+            migration_checker(checker),
+            author.parse().unwrap_or_default(),
+        ),
+        topic.get_str("authorId").ok() == Some(author)
+            && decimal(author)
+            && decimal(repository)
+            && topic.get_str("pullId").is_ok_and(decimal)
+            && citation.get_str("pullRequestNumber").is_ok_and(decimal)
+            && !branch.is_empty()
+            && requested_template(branch).is_none(),
+        evidence.get_str("workflowKind").ok() == Some(TOPIC_SOURCE)
+            && evidence.get_str("workflowRevision").ok() == Some(base),
+        !citation.contains_key("officialTemplateRevision")
+            && !citation.contains_key("titleErratum"),
+        evidence.contains_key("recoveryPublisherRevision")
+            && next_policy_upgrade(None, evidence).is_ok(),
+    )
+}
+
+type RecoveryEntries<'a> = BTreeMap<&'a str, (&'a str, &'a str, &'a str)>;
+
+// verus-boundary 6c2ed095f49b66a3f0fa2a44bfc399084f67ac84fe80401b7bf645e938641b54 Decodes complete recursive GitHub trees, retaining all modes and OIDs except the two directories whose child changes.
+fn recovery_entries(tree: &Value) -> Verification<RecoveryEntries<'_>> {
+    if tree["truncated"] != false {
+        return Err(INVALID_UPGRADE);
+    }
+    let mut entries = BTreeMap::new();
+    for row in tree["tree"].as_array().ok_or(INVALID_UPGRADE)? {
+        let path = row["path"]
+            .as_str()
+            .filter(|p| !p.is_empty())
+            .ok_or(INVALID_UPGRADE)?;
+        let kind = row["type"].as_str().ok_or(INVALID_UPGRADE)?;
+        let mode = row["mode"].as_str().ok_or(INVALID_UPGRADE)?;
+        let oid = row["sha"]
+            .as_str()
+            .filter(|s| sha(s))
+            .ok_or(INVALID_UPGRADE)?;
+        let oid = if matches!(path, ".github" | ".github/workflows") {
+            if (kind, mode) != ("tree", "040000") {
+                return Err(INVALID_UPGRADE);
+            }
+            ""
+        } else {
+            oid
+        };
+        if entries.insert(path, (kind, mode, oid)).is_some() {
+            return Err(INVALID_UPGRADE);
+        }
+    }
+    Ok(entries)
+}
+
+// verus-boundary de0cad5a2b1ffd6ecf74705cfa74dddd18e82cdfad7360922b15ea80fcb5b7ee Binds GitHub's single-commit comparison to both recursive Git trees and the raw file at the checked head for recovery_delta.
+fn check_recovery_delta(
+    comparison: &Value,
+    before: &Value,
+    after: &Value,
+    base: &str,
+    head: &str,
+    workflow: &[u8],
+) -> Verification<()> {
+    let old = recovery_entries(before)?;
+    let mut new = recovery_entries(after)?;
+    let added = new.remove(RECOVERY_WORKFLOW);
+    let commits = comparison["commits"].as_array().map(Vec::as_slice);
+    let changes = comparison["files"].as_array().map(Vec::as_slice);
+    let direct = head != base
+        && sha(head)
+        && comparison["base_commit"]["sha"] == base
+        && comparison["merge_base_commit"]["sha"] == base
+        && comparison["total_commits"] == 1
+        && matches!(commits, Some([commit]) if commit["sha"] == head
+            && matches!(commit["parents"].as_array().map(Vec::as_slice), Some([parent]) if parent["sha"] == base));
+    let single = matches!(changes, Some([file]) if file["filename"] == RECOVERY_WORKFLOW
+        && file["status"] == "added"
+        && file.get("previous_filename").is_none()
+        && added.is_some_and(|(_, _, oid)| file["sha"] == oid));
+    policy::recovery_delta(
+        direct,
+        single,
+        matches!(added, Some(("blob", "100644", _))),
+        old == new
+            && old.contains_key(".github")
+            && old.contains_key(".github/workflows")
+            && [TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW]
+                .iter()
+                .all(|path| matches!(old.get(path), Some(("blob", "100644", _)))),
+        policy::recovery_workflow_digest(&hash(workflow)),
+    )
+    .then_some(())
+    .ok_or(INVALID_UPGRADE)
+}
+
 // verus-boundary f2500ac5bdf65e0859e94f7fe9d860eac00bffde06a7d0165b935c26a40388a9 Normalizes GitHub comparison and tree JSON for upgrade_trees and upgrade_paths.
 fn check_upgrade_paths(
     comparison: &Value,
@@ -2932,7 +3180,7 @@ fn check_upgrade_paths(
     Ok(())
 }
 
-// verus-boundary 3aa3ed30d988dc5de7d3ef0024305e330b0b67337c52803fd23e4ed8e4b51a0c Reads the stored checker and official release from BSON and uses the verified maintenance and migration decisions to resolve the active policy.
+// verus-boundary afe9461285aa1e834c51820003a5ce2bd94b95192bb3a00b61015a465fa4e4ec Normalizes stored publisher and checker revisions for recovery_history, managed_template_receipt and migration.
 fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification<&'static str> {
     let checker = evidence
         .get_str("checkerRevision")
@@ -2942,6 +3190,18 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         .get("nextCheckerRevision")
         .map(|value| value.as_str().ok_or(OWNER_UNVERIFIED))
         .transpose()?;
+    if let Some(publisher) = evidence.get("recoveryPublisherRevision") {
+        let paper = paper_policy(checker).ok_or(OWNER_UNVERIFIED)?;
+        return policy::recovery_history(
+            migration_checker(checker),
+            publisher.as_str() == Some(RECOVERY_PUBLISHER),
+            !evidence.contains_key("bookTemplateRevision"),
+            next == Some(checker),
+            prior.is_none_or(|pin| pin == checker),
+        )
+        .then_some(paper.checker)
+        .ok_or(OWNER_UNVERIFIED);
+    }
     if let Some(release) = evidence.get("bookTemplateRevision") {
         let paper = paper_policy(checker).ok_or(OWNER_UNVERIFIED)?;
         let version = migration_checker(checker);

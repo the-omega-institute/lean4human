@@ -2038,6 +2038,24 @@ async fn receipt_json(app: &App, path: &str) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap()).unwrap()
 }
 
+fn receipt_reviewer_routes() -> Router {
+    Router::new()
+        .route(
+            "/oauth/userinfo",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
+                Json(json!({"sub":"receipt-reviewer"}))
+            }),
+        )
+        .route(
+            "/api/v1/orgs/publisher/authorization",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
+                Json(json!({"id":"publisher", "your_role":"admin"}))
+            }),
+        )
+}
+
 async fn retry_delivery(scenario: ReceiptScenario) {
     use ProviderState::*;
 
@@ -2082,21 +2100,7 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     let second_revision_requests = Arc::new(AtomicUsize::new(0));
     let archive_requests = Arc::new(AtomicUsize::new(0));
     let set_provider = |state| *provider.lock().unwrap() = state;
-    let routes = Router::new()
-        .route(
-            "/oauth/userinfo",
-            get(|headers: HeaderMap| async move {
-                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
-                Json(json!({"sub":"receipt-reviewer"}))
-            }),
-        )
-        .route(
-            "/api/v1/orgs/publisher/authorization",
-            get(|headers: HeaderMap| async move {
-                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
-                Json(json!({"id":"publisher", "your_role":"admin"}))
-            }),
-        )
+    let routes = receipt_reviewer_routes()
         .route(
             "/app/installations/20/access_tokens",
             post({
@@ -4363,6 +4367,962 @@ fn installed_verifier_recovery_uses_the_release_for_the_actual_workflows() {
     }
 }
 
+const RECOVERY_SLUG: &str =
+    "lean4human/L4H-20261211-061833-6285-TwoMoveZeroSumScoresEqualAntagonisticPayoffDifferences";
+const RECOVERY_REPO: u64 = 1492273152;
+const RECOVERY_BASE: &str = "953ab7ac4c304fe4e72b87cd803cca2fc208d415";
+const RECOVERY_AUTHOR: u64 = 1593871;
+const RECOVERY_BYTES: &[u8] = include_bytes!("fixtures/mathesis/paper-proof-recovery.yml");
+
+#[test]
+fn recovery_installation_is_limited_to_the_registered_topic_and_checker() {
+    let (repo, slug, base, author) = (RECOVERY_REPO, RECOVERY_SLUG, RECOVERY_BASE, RECOVERY_AUTHOR);
+    let checker = SIX_HOUR_PROOF_CHECKER;
+    let admits = |id, name: &str, revision: &str, pin: &str, actor, unchanged| {
+        policy::recovery_install(id, name, revision, migration_checker(pin), actor, unchanged)
+    };
+    assert!(admits(repo, slug, base, checker, author, true));
+    for (id, name, revision, pin, actor, unchanged) in [
+        (repo + 1, slug, base, checker, author, true),
+        (repo, SLUG, base, checker, author, true),
+        (repo, slug, BASE, checker, author, true),
+        (repo, slug, base, SHARED_IMAGE_CHECKER, author, true),
+        (repo, slug, base, checker, author + 1, true),
+        (repo, slug, base, checker, author, false),
+        (
+            1490286082,
+            "lean4human/L4H-20261209-181838-768B-ZhangQubitIncompatibilityProbability",
+            "b1ee45d43505759c1f39535599ea7571e402cad1",
+            SHARED_IMAGE_CHECKER,
+            author,
+            true,
+        ),
+        (
+            1489909462,
+            "lean4human/L4H-20261209-130900-16B6-TaHoangNguyenFerrersStability",
+            "b8055628fe67b645a262595f353565d67fd97cba",
+            INDEX_COVERAGE_CHECKER,
+            author,
+            true,
+        ),
+    ] {
+        assert!(
+            !admits(id, name, revision, pin, actor, unchanged),
+            "{name} {revision} {actor}"
+        );
+    }
+    assert_eq!(
+        RECOVERY_WORKFLOW,
+        ".github/workflows/paper-proof-recovery.yml"
+    );
+    assert!(policy::recovery_workflow_digest(&hash(RECOVERY_BYTES)));
+    assert!(std::str::from_utf8(RECOVERY_BYTES)
+        .unwrap()
+        .lines()
+        .any(|line| line.trim() == format!("ref: {RECOVERY_PUBLISHER}")));
+}
+
+fn recovery_comparison() -> Value {
+    json!({
+        "base_commit":{"sha":RECOVERY_BASE}, "merge_base_commit":{"sha":RECOVERY_BASE},
+        "total_commits":1, "commits":[{"sha":HEAD,"parents":[{"sha":RECOVERY_BASE}]}],
+        "files":[{"filename":RECOVERY_WORKFLOW,"status":"added","sha":LATER_HEAD}]
+    })
+}
+
+fn recovery_tree(candidate: bool) -> Value {
+    let mut entries = vec![
+        json!({"path":".github","mode":"040000","type":"tree","sha":if candidate { HEAD } else { BASE }}),
+        json!({"path":".github/workflows","mode":"040000","type":"tree","sha":if candidate { LATER_HEAD } else { HEAD }}),
+    ];
+    for path in [
+        TARGET_REGISTRY,
+        PROOF_WORKFLOW,
+        PUBLISH_WORKFLOW,
+        "Proof.lean",
+    ] {
+        entries.push(json!({"path":path,"mode":"100644","type":"blob","sha":BASE}));
+    }
+    if candidate {
+        entries
+            .push(json!({"path":RECOVERY_WORKFLOW,"mode":"100644","type":"blob","sha":LATER_HEAD}));
+    }
+    json!({"truncated":false, "tree":entries})
+}
+
+#[test]
+fn recovery_requires_a_direct_commit_and_one_exact_workflow() {
+    let delta = json!({"compare":recovery_comparison(),"old":recovery_tree(false),"new":recovery_tree(true)});
+    let check = |data: &Value, bytes: &[u8]| {
+        check_recovery_delta(
+            &data["compare"],
+            &data["old"],
+            &data["new"],
+            RECOVERY_BASE,
+            HEAD,
+            bytes,
+        )
+    };
+    assert_eq!(check(&delta, RECOVERY_BYTES), Ok(()));
+    let mut changed = RECOVERY_BYTES.to_vec();
+    changed.push(b'\n');
+    assert_eq!(check(&delta, &changed), Err(INVALID_UPGRADE));
+    let mut missing = delta.clone();
+    missing["compare"]["files"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sha");
+    assert_eq!(check(&missing, RECOVERY_BYTES), Err(INVALID_UPGRADE));
+    for (field, wrong) in [
+        ("/compare/base_commit/sha", json!(BASE)),
+        ("/compare/merge_base_commit/sha", json!(BASE)),
+        ("/compare/total_commits", json!(2)),
+        ("/compare/commits/0/sha", json!(LATER_HEAD)),
+        ("/compare/commits/0/parents/0/sha", json!(BASE)),
+        (
+            "/compare/commits/0/parents",
+            json!([{"sha":RECOVERY_BASE},{"sha":BASE}]),
+        ),
+        ("/compare/files/0/filename", json!(PROOF_WORKFLOW)),
+        ("/compare/files/0/status", json!("modified")),
+        ("/compare/files/0/sha", json!(BASE)),
+        ("/old/truncated", json!(true)),
+        ("/new/truncated", json!(true)),
+        ("/new/tree/5/sha", json!(LATER_HEAD)),
+        ("/new/tree/6/mode", json!("120000")),
+        ("/new/tree/6/mode", json!("100755")),
+        ("/new/tree/6/type", json!("tree")),
+        ("/new/tree/6/sha", Value::Null),
+    ] {
+        let mut mutated = delta.clone();
+        *mutated.pointer_mut(field).unwrap() = wrong;
+        assert_eq!(
+            check(&mutated, RECOVERY_BYTES),
+            Err(INVALID_UPGRADE),
+            "{field}"
+        );
+    }
+    for (field, extra) in [
+        (
+            "/compare/files",
+            json!({"filename":"Proof.lean","status":"modified"}),
+        ),
+        (
+            "/new/tree",
+            json!({"path":"Extra.lean","mode":"100644","type":"blob","sha":HEAD}),
+        ),
+        ("/new/tree", delta["new"]["tree"][6].clone()),
+        ("/old/tree", delta["new"]["tree"][6].clone()),
+    ] {
+        let mut mutated = delta.clone();
+        mutated
+            .pointer_mut(field)
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(extra);
+        assert_eq!(
+            check(&mutated, RECOVERY_BYTES),
+            Err(INVALID_UPGRADE),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn recovery_delta_checks_6285_sized_trees_with_four_readers() {
+    const READERS: usize = 4;
+    const ROUNDS: usize = 32;
+    let comparison = recovery_comparison();
+    let mut before = recovery_tree(false);
+    let mut after = recovery_tree(true);
+    let existing = before["tree"].as_array().unwrap().len();
+    for index in existing..674 {
+        let entry = json!({
+            "path":format!("lean/engineering/Modules/Imported{index}.lean"),
+            "mode":"100644", "type":"blob", "sha":format!("{index:040x}")
+        });
+        before["tree"].as_array_mut().unwrap().push(entry.clone());
+        after["tree"].as_array_mut().unwrap().push(entry);
+    }
+    assert_eq!(before["tree"].as_array().unwrap().len(), 674);
+    assert_eq!(after["tree"].as_array().unwrap().len(), 675);
+    let mut tampered = RECOVERY_BYTES.to_vec();
+    tampered[0] ^= 1;
+    let start = std::sync::Barrier::new(READERS);
+    let measure = |reader: usize| {
+        let mut times = Vec::with_capacity(ROUNDS);
+        start.wait();
+        for round in 0..ROUNDS {
+            let (bytes, expected) = if (reader + round).is_multiple_of(2) {
+                (RECOVERY_BYTES, Ok(()))
+            } else {
+                (tampered.as_slice(), Err(INVALID_UPGRADE))
+            };
+            let begin = std::time::Instant::now();
+            let result =
+                check_recovery_delta(&comparison, &before, &after, RECOVERY_BASE, HEAD, bytes);
+            times.push(begin.elapsed());
+            assert_eq!(result, expected, "reader={reader} round={round}");
+        }
+        times
+    };
+    let mut samples = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..READERS)
+            .map(|reader| scope.spawn(move || measure(reader)))
+            .collect();
+        readers
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(samples.len(), 128);
+    samples.sort_unstable();
+    let p95 = samples[(95 * samples.len()).div_ceil(100) - 1];
+    eprintln!(
+        "check_recovery_delta nodes=674/675 readers={READERS} rounds={ROUNDS} correct={} p95_us={}",
+        samples.len(),
+        p95.as_micros()
+    );
+    assert!(p95 < Duration::from_millis(200), "p95={p95:?}");
+}
+
+#[test]
+fn recovery_history_keeps_the_checker_and_rejects_template_authority() {
+    let evidence = doc! {
+        "checkerRevision": SIX_HOUR_PROOF_CHECKER,
+        "nextCheckerRevision": SIX_HOUR_PROOF_CHECKER,
+        "recoveryPublisherRevision": RECOVERY_PUBLISHER,
+    };
+    for prior in [None, Some(SIX_HOUR_PROOF_CHECKER)] {
+        assert_eq!(
+            next_policy_upgrade(prior, &evidence),
+            Ok(SIX_HOUR_PROOF_CHECKER)
+        );
+    }
+    assert_eq!(
+        next_policy_upgrade(Some(SHARED_IMAGE_CHECKER), &evidence),
+        Err(OWNER_UNVERIFIED)
+    );
+    for (key, value) in [
+        ("recoveryPublisherRevision", HEAD),
+        ("bookTemplateRevision", book_template::SIX_HOUR_TEMPLATE),
+        ("checkerRevision", SHARED_IMAGE_CHECKER),
+        ("nextCheckerRevision", SHARED_IMAGE_CHECKER),
+    ] {
+        let mut bad = evidence.clone();
+        bad.insert(key, value);
+        assert_eq!(
+            next_policy_upgrade(None, &bad),
+            Err(OWNER_UNVERIFIED),
+            "{key}"
+        );
+    }
+    let mut missing = evidence;
+    missing.remove("nextCheckerRevision");
+    assert_eq!(next_policy_upgrade(None, &missing), Err(OWNER_UNVERIFIED));
+}
+
+// The six-hour checker kept the earlier workflow except for the pin, job limits
+// and the two invocations of the shared environment preparation script.
+fn recovery_checker_workflow() -> String {
+    let mut workflow = include_str!("fixtures/mathesis/failed-review-paper-proof.yml")
+        .replace(INDEX_COVERAGE_CHECKER, SIX_HOUR_PROOF_CHECKER)
+        .replace("timeout-minutes: 50", "timeout-minutes: 360");
+    let prepare = "bash checker/sdk/proof-harness/templates/paper/prepare-environment.sh checker/sdk/proof-harness \"$RUNNER_TEMP/proof-image\"\n";
+    let image = "          image=\"$RUNNER_TEMP/proof-image\"";
+    let start = workflow
+        .find(&format!(
+            "        run: |\n          set -euo pipefail\n{image}"
+        ))
+        .unwrap();
+    let end = workflow
+        .find("      - name: Save trusted foundations")
+        .unwrap();
+    workflow.replace_range(start..end, &format!("        run: {prepare}"));
+    let start = workflow.find(image).unwrap();
+    let end = start
+        + workflow[start..]
+            .find("          bash checker/sdk/proof-harness/templates/configure-sandbox.sh")
+            .unwrap();
+    workflow.replace_range(start..end, &format!("          {prepare}"));
+    assert_eq!(
+        hash(workflow.as_bytes()),
+        paper_policy(SIX_HOUR_PROOF_CHECKER).unwrap().proof_digest
+    );
+    workflow
+}
+
+fn recovery_fixture() -> (Value, Vec<u8>) {
+    let mut fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let branch = "maintenance/archive-6285";
+    let run = &mut fixture["attempt"];
+    run["repository"] = json!({"id":RECOVERY_REPO,"full_name":RECOVERY_SLUG});
+    run["head_repository"]["id"] = json!(RECOVERY_REPO);
+    run["head_branch"] = json!(branch);
+    run["event"] = json!("pull_request_target");
+    run["path"] = json!(PROOF_WORKFLOW);
+    run["created_at"] = json!("2026-12-01T23:40:00Z");
+    let pull = &mut run["pull_requests"][0];
+    pull["base"]["repo"]["id"] = json!(RECOVERY_REPO);
+    pull["base"]["sha"] = json!(RECOVERY_BASE);
+    pull["head"]["repo"]["id"] = json!(RECOVERY_REPO);
+    pull["head"]["ref"] = json!(branch);
+
+    let suite = &mut fixture["source"]["data"]["node"];
+    suite["commit"]["repository"] =
+        json!({"databaseId":RECOVERY_REPO,"nameWithOwner":RECOVERY_SLUG});
+    let workflow = &mut suite["workflowRun"];
+    workflow["event"] = json!("pull_request_target");
+    workflow["workflow"]["resourcePath"] = json!(format!(
+        "/{RECOVERY_SLUG}/actions/workflows/paper-proof.yml"
+    ));
+    workflow["file"] = json!({
+        "path":PROOF_WORKFLOW, "repositoryName":RECOVERY_SLUG.split_once('/').unwrap().1,
+        "repositoryFileUrl":format!("https://github.com/{RECOVERY_SLUG}/blob/{RECOVERY_BASE}/{PROOF_WORKFLOW}")
+    });
+    let job = &mut fixture["jobs"]["jobs"][0];
+    job["name"] = json!("Paper contribution checks");
+    let mut upload = job["steps"][0].clone();
+    upload["name"] = json!("Preserve actual inputs and receipts");
+    upload["number"] = json!(18);
+    job["steps"] = json!([
+        {"number":16,"name":"Check the exact proof in the offline sandbox","conclusion":"skipped"},
+        {"number":17,"name":"Extract target statements for maintenance validation","conclusion":"success"},
+        upload
+    ]);
+    fixture["registry"]["repository"] = json!(RECOVERY_SLUG);
+    fixture["registry"]["harness_revision"] = json!(SIX_HOUR_PROOF_CHECKER);
+    fixture["registry"]["allow_solution_updates"] = json!(true);
+    let archive = upgrade_archive(
+        &fixture,
+        json!({
+            "repository":RECOVERY_SLUG, "pull_request":4, "contributor":"loning",
+            "contributor_id":RECOVERY_AUTHOR, "base":RECOVERY_BASE, "head":HEAD,
+            "harness_revision":SIX_HOUR_PROOF_CHECKER
+        }),
+    );
+    let artifact = &mut fixture["artifact"];
+    artifact["name"] = json!("paper-proof-4-1");
+    artifact["workflow_run"]["repository_id"] = json!(RECOVERY_REPO);
+    artifact["workflow_run"]["head_repository_id"] = json!(RECOVERY_REPO);
+    *artifact = artifact_metadata(artifact.take(), &archive);
+    (fixture, archive)
+}
+
+fn recovery_rules(path: &str, strict: bool) -> Value {
+    let proof = "Lean4Human proof-only main";
+    let update = "Lean4Human App-only topic merges";
+    let main = json!({"ref_name":{"include":["refs/heads/main"],"exclude":[]}});
+    let mut rules = vec![
+        json!({"type":"deletion"}),
+        json!({"type":"non_fast_forward"}),
+        json!({"type":"pull_request","parameters":{
+            "required_approving_review_count":0,"dismiss_stale_reviews_on_push":false,
+            "require_code_owner_review":false,"require_last_push_approval":false,
+            "required_review_thread_resolution":false,"allowed_merge_methods":["merge"]
+        }}),
+        json!({"type":"required_status_checks","parameters":{
+            "strict_required_status_checks_policy":strict,"do_not_enforce_on_create":false,
+            "required_status_checks":[{"context":provisioning::PROOF_GATE_CONTEXT,"integration_id":10}]
+        }}),
+    ];
+    let mut restriction =
+        json!({"type":"update","parameters":{"update_allows_fetch_and_merge":false}});
+    match path {
+        "/rulesets" => json!([{"id":11,"name":proof},{"id":12,"name":update}]),
+        "/rulesets/11" => json!({"id":11,"name":proof,"target":"branch","enforcement":"active",
+            "bypass_actors":[],"conditions":main,"rules":rules}),
+        "/rulesets/12" => json!({"id":12,"name":update,"target":"branch","enforcement":"active",
+            "bypass_actors":[{"actor_id":10,"actor_type":"Integration","bypass_mode":"pull_request"}],
+            "conditions":main,"rules":[restriction]}),
+        "/rules/branches/main" => {
+            for rule in &mut rules {
+                rule["ruleset_id"] = json!(11);
+            }
+            restriction["ruleset_id"] = json!(12);
+            rules.push(restriction);
+            Value::Array(rules)
+        }
+        _ => panic!("unexpected rules path {path}"),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RecoveryFault {
+    #[default]
+    Healthy,
+    Fork,
+    WrongBytes,
+    RegistryChanged,
+    WrongAuthor,
+    Closed,
+    StaleHead,
+    StaleBase,
+    Unprotected,
+    WrongUser,
+    MissingPermission,
+    ReadOnly,
+    WrongParent,
+    WeakRules,
+    NoWorkflowsPermission,
+    WrongLanding,
+}
+
+#[derive(Default)]
+struct RecoveryState {
+    fault: RecoveryFault,
+    downloads: usize,
+    statuses: Vec<String>,
+    merge_writes: usize,
+}
+
+const TEST_CANDIDATE: &str = "3333333333333333333333333333333333333333";
+const TEST_LANDING: &str = "5555555555555555555555555555555555555555";
+const TEST_TREE: &str = "4444444444444444444444444444444444444444";
+
+const SOLUTION_BASE: &str = "bda027589ed9831f48656ee2e404d3baf5a25587";
+const SOLUTION_HEAD: &str = "2c96c52d1229d08ad77b06c57b31e5d497cd95cc";
+
+struct RecoveryProvider {
+    fixture: Value,
+    archive: Vec<u8>,
+    checker: String,
+    blob: String,
+    state: Mutex<RecoveryState>,
+}
+
+impl RecoveryProvider {
+    fn respond(
+        &self,
+        request: axum::http::request::Parts,
+        bytes: &[u8],
+    ) -> axum::response::Response {
+        use RecoveryFault::*;
+        let mut state = self.state.lock().unwrap();
+        let fault = state.fault;
+        let path = request.uri.path();
+        let query = request.uri.query();
+        let body = || serde_json::from_slice::<Value>(bytes).unwrap();
+        if path == "/app/installations/20/access_tokens" {
+            assert_eq!(request.method, "POST");
+            let input = body();
+            assert_eq!(input["repository_ids"], json!([RECOVERY_REPO]));
+            let permissions = &input["permissions"];
+            let token = if *permissions == json!({"statuses":"write"}) {
+                "status"
+            } else if *permissions == json!({"administration":"write"}) {
+                "admin"
+            } else if *permissions == json!({"contents":"write","workflows":"write"}) {
+                if fault == NoWorkflowsPermission {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                "workflow-merge"
+            } else {
+                assert_eq!(
+                    *permissions,
+                    json!({"actions":"read","checks":"read","contents":"read","pull_requests":"read"})
+                );
+                "read"
+            };
+            return (StatusCode::CREATED, Json(json!({"token":token}))).into_response();
+        }
+        if path == "/blob" {
+            assert_eq!(request.method, "GET");
+            assert!(!request.headers.contains_key("authorization"));
+            state.downloads += 1;
+            return self.archive.clone().into_response();
+        }
+        let auth = &request.headers["authorization"];
+        if path == "/graphql" {
+            assert_eq!(request.method, "POST");
+            assert_eq!(auth, "Bearer read");
+            assert_eq!(
+                body()["variables"]["suite"],
+                self.fixture["attempt"]["check_suite_node_id"]
+            );
+            return Json(&self.fixture["source"]).into_response();
+        }
+        let relative = path
+            .strip_prefix(&format!("/repos/{RECOVERY_SLUG}"))
+            .or_else(|| path.strip_prefix(&format!("/repositories/{RECOVERY_REPO}")))
+            .unwrap();
+        if let Some(revision) = relative.strip_prefix("/statuses/") {
+            assert_eq!(request.method, "POST");
+            assert_eq!(auth, "Bearer status");
+            let status = body();
+            assert_eq!(status["state"], "success");
+            assert_eq!(status["context"], provisioning::PROOF_GATE_CONTEXT);
+            assert_eq!(
+                status["target_url"],
+                format!("https://github.com/{RECOVERY_SLUG}/actions/runs/{RUN}/attempts/1")
+            );
+            state.statuses.push(revision.to_owned());
+            return StatusCode::CREATED.into_response();
+        }
+        if relative == "/pulls/4/merge" {
+            assert_eq!(request.method, "PUT");
+            assert_eq!(auth, "Bearer workflow-merge");
+            assert_eq!(body(), json!({"sha":HEAD,"merge_method":"merge"}));
+            assert_eq!(state.statuses.last().map(String::as_str), Some(HEAD));
+            state.merge_writes += 1;
+            return Json(json!({"merged":true,"sha":TEST_LANDING})).into_response();
+        }
+        assert_eq!(request.method, "GET");
+        assert_eq!(
+            auth,
+            if relative.starts_with("/rulesets") {
+                "Bearer admin"
+            } else {
+                "Bearer read"
+            }
+        );
+        let landed = state.merge_writes != 0;
+        if let Some(file) = relative.strip_prefix("/contents/") {
+            assert_eq!(request.headers["accept"], "application/vnd.github.raw+json");
+            let revision = query.unwrap().strip_prefix("ref=").unwrap();
+            return match (file, revision) {
+                (TARGET_REGISTRY, SOLUTION_BASE | RECOVERY_BASE | HEAD) => {
+                    let mut registry = serde_json::to_vec(&self.fixture["registry"]).unwrap();
+                    if fault == RegistryChanged && revision == HEAD {
+                        registry.push(b'\n');
+                    }
+                    registry.into_response()
+                }
+                (PROOF_WORKFLOW, RECOVERY_BASE) => self.checker.clone().into_response(),
+                (RECOVERY_WORKFLOW, HEAD) => {
+                    let mut workflow = RECOVERY_BYTES.to_vec();
+                    if fault == WrongBytes {
+                        workflow.push(b'\n');
+                    }
+                    workflow.into_response()
+                }
+                _ => panic!("unexpected raw request {}", request.uri),
+            };
+        }
+        let result = match relative {
+            "" => {
+                json!({"id":RECOVERY_REPO,"full_name":RECOVERY_SLUG,"default_branch":"main","private":false})
+            }
+            "/branches/main" => json!({"name":"main","protected":fault != Unprotected,
+                "commit":{"sha":if landed {TEST_LANDING} else {RECOVERY_BASE}}}),
+            "/activity" => json!([{"ref":MAIN_REF,"before":SOLUTION_BASE,"after":RECOVERY_BASE,
+                "timestamp":"2026-12-01T23:39:00Z"}]),
+            "/pulls/4" => {
+                let mut pull = self.fixture["attempt"]["pull_requests"][0].clone();
+                pull["user"] = json!({"login":"loning","id":if fault == WrongAuthor {RECOVERY_AUTHOR + 1} else {RECOVERY_AUTHOR}});
+                pull["state"] = json!(if landed || fault == Closed {
+                    "closed"
+                } else {
+                    "open"
+                });
+                pull["mergeable"] = json!(!landed);
+                pull["merged"] = json!(landed);
+                pull["merge_commit_sha"] =
+                    json!(if landed { TEST_LANDING } else { TEST_CANDIDATE });
+                if fault == StaleHead {
+                    pull["head"]["sha"] = json!(LATER_HEAD);
+                }
+                if fault == StaleBase {
+                    pull["base"]["sha"] = json!(BASE);
+                }
+                pull
+            }
+            "/collaborators/loning/permission" => match fault {
+                MissingPermission => return StatusCode::FORBIDDEN.into_response(),
+                WrongUser => json!({"user":{"id":RECOVERY_AUTHOR + 1},"permission":"admin"}),
+                ReadOnly => json!({"user":{"id":RECOVERY_AUTHOR},"permission":"read"}),
+                _ => json!({"user":{"id":RECOVERY_AUTHOR},"permission":"write"}),
+            },
+            path if path.starts_with("/rules") => recovery_rules(path, fault != WeakRules),
+            path if path == format!("/actions/runs/{RUN}/attempts/1") => {
+                self.fixture["attempt"].clone()
+            }
+            path if path == format!("/actions/runs/{RUN}/attempts/1/jobs") => {
+                self.fixture["jobs"].clone()
+            }
+            path if path == format!("/actions/runs/{RUN}/artifacts") => {
+                let mut artifact = self.fixture["artifact"].clone();
+                if fault == Fork {
+                    artifact["workflow_run"]["head_repository_id"] = json!(RECOVERY_REPO + 1);
+                }
+                json!({"total_count":1,"artifacts":[artifact]})
+            }
+            path if path == format!("/actions/artifacts/{ARTIFACT}/zip") => {
+                return (StatusCode::FOUND, [("location", self.blob.clone())]).into_response()
+            }
+            path if path == format!("/compare/{RECOVERY_BASE}...{HEAD}") => {
+                assert_eq!(query, Some("per_page=1"));
+                recovery_comparison()
+            }
+            path if path == format!("/compare/{SOLUTION_BASE}...{RECOVERY_BASE}") => {
+                assert_eq!(query, Some("per_page=100&page=1"));
+                json!({"merge_base_commit":{"sha":SOLUTION_BASE},"total_commits":2,
+                    "commits":[{"sha":SOLUTION_HEAD,"parents":[{"sha":SOLUTION_BASE}]},
+                        {"sha":RECOVERY_BASE,"parents":[{"sha":SOLUTION_BASE},{"sha":SOLUTION_HEAD}]}]})
+            }
+            path if path == format!("/commits/{RECOVERY_BASE}/pulls") => json!([{
+                "number":3,"base":{"repo":{"id":RECOVERY_REPO},"ref":"main","sha":SOLUTION_BASE},
+                "user":{"id":50111876},"merged_at":"2026-12-01T23:39:00Z","merge_commit_sha":RECOVERY_BASE
+            }]),
+            path if path.starts_with("/git/trees/") => {
+                assert_eq!(query, Some("recursive=1"));
+                let revision = path.strip_prefix("/git/trees/").unwrap();
+                assert!(matches!(revision, RECOVERY_BASE | HEAD));
+                recovery_tree(revision == HEAD)
+            }
+            path if path == format!("/git/commits/{HEAD}") => json!({
+                "sha":HEAD, "tree":{"sha":TEST_TREE},
+                "parents":[{"sha":if fault == WrongParent {BASE} else {RECOVERY_BASE}}]
+            }),
+            path if path.starts_with("/git/commits/") => {
+                let revision = path.strip_prefix("/git/commits/").unwrap();
+                assert_eq!(revision, if landed { TEST_LANDING } else { TEST_CANDIDATE });
+                json!({"sha":revision,"tree":{"sha":if landed && fault == WrongLanding {BASE} else {TEST_TREE}},
+                    "parents":[{"sha":RECOVERY_BASE},{"sha":HEAD}]})
+            }
+            _ => panic!("unexpected request {}", request.uri),
+        };
+        Json(result).into_response()
+    }
+}
+
+async fn recovery_registration(app: &App) -> (Registration, Document, Document) {
+    // PR 3 already owns the proof. PR 4 must never take credit for it.
+    let mut problem = registration_document();
+    problem.insert("problemId", RECOVERY_SLUG.split_once('/').unwrap().1);
+    problem.insert("repository",doc! {
+        "id":RECOVERY_REPO.to_string(),"installationId":"20","url":format!("https://github.com/{RECOVERY_SLUG}")
+    });
+    problem
+        .get_document_mut("target")
+        .unwrap()
+        .insert("baselineSha", SOLUTION_BASE);
+    let binding = Registration::read(&problem).unwrap();
+    let original = Attempt {
+        slug: RECOVERY_SLUG,
+        repository: RECOVERY_REPO,
+        run: 50094357943,
+        ..attempt(&binding)
+    };
+    let citation = doc! {
+        "verdict":"proved","proofSha":SOLUTION_HEAD,"pullRequestNumber":"3",
+        "runId":original.run.to_string(),"runAttempt":1_i64,
+        "author":{"githubId":"50111876","login":"AlyciaBHZ"},
+        "receiptEvidence":{
+            "workflowKind":TOPIC_SOURCE,"workflowRevision":SOLUTION_BASE,
+            "checkerRevision":SIX_HOUR_PROOF_CHECKER,"checkSuiteNodeId":"CS_original",
+            "artifactId":"123","artifactDigest":format!("sha256:{DIGEST}"),
+            "inputDigest":DIGEST,"kernelLogSha256":DIGEST
+        }
+    };
+    let mut archived = original.inbox_binding();
+    archived.extend(doc! {
+        "_id":original.key(),"verifiedReceipt":{"citation":&citation},
+        "receiptPublished":true,"receiptStatus":"proved","mergeStatus":"success","mergeCommitSha":RECOVERY_BASE
+    });
+    app.store
+        .proof_attempts()
+        .await
+        .unwrap()
+        .insert_one(archived)
+        .await
+        .unwrap();
+    let id = ObjectId::new();
+    let mut proof = binding.proof_filter();
+    proof.extend(citation);
+    proof.insert("problemId", &binding.problem_id);
+    proof.insert("_id", id);
+    app.store
+        .db
+        .collection::<Document>(store::PROOF_RECORDS)
+        .insert_one(proof.clone())
+        .await
+        .unwrap();
+    let accepted = doc! {"proofId":id,"mergeSha":RECOVERY_BASE};
+    problem.insert("acceptedSolution", &accepted);
+    app.store
+        .problems()
+        .await
+        .unwrap()
+        .insert_one(problem)
+        .await
+        .unwrap();
+    (binding, proof, accepted)
+}
+
+fn check_recovery_citation(maintenance: &Attempt<'_>, record: &Document, archive: &[u8]) {
+    assert_eq!(record.get_binary_generic("archive").unwrap(), archive);
+    let citation = archived_citation(record).unwrap();
+    assert_eq!(citation.get_str("verdict").unwrap(), POLICY_UPGRADE);
+    assert!(recovery_maintenance(citation));
+    assert!(!citation.contains_key("officialTemplateRevision"));
+    let evidence = citation.get_document("receiptEvidence").unwrap();
+    assert_eq!(
+        evidence.get_str("checkerRevision").unwrap(),
+        SIX_HOUR_PROOF_CHECKER
+    );
+    assert_eq!(
+        evidence.get_str("nextCheckerRevision").unwrap(),
+        SIX_HOUR_PROOF_CHECKER
+    );
+    assert_eq!(
+        evidence.get_str("recoveryPublisherRevision").unwrap(),
+        RECOVERY_PUBLISHER
+    );
+    assert!(!evidence.contains_key("bookTemplateRevision"));
+    assert_eq!(
+        next_policy_upgrade(None, evidence),
+        Ok(SIX_HOUR_PROOF_CHECKER)
+    );
+    for (section, key, value) in [
+        ("", "officialTemplateRevision", HEAD),
+        ("", "verdict", "proved"),
+        ("author", "githubId", "50111876"),
+        ("topicProof", "authorId", "50111876"),
+        ("topicProof", "headRepository", "1"),
+        (
+            "topicProof",
+            "headBranch",
+            &format!("chore/template-{HEAD}"),
+        ),
+        ("topicProof", "baseSha", BASE),
+        ("receiptEvidence", "workflowRevision", BASE),
+        (
+            "receiptEvidence",
+            "bookTemplateRevision",
+            book_template::SIX_HOUR_TEMPLATE,
+        ),
+        ("receiptEvidence", "recoveryPublisherRevision", HEAD),
+    ] {
+        let mut bad = citation.clone();
+        let target = if section.is_empty() {
+            &mut bad
+        } else {
+            bad.get_document_mut(section).unwrap()
+        };
+        target.insert(key, value);
+        assert!(!recovery_maintenance(&bad), "{key}");
+        assert_eq!(
+            maintenance.merge_evidence(&bad).err(),
+            Some(INVALID_UPGRADE),
+            "{key}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn reviewer_recovers_one_workflow_and_confirms_the_protected_merge() {
+    use RecoveryFault::*;
+    let (fixture, archive) = recovery_fixture();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let mut settings = receipt_settings();
+    settings.extend(crate::auth::tests::settings());
+    settings.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
+    let mut app = receipt_app(&settings, &origin).await;
+    Arc::get_mut(&mut app).unwrap().org_base = origin.parse().unwrap();
+    let provider = Arc::new(RecoveryProvider {
+        fixture,
+        archive,
+        checker: recovery_checker_workflow(),
+        blob: format!("{origin}blob"),
+        state: Mutex::default(),
+    });
+    let routes = receipt_reviewer_routes().fallback({
+        let provider = provider.clone();
+        move |request: axum::extract::Request| async move {
+            let (parts, body) = request.into_parts();
+            provider.respond(parts, &to_bytes(body, 16 * 1024).await.unwrap())
+        }
+    });
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, routes)
+            .with_graceful_shutdown(async { shutdown.await.unwrap() })
+            .await
+            .unwrap();
+    });
+    let (binding, proof, accepted) = recovery_registration(&app).await;
+    let maintenance = Attempt {
+        slug: RECOVERY_SLUG,
+        repository: RECOVERY_REPO,
+        ..attempt(&binding)
+    };
+    let inbox = app.store.proof_attempts().await.unwrap();
+    let saved = || async {
+        inbox
+            .find_one(doc! {"_id":maintenance.key()})
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let problem = || async {
+        app.store
+            .problems()
+            .await
+            .unwrap()
+            .find_one(doc! {})
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let set_fault = |fault| provider.state.lock().unwrap().fault = fault;
+    let access = app
+        .problem_provisioner
+        .proof_access("20", RECOVERY_REPO)
+        .await
+        .unwrap();
+    let mut run = maintenance.fetch_run(&access).await.unwrap();
+    set_fault(Fork);
+    run.head_repository.id += 1;
+    run.pull_requests[0].head.repo.id = run.head_repository.id;
+    assert_eq!(
+        Box::pin(maintenance.verify_receipt(&app, &access, &run))
+            .await
+            .err(),
+        Some(INVALID_UPGRADE)
+    );
+    let run = maintenance.fetch_run(&access).await.unwrap();
+    for (fault, reason) in [
+        (WrongBytes, INVALID_UPGRADE),
+        (RegistryChanged, INVALID_UPGRADE),
+        (WrongAuthor, "canonical_pull_request_mismatch"),
+        (Closed, "merge_candidate_stale"),
+        (StaleHead, "merge_candidate_stale"),
+        (StaleBase, "merge_candidate_stale"),
+        (Unprotected, "topic_main_mismatch"),
+        (WrongUser, "repository_permission_unverified"),
+        (MissingPermission, "repository_permission_unverified"),
+        (ReadOnly, "proof_author_or_write_access_required"),
+    ] {
+        set_fault(fault);
+        assert_eq!(
+            Box::pin(maintenance.verify_receipt(&app, &access, &run))
+                .await
+                .err(),
+            Some(reason),
+            "{fault:?}"
+        );
+    }
+
+    set_fault(Healthy);
+    let reviewer = crate::auth::tests::proof_reviewer(&app).await;
+    let route = format!(
+        "/api/v1/admin/problems/{}/proof-attempts/{RUN}/1",
+        binding.problem_id
+    );
+    let post = async |action: &str, headers: &HeaderMap, expected: u16| {
+        let mut request = Request::post(format!("{route}/{action}"))
+            .body(Body::empty())
+            .unwrap();
+        request.headers_mut().extend(headers.clone());
+        let response = router(app.clone())
+            .await
+            .unwrap()
+            .oneshot(request)
+            .await
+            .unwrap();
+        let (parts, body) = response.into_parts();
+        let output: Value = serde_json::from_slice(&to_bytes(body, 4096).await.unwrap()).unwrap();
+        assert_eq!(parts.status.as_u16(), expected, "{action} {output}");
+        output
+    };
+    let initial_downloads = provider.state.lock().unwrap().downloads;
+    assert_eq!(
+        post("replay", &reviewer, 200).await["status"],
+        POLICY_UPGRADE
+    );
+    let archived = saved().await;
+    assert_eq!(archived.get_str("receiptStatus").unwrap(), POLICY_UPGRADE);
+    assert!(archived.contains_key("receiptDueAt"));
+    let record = archived.get_document("verifiedReceipt").unwrap();
+    check_recovery_citation(&maintenance, record, &provider.archive);
+    set_fault(ReadOnly);
+    assert_eq!(process_pending(&app).await.unwrap(), 1);
+    let denied = saved().await;
+    assert_eq!(
+        denied.get_str("mergeStatus").unwrap(),
+        "proof_author_or_write_access_required"
+    );
+    assert!(!denied.contains_key("receiptDueAt"));
+    assert!(provider.state.lock().unwrap().statuses.is_empty());
+
+    set_fault(Healthy);
+    for _ in 0..2 {
+        assert_eq!(
+            post("replay", &reviewer, 200).await["status"],
+            POLICY_UPGRADE
+        );
+        assert_eq!(process_pending(&app).await.unwrap(), 1);
+        let approved = saved().await;
+        assert_eq!(approved.get_str("mergeStatus").unwrap(), "success");
+        assert_eq!(approved.get_str("mergeCommitSha").unwrap(), TEST_CANDIDATE);
+        assert_eq!(approved.get_document("verifiedReceipt").unwrap(), record);
+        assert!(!approved.contains_key("receiptDueAt"));
+    }
+    post("merge", &HeaderMap::new(), 401).await;
+    for (fault, code, reason) in [
+        (ReadOnly, 409, "proof_author_or_write_access_required"),
+        (WrongUser, 503, "repository_permission_unverified"),
+        (WrongParent, 409, "merge_candidate_mismatch"),
+        (WeakRules, 503, "proof_merge_provider_unavailable"),
+    ] {
+        set_fault(fault);
+        assert_eq!(
+            post("merge", &reviewer, code).await["error"],
+            reason,
+            "{fault:?}"
+        );
+    }
+    assert_eq!(provider.state.lock().unwrap().statuses, [TEST_CANDIDATE]);
+    set_fault(NoWorkflowsPermission);
+    assert_eq!(
+        post("merge", &reviewer, 503).await["error"],
+        "proof_merge_provider_unavailable"
+    );
+    assert_eq!(provider.state.lock().unwrap().merge_writes, 0);
+    assert_eq!(provider.state.lock().unwrap().statuses, [TEST_CANDIDATE]);
+    assert!(!problem().await.contains_key("proofMerge"));
+
+    // A reported SHA cannot substitute for the protected branch and tree readback.
+    set_fault(WrongLanding);
+    assert_eq!(
+        post("merge", &reviewer, 503).await["error"],
+        "proof_merge_outcome_unknown"
+    );
+    let locked = problem().await;
+    assert_eq!(
+        locked
+            .get_document("proofMerge")
+            .unwrap()
+            .get_str("reportedSha")
+            .unwrap(),
+        TEST_LANDING
+    );
+    set_fault(Healthy);
+    assert_eq!(
+        post("merge", &reviewer, 200).await,
+        json!({"mergeCommitSha":TEST_LANDING})
+    );
+    let landed = problem().await;
+    assert!(!landed.contains_key("proofMerge"));
+    assert_eq!(landed.get_document("acceptedSolution").unwrap(), &accepted);
+    let proofs = app.store.db.collection::<Document>(store::PROOF_RECORDS);
+    assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 1);
+    assert_eq!(proofs.find_one(doc! {}).await.unwrap().unwrap(), proof);
+    {
+        let state = provider.state.lock().unwrap();
+        assert_eq!(state.merge_writes, 1);
+        assert_eq!(state.downloads, initial_downloads + 1);
+        assert_eq!(state.statuses, [TEST_CANDIDATE, HEAD]);
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap();
+    app.store.db.drop().await.unwrap();
+}
+
 #[test]
 fn six_hour_verifier_maintenance_requires_the_pinned_template_in_history() {
     use crate::provisioning::{PUBLICATION_CHECKER, SIX_HOUR_PROOF_CHECKER};
@@ -5171,7 +6131,11 @@ async fn official_books_snapshots_issue_a_publication_receipt_and_preserve_proof
             maintenance
                 .check_policy_change(&app, &access, &identity)
                 .await,
-            Ok((ORIGINAL_EVENT_CHECKER, Some(RELEASE.to_owned()), None)),
+            Ok((
+                ORIGINAL_EVENT_CHECKER,
+                Some(MaintenanceSource::BookTemplate(RELEASE.to_owned())),
+                None,
+            )),
             "{original:?}"
         );
     }
