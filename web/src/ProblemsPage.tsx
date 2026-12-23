@@ -458,7 +458,7 @@ function contributionTitle(problem: ProblemDetail, t: Record<string, string>) {
 function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
   const t = messages(locale, 'problems')
   const [paper, setPaper] = useState(false)
-  const prompt = contributionPrompt(problem, t, paper)
+  const prompt = contributionPrompt(problem, t, paper, location.origin)
   const writingOnly = prompt.goal === 'writeup'
   const cloneCommands = [
     'git clone YOUR_FORK_URL lean4human-proof',
@@ -495,7 +495,8 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
         <p>{t.agentDescription}</p>
         {canWritePaper(problem) && <PaperOption locale={locale} checked={paper} onChange={setPaper}
           accepted={Boolean(problem.acceptedSolution)} />}
-        <SkillInvocation locale={locale} label={writingOnly ? t.writeOnly : t.agentHeading} prompt={prompt} />
+        <SkillInvocation locale={locale} label={writingOnly ? t.writeOnly : t.agentHeading}
+          skillLabel={writingOnly ? t.paperGuide : undefined} prompt={prompt} />
       </section>
       <section className="contribution-panel" aria-labelledby="local-heading">
         <h2 id="local-heading">{t.localHeading}</h2>

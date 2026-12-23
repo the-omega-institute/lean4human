@@ -501,7 +501,8 @@ test('a paper is opt-in and stays bound to this solution, including a disproof',
   }
   for (const copy of [enProblems, zhProblems]) {
     const home = catalog(copy === zhProblems ? 'zh' : 'en', 'home.json')
-    const render = (p: ProblemDetail, paper?: boolean) => buildGoalPrompt(contributionPrompt(p, copy, paper), home).text
+    const render = (p: ProblemDetail, paper?: boolean) =>
+      buildGoalPrompt(contributionPrompt(p, copy, paper, 'https://staging.example'), home).text
     const together = render(problem, true)
     assert.notEqual(together, render(problem))
     assert.equal(render(problem, false), render(problem))
@@ -518,7 +519,10 @@ test('a paper is opt-in and stays bound to this solution, including a disproof',
       for (const value of [problem.problemId, problem.target.digest, accepted.pullRequestUrl, accepted.mergeUrl, '@solver']) {
         assert.ok(note.includes(value), value)
       }
-      assert.ok(!note.includes('/pull/undefined'))
+      assert.ok(note.includes('https://staging.example/api/v1/problems/' + problem.problemId))
+      assert.match(note, /lean4human-pr-paper.*problem=L4H-/)
+      assert.match(note, /原 PR|original PR/)
+      assert.doesNotMatch(note, /lean4human-agent-skills/)
       assert.equal(render({ ...problem, status }, true), render({ ...problem, status }))
     }
   }

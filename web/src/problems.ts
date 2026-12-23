@@ -1,5 +1,5 @@
 import { watchPublicSnapshot, type OpenSocket, type SnapshotState } from './liveSnapshots.ts'
-import type { ResearchTask } from './agentPrompt.ts'
+import { canonicalSiteUrl, type ResearchTask } from './agentPrompt.ts'
 import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
 import { pageHref, type Locale } from './locale.ts'
 
@@ -534,7 +534,7 @@ export function canWritePaper(problem: ProblemDetail) {
   return problem.status === 'unproved' ? !problem.acceptedSolution : Boolean(problem.acceptedSolution)
 }
 
-export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>, paper = false): ResearchTask {
+export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>, paper = false, origin?: string): ResearchTask {
   const { problemId, repository, target } = problem
   const includePaper = paper && canWritePaper(problem)
   const values: Record<string, string> = {
@@ -544,17 +544,20 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
   const fields = copy.promptFields.replace(/\{(\w+)\}/g, (placeholder, key: string) => values[key] ?? placeholder)
   const accepted = problem.acceptedSolution
   const update = accepted && copy.updatePrompt.replace('{author}', '@' + accepted.login).replace('{mergeUrl}', accepted.mergeUrl)
-  const digest = includePaper && copy.targetDigest.replace('{digest}', target.digest)
+  const evidence = includePaper && [
+    copy.targetDigest.replace('{digest}', target.digest),
+    canonicalSiteUrl(endpoint + '/' + encodeURIComponent(problemId), origin),
+  ].join('\n')
   if (includePaper && accepted) {
     return {
       skill: 'lean4human-pr-paper', goal: 'writeup', argument: 'problem=' + problemId,
-      details: [fields, digest, update, accepted.pullRequestUrl].join('\n'),
+      details: [fields, evidence, update, accepted.pullRequestUrl].join('\n'),
     }
   }
   return {
     skill: 'lean4human-prove', goal: accepted ? 'update' : 'target',
     argument: accepted ? 'mode=update' : 'mode=auto',
-    details: [fields, digest, update].filter(Boolean).join('\n\n'),
+    details: [fields, evidence, update].filter(Boolean).join('\n\n'),
     includePaper,
   }
 }

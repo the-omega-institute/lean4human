@@ -72,6 +72,7 @@
   "updateSolution": "Update the accepted solution",
   "updateOrWrite": "Update the solution or write a paper",
   "writeOnly": "Write a paper only",
+  "paperGuide": "Paper writing guide",
   "writeOnlyHint": "The full paper will be a public comment on the accepted PR. The proof stays unchanged and there is no external submission.",
   "targetDigest": "Target digest (SHA-256) {digest}",
   "firstAcceptedBy": "First accepted solution by {author}",
