@@ -64,7 +64,9 @@ test('a single proof can include a paper without enrolling the research loop or 
       assert.match(selected.text, /本地.*升级|local.*upgrade/i)
       assert.doesNotMatch(selected.text, /PR 的正文里|公开在正文中|public description|Only Lean files/i)
       assert.match(selected.text, /lean4human\/blob\/dev\/\.agents\/skills\/lean4human-pr-paper\/SKILL\.md/)
-      assert.ok(selected.text.endsWith(standard.source))
+      assert.match(selected.source, /lean4human-agent-skills\/tree\/[0-9a-f]{40}\/skills\/lean4human-prove$/)
+      assert.ok(selected.text.endsWith(selected.source))
+      assert.ok(!selected.text.includes(copy.agentUpdates))
       assert.equal(selected.cmaHref, undefined)
     }
   }

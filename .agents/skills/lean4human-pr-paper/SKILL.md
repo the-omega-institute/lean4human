@@ -13,7 +13,7 @@ description: 为一题的 Lean 证明或否证写可编译的 paper/note.tex。�
 2. 固定题仓当前 `main` 的完整 SHA。阅读该提交的贡献说明、`lean/PROOF_SUBMISSION.md`、`lean/targets.json`、固定检查器和工作流。确认允许本次文件组合并支持合入后发布。仅有写作模板不证明可交稿。旧版不支持或能力未确认时保留完整本地稿，报告仓库、固定版本、缺失能力和需要升级的模板或检查器。不要自行更改题仓规则、工作流或保护设置。独立获准的纯 Lean 提交可按题仓规则继续。
 3. 用登记的来源版本、原文定位、冻结目标原始字节和摘要核对命题及证明方向。按 GitHub 数字 ID 核对操作账号和贡献者，确认公开许可、第三方引用及署名。缺证时不要代签、推送或开稿件 PR。
 
-**随新解答交稿。** 与 [lean4human-prove](https://github.com/the-omega-institute/lean4human-agent-skills/tree/main/skills/lean4human-prove) 共用选题、解答、分支和 PR。它负责选题、Lean 验证与题仓预检，本技能负责这一份论文。按已核实的题仓规则，在本地解答通过后、最终推送和预检前加入稿件。只改允许的 Lean 解答、辅助文件和 `paper/note.tex`。不要先交证明再等待首解后转交其他发表流程。修复证明时同步核对论文与最终解答。
+**随新解答交稿。** 与 [lean4human-prove](https://github.com/the-omega-institute/lean4human-agent-skills/tree/f2b560f6e331aa9e8d1a8b2571c77e0fe46ab7a0/skills/lean4human-prove) 共用选题、解答、分支和 PR。它负责选题、Lean 验证与题仓预检，本技能负责这一份论文。按已核实的题仓规则，在本地解答通过后、最终推送和预检前加入稿件。只改允许的 Lean 解答、辅助文件和 `paper/note.tex`。不要先交证明再等待首解后转交其他发表流程。修复证明时同步核对论文与最终解答。
 
 **首解后补稿。** 核实 `acceptedSolution`、`inscription`、GitHub 原 PR、目标仓、合入提交和首解作者数字 ID。沿 `/api/v1/problems/{problemId}/proofs` 的 `nextCursor` 用 `after` 翻页，匹配原 PR、已验证 SHA、证明或否证方向、运行编号和尝试次数的成功回执。比较受验解答与合入树，核实当前解答仍支持所写结论。仅有 CI 成功、另一解答或最近一次提交不足以认定首解。只有首解作者或当前具有题仓 `write`、`maintain`、`admin` 权限的账号可补交。从已核实的当前 `main` 新建分支，向同一题仓的 `main` 另开 PR。完整差异只能是新增或获准修订 `paper/note.tex`。保持全部 Lean 字节、首解、署名和计分不变，照常复验现有解答。
 
