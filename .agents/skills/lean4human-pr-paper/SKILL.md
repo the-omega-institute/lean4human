@@ -9,6 +9,8 @@ description: 为单道 Lean4Human 题的证明或否证撰写数学论文。用�
 
 ## 先固定解答
 
+按发起站点与永久题号核对题仓。生产站对应 `lean4human/<题号>`，预发布站对应 `lean4human-staging/<题号>`。若旧题镜像指向其他环境、题号或作者身份冲突，停止公开操作，保留本地稿，不猜测替代仓。未选择题号时沿用本次单题任务的筛选条件，只在所给站点选题。
+
 - **随解答提交**。与 [lean4human-prove](https://github.com/the-omega-institute/lean4human-agent-skills/tree/main/skills/lean4human-prove) 共用这次选题、题仓和分支。在本地解答验证完成后、创建 PR 之前写作。按题仓的 `lean/PROOF_SUBMISSION.md` 做预检和提交。读取待交 head 的解答和辅助文件，核对受保护基线的 `lean/targets.json`、目标文件、目标摘要、来源版本和定位。只陈述实际跑过的检查，尚未取得正式回执时标明待核验。修订证明时核对稿件仍与最终提交一致。
 - **已解后补写**。从所选站点的 `GET /api/v1/problems/{problemId}` 读取 `acceptedSolution`，对照 GitHub 原 PR 的目标仓、合入状态、合入 SHA 和作者数字 ID。沿该题 `/proofs` 历史的 `nextCursor` 用 `after` 翻页，找到与该 PR、解答提交和证明方向匹配的成功回执。核对题号、冻结目标、已验证提交与合入树中的解答。读者给出固定链接或摘要时逐项核对。不能用最新一次更新、同题的另一解答或只有 CI 成功的 PR 代替首解。缺证或矛盾时保留本地稿并列明差异。
 

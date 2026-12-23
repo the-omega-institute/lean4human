@@ -49,9 +49,10 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   return { text, source, cmaHref }
 }
 
-export function buildAgentParticipationPrompt(mode: AgentPromptMode, includePaper = false): ResearchTask {
+export function buildAgentParticipationPrompt(mode: AgentPromptMode, includePaper = false, origin?: string): ResearchTask {
   return mode === 'research' ? { skill: 'lean4human-auto', goal: mode }
-    : { skill: 'lean4human-prove', goal: mode, argument: 'mode=' + mode, includePaper }
+    : { skill: 'lean4human-prove', goal: mode, argument: 'mode=' + mode, includePaper,
+        details: includePaper ? canonicalSiteUrl('/api/v1/problems', origin) : undefined }
 }
 
 export function paperSubmitPrompt(previousRound?: string): ResearchTask {

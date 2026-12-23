@@ -35,13 +35,14 @@ test('a single proof can include a paper without enrolling the research loop or 
   for (const copy of [en, zh]) {
     for (const mode of agentPromptModes) {
       const standard = buildGoalPrompt(buildAgentParticipationPrompt(mode), copy)
-      const selected = buildGoalPrompt(buildAgentParticipationPrompt(mode, true), copy)
+      const selected = buildGoalPrompt(buildAgentParticipationPrompt(mode, true, 'https://staging.example'), copy)
       assert.doesNotMatch(standard.text, /lean4human-pr-paper/)
       if (mode === 'research') {
         assert.deepEqual(selected, standard)
         continue
       }
       assert.ok(selected.text.includes('mode=' + mode))
+      assert.ok(selected.text.includes('https://staging.example/api/v1/problems'))
       assert.ok(selected.text.includes(copy.agentIncludePaper))
       assert.match(selected.text, /lean4human\/blob\/dev\/\.agents\/skills\/lean4human-pr-paper\/SKILL\.md/)
       assert.ok(selected.text.endsWith(standard.source))

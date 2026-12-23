@@ -452,7 +452,7 @@ function SolutionAcceptance({ problem, copy, locale }: { problem: ProblemDetail;
 
 function contributionTitle(problem: ProblemDetail, t: Record<string, string>) {
   if (!problem.acceptedSolution) return t.contributeProof
-  return canWritePaper(problem) ? t.updateOrWrite : t.updateSolution
+  return canWritePaper(problem, location.origin) ? t.updateOrWrite : t.updateSolution
 }
 
 function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
@@ -493,7 +493,7 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <section className="contribution-panel" aria-labelledby="agent-heading">
         <h2 id="agent-heading">{t.agentHeading}</h2>
         <p>{t.agentDescription}</p>
-        {canWritePaper(problem) && <PaperOption locale={locale} checked={paper} onChange={setPaper}
+        {canWritePaper(problem, location.origin) && <PaperOption locale={locale} checked={paper} onChange={setPaper}
           accepted={Boolean(problem.acceptedSolution)} />}
         <SkillInvocation locale={locale} label={writingOnly ? t.writeOnly : t.agentHeading}
           skillLabel={writingOnly ? t.paperGuide : undefined} prompt={prompt} />

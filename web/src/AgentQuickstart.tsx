@@ -71,7 +71,7 @@ export function AgentQuickstart({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'home')
   const [mode, setMode] = useState<AgentPromptMode>(agentPromptModes[0])
   const [paper, setPaper] = useState(false)
-  const prompt = buildAgentParticipationPrompt(mode, paper)
+  const prompt = buildAgentParticipationPrompt(mode, paper, location.origin)
   const [label, hint] = modeCopy[mode]
 
   useLayoutEffect(() => {

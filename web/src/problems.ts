@@ -1,7 +1,7 @@
 import { watchPublicSnapshot, type OpenSocket, type SnapshotState } from './liveSnapshots.ts'
-import { canonicalSiteUrl, type ResearchTask } from './agentPrompt.ts'
+import { canonicalSiteOrigin, canonicalSiteUrl, type ResearchTask } from './agentPrompt.ts'
 import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
-import { pageHref, type Locale } from './locale.ts'
+import { isProductionSite, pageHref, type Locale } from './locale.ts'
 
 const commitHash = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 
@@ -530,14 +530,17 @@ export function contributionHref(locale: Locale, identifier: string) {
   return problemHref(locale, identifier) + contributionSuffix
 }
 
-export function canWritePaper(problem: ProblemDetail) {
-  // Until the protected merge is known the only option is writing with a new solution.
-  return !problem.acceptedSolution || problem.status !== 'unproved'
+export function canWritePaper(problem: ProblemDetail, origin = canonicalSiteOrigin) {
+  // Historical staging records can link to real production PRs.
+  const owner = isProductionSite(new URL(origin).hostname) ? 'lean4human' : 'lean4human-staging'
+  return validProblemId(problem.problemId) && /^[a-f0-9]{64}$/.test(problem.target.digest)
+    && problem.repository.url.replace(/\/$/, '') === 'https://github.com/' + owner + '/' + problem.problemId
+    && (!problem.acceptedSolution || problem.status !== 'unproved')
 }
 
 export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>, paper = false, origin?: string): ResearchTask {
   const { problemId, repository, target } = problem
-  const includePaper = paper && canWritePaper(problem)
+  const includePaper = paper && canWritePaper(problem, origin)
   const values: Record<string, string> = {
     problemId, repository: repository.url, targetId: target.id, baselineSha: target.baselineSha,
     sourceUrl: repository.sourceUrl, sourcePath: target.sourcePath, proofPath: target.proofPath,
