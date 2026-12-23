@@ -2806,7 +2806,7 @@ pub(crate) async fn solution_doi(
     archived_note(&record, &work, pdf, source).map(str::to_owned)
 }
 
-// verus-boundary 0169c7a2c95c91d75eab811f4f8ea4b7823d1bda8e542d379f53f9225d48b53c Projects Mathesis JSON and numeric Zenodo DOI syntax to published_note for the two verified asset hashes.
+// verus-boundary 5299d2bcc0dd66dd12f511eb33efab02d735898453336c836c2dca5fa5afd51b Projects Mathesis JSON and numeric Zenodo DOI syntax to published_note for the two verified asset hashes.
 fn archived_note<'a>(record: &'a Value, work: &str, pdf: &str, source: &str) -> Option<&'a str> {
     let authorization = &record["resolution_archive"];
     let doi = record["archive"]["doi"].as_str()?;
@@ -2815,9 +2815,10 @@ fn archived_note<'a>(record: &'a Value, work: &str, pdf: &str, source: &str) -> 
         record["kind"] == "note" && record["revision"] == "1" && authorization["version"] == 1,
         authorization["marker"] == "lean4human-zenodo-v1"
             && record["license"] == "CC-BY-4.0"
+            && record["published_on"] == authorization["authorized_at"]
             && authorization["authorized_at"]
                 .as_str()
-                .is_some_and(|s| !s.is_empty()),
+                .is_some_and(|s| OffsetDateTime::parse(s, &Rfc3339).is_ok()),
         record["pdf"]["sha256"] == pdf && authorization["pdf_sha256"] == pdf,
         record["source"]["sha256"] == source && authorization["source_sha256"] == source,
         doi.strip_prefix("10.5281/zenodo.").is_some_and(decimal)

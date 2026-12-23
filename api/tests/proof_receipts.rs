@@ -1058,6 +1058,7 @@ fn only_show_the_verified_mathesis_version_of_this_release() {
     let doi = "10.5281/zenodo.25522058";
     let record = json!({
         "id": work, "revision":"1", "kind":"note", "license":"CC-BY-4.0",
+        "published_on":"2026-12-22T08:18:52Z",
         "pdf":{"sha256": pdf}, "source":{"sha256": source},
         "archive":{"doi":doi,"concept_doi":"10.5281/zenodo.25522057"},
         "resolution_archive":{"marker":"lean4human-zenodo-v1", "version":1,
@@ -1075,6 +1076,7 @@ fn only_show_the_verified_mathesis_version_of_this_release() {
         ("/resolution_archive/marker", Value::Null),
         ("/resolution_archive/version", json!(2)),
         ("/resolution_archive/authorized_at", Value::Null),
+        ("/published_on", json!("2026-12-23T08:18:52Z")),
         ("/resolution_archive/pdf_sha256", json!(source)),
         ("/resolution_archive/source_sha256", json!(pdf)),
         ("/pdf/sha256", json!(source)),

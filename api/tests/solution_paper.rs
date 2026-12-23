@@ -234,7 +234,51 @@ async fn release_requires_the_current_main_run_and_verified_bytes() {
         f.requests = 0;
         f.bytes = 0;
     }
-    assert_eq!(reader.load(&cache, Some(FIRST)).await.err().unwrap().0, 404);
+    // Warm version lookups still check the current publication. Requests for
+    // the old commit must never get the bytes cached by a concurrent reader.
+    let start = Instant::now();
+    let readers = (0..8).map(|client| {
+        let (reader, cache) = (&reader, &cache);
+        async move {
+            let mut elapsed = Vec::new();
+            for i in 0..4 {
+                let current = (client + i) % 2 == 0;
+                let commit = if current { MERGE } else { FIRST };
+                let before = Instant::now();
+                let result = reader.load(cache, Some(commit)).await;
+                elapsed.push(before.elapsed());
+                if current {
+                    let paper = result.unwrap();
+                    assert_eq!(paper.metadata.commit, MERGE);
+                    assert_eq!(hash(&paper.pdf), paper.metadata.pdf_sha256);
+                    assert_eq!(hash(&paper.source), paper.metadata.source_sha256);
+                } else {
+                    assert_eq!(result.err().unwrap().0, 404);
+                }
+            }
+            elapsed
+        }
+    });
+    let samples = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        futures_util::future::join_all(readers),
+    )
+    .await
+    .expect("concurrent paper lookups exceeded the local request budget");
+    let mut times: Vec<_> = samples.into_iter().flatten().collect();
+    times.sort_unstable();
+    assert_eq!(times.len(), 32);
+    {
+        let f = data.lock().unwrap();
+        assert_eq!(f.requests, 16 * (5 + 1));
+        println!(
+            "8 clients, 16 hits and 16 stale commits, {} GETs, {} bytes, p95 {:?}, total {:?}",
+            f.requests,
+            f.bytes,
+            times[30],
+            start.elapsed()
+        );
+    }
     data.lock().unwrap().main = LATER;
     reader.load(&cache, None).await.unwrap();
     data.lock().unwrap().main = NEW;
