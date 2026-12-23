@@ -175,7 +175,7 @@ async fn mongo_pool_settings_bound_the_driver_pool_before_startup() {
 
 const VERIFIED_DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
 
-fn verified_receipt_fixture() -> mongodb::bson::Document {
+pub(crate) fn verified_receipt_fixture() -> mongodb::bson::Document {
     mongodb::bson::doc! {
         "workflowRevision": "6df31967dfebf20d8e49712febbe92b029928e78",
         "checkerRevision": "55048672a6a06975ea8b588e2d4e93f374581cda",
