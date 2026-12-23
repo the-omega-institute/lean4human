@@ -8,13 +8,13 @@ import {
 import { contributionTermsHref, paperHref } from './paperRoutes'
 import { MathText } from './MathText'
 import { LeanCode } from './LeanCode'
-import { SkillInvocation } from './SkillInvocation'
+import { PaperOption, SkillInvocation } from './SkillInvocation'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
   addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, attributionCorrectionHref, citedDeclarations, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
-  problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
+  canWritePaper, problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
 import { CategoryIcon, OriginByline, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
@@ -326,7 +326,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   const settled = action !== 'contribute'
   const evidence = contributionEvidence(problem)
   const contributeUrl = contributionHref(locale, problem.problemId)
-  const contributeLabel = problem.acceptedSolution ? t.updateSolution : t.contributeProof
+  const contributeLabel = contributionTitle(problem, t)
   const hasSources = Boolean(problem.source || problem.references.length > 0)
   const plaque = !settled ? <UnclaimedVeinBanner locale={locale} />
     : problem.inscription ? <DetailInscriptionPlaque locale={locale} status={problem.status}
@@ -450,9 +450,16 @@ function SolutionAcceptance({ problem, copy, locale }: { problem: ProblemDetail;
   </div>
 }
 
+function contributionTitle(problem: ProblemDetail, t: Record<string, string>) {
+  if (!problem.acceptedSolution) return t.contributeProof
+  return canWritePaper(problem) ? t.updateOrWrite : t.updateSolution
+}
+
 function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
   const t = messages(locale, 'problems')
-  const prompt = contributionPrompt(problem, t)
+  const [paper, setPaper] = useState(false)
+  const prompt = contributionPrompt(problem, t, paper)
+  const writingOnly = prompt.goal === 'writeup'
   const cloneCommands = [
     'git clone YOUR_FORK_URL lean4human-proof',
     'cd lean4human-proof',
@@ -466,7 +473,7 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <ArrowLeft size={15} aria-hidden="true" />{t.backToProblem}
     </a>
     <header className="problem-title">
-      <h1>{problem.acceptedSolution ? t.updateSolution : t.contributeProof}</h1>
+      <h1>{contributionTitle(problem, t)}</h1>
       <p className="contribution-problem-name">{problem.title}</p>
       <OriginByline locale={locale} literature={problem.literature} articleHref={problemHref(locale, problem.problemId)} />
       <span className="catalog-identifier">{problem.problemId}</span>
@@ -486,7 +493,9 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <section className="contribution-panel" aria-labelledby="agent-heading">
         <h2 id="agent-heading">{t.agentHeading}</h2>
         <p>{t.agentDescription}</p>
-        <SkillInvocation locale={locale} label={t.agentHeading} prompt={prompt} />
+        {canWritePaper(problem) && <PaperOption locale={locale} checked={paper} onChange={setPaper}
+          accepted={Boolean(problem.acceptedSolution)} />}
+        <SkillInvocation locale={locale} label={writingOnly ? t.writeOnly : t.agentHeading} prompt={prompt} />
       </section>
       <section className="contribution-panel" aria-labelledby="local-heading">
         <h2 id="local-heading">{t.localHeading}</h2>

@@ -494,6 +494,36 @@ test('the copied prompt uses the selected language for every field and preserves
   }
 })
 
+test('a paper is opt-in and stays bound to this solution, including a disproof', () => {
+  const accepted = {
+    githubId: '42', login: 'solver', pullRequestNumber: '37', mergeSha: 'e'.repeat(40),
+    pullRequestUrl: problem.repository.url + '/pull/37', mergeUrl: problem.repository.url + '/commit/' + 'e'.repeat(40),
+  }
+  for (const copy of [enProblems, zhProblems]) {
+    const home = catalog(copy === zhProblems ? 'zh' : 'en', 'home.json')
+    const render = (p: ProblemDetail, paper?: boolean) => buildGoalPrompt(contributionPrompt(p, copy, paper), home).text
+    const together = render(problem, true)
+    assert.notEqual(together, render(problem))
+    assert.equal(render(problem, false), render(problem))
+    assert.match(together, /lean4human-prove.*mode=auto/)
+    assert.match(together, /同一(?:个)?(?:解答)? PR|same (?:solution )?PR/i)
+    assert.ok(together.includes(problem.target.digest))
+    assert.ok(together.includes(problem.repository.url))
+    assert.doesNotMatch(together, /undefined|\{\w+\}|lean4human-paper-submit/)
+    for (const status of ['proved', 'disproved'] as const) {
+      const solved = { ...problem, status, acceptedSolution: accepted }
+      const note = render(solved, true)
+      assert.match(render(solved), /mode=update/)
+      assert.doesNotMatch(note, /mode=update|mode=auto|lean4human-paper-submit|undefined|\{\w+\}/)
+      for (const value of [problem.problemId, problem.target.digest, accepted.pullRequestUrl, accepted.mergeUrl, '@solver']) {
+        assert.ok(note.includes(value), value)
+      }
+      assert.ok(!note.includes('/pull/undefined'))
+      assert.equal(render({ ...problem, status }, true), render({ ...problem, status }))
+    }
+  }
+})
+
 test('verified history alone cannot credit an author or turn the contribution prompt into an update', async () => {
   const sha = 'c'.repeat(40)
   const accepted = {

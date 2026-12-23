@@ -5,6 +5,18 @@ import type { Locale } from './locale'
 import { messages } from './messages'
 import './agentQuickstart.css'
 
+export function PaperOption({ locale, checked, onChange, accepted = false }: {
+  locale: Locale; checked: boolean; onChange: (checked: boolean) => void; accepted?: boolean
+}) {
+  const copy = messages(locale, accepted ? 'problems' : 'home')
+  return <label className="agent-paper-option">
+    <input type="checkbox" checked={checked} onChange={event => onChange(event.currentTarget.checked)} />
+    <span>{accepted ? copy.writeOnly : copy.agentPaper}
+      <small>{accepted ? copy.writeOnlyHint : copy.agentPaperHint}</small>
+    </span>
+  </label>
+}
+
 export function SkillInvocation({ locale, prompt: task, label, skillLabel }: {
   locale: Locale; prompt: SkillTask; label: string; skillLabel?: string
 }) {

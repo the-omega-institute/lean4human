@@ -530,8 +530,13 @@ export function contributionHref(locale: Locale, identifier: string) {
   return problemHref(locale, identifier) + contributionSuffix
 }
 
-export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>): ResearchTask {
+export function canWritePaper(problem: ProblemDetail) {
+  return problem.status === 'unproved' ? !problem.acceptedSolution : Boolean(problem.acceptedSolution)
+}
+
+export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>, paper = false): ResearchTask {
   const { problemId, repository, target } = problem
+  const includePaper = paper && canWritePaper(problem)
   const values: Record<string, string> = {
     problemId, repository: repository.url, targetId: target.id, baselineSha: target.baselineSha,
     sourceUrl: repository.sourceUrl, sourcePath: target.sourcePath, proofPath: target.proofPath,
@@ -539,10 +544,18 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
   const fields = copy.promptFields.replace(/\{(\w+)\}/g, (placeholder, key: string) => values[key] ?? placeholder)
   const accepted = problem.acceptedSolution
   const update = accepted && copy.updatePrompt.replace('{author}', '@' + accepted.login).replace('{mergeUrl}', accepted.mergeUrl)
+  const digest = includePaper && copy.targetDigest.replace('{digest}', target.digest)
+  if (includePaper && accepted) {
+    return {
+      skill: 'lean4human-pr-paper', goal: 'writeup', argument: 'problem=' + problemId,
+      details: [fields, digest, update, accepted.pullRequestUrl].join('\n'),
+    }
+  }
   return {
     skill: 'lean4human-prove', goal: accepted ? 'update' : 'target',
     argument: accepted ? 'mode=update' : 'mode=auto',
-    details: [fields, update].filter(Boolean).join('\n\n'),
+    details: [fields, digest, update].filter(Boolean).join('\n\n'),
+    includePaper,
   }
 }
 

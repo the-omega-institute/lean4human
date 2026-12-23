@@ -10,6 +10,8 @@ Lean4Human 致力于**发现未知命题、共同构建由 Lean 内核验真的�
 
 **题库拒收无法明确验证的题目。** 发布前必须把原问完整固定为一个 Lean 命题，证明或否证该命题就能回答原问。命题的真假可以未知。原文只问“是否存在最大值”时，可以收录存在性命题。原文问“最大值是多少”时，仅能验证最大值存在就拒收。要求分类或构造时，若还需解答者自行定义判据或补充验收条件，也拒收。
 
+在首页选择单题任务，或打开题目贡献页，勾选「在解答 PR 中一并提交论文」再复制目标。Agent 会把全文写进这个 GitHub PR 的正文。解答已合入时，选择「只补写论文」即可在原 PR 补交全文。论文公开在题仓讨论中，不会向其他平台投稿。[题仓论文技能](.agents/skills/lean4human-pr-paper/SKILL.md)
+
 录入者可在本仓调用 `$import-open-problems`，按原论文批量录题，查找已有条目，并在题仓 PR 中引用既有形式化结果。[批量录题技能](.agents/skills/import-open-problems/SKILL.md)
 
 生产账本已持续运行并收录数千道经 Lean 内核验证或待解的真实数学与量子物理等前沿命题、首证发现者档案与公开测绘作品清单。参与门户开发可以在本仓提交 Issue 或 PR。[社区荣誉体系 PRD](docs/PRD-community-honors.zh.md) · [品牌审计与战略方案](docs/brand-audit-and-strategy.zh.md) · [发现铭刻架构设计](docs/architecture-brand-story.zh.md) · [人类知识图谱跨学科愿景路线图 #1122](https://github.com/the-omega-institute/lean4human/issues/1122) · [门户 Issues](https://github.com/the-omega-institute/lean4human/issues)

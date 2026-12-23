@@ -59,6 +59,18 @@
 .agent-modes button:hover { color: var(--fg); }
 .agent-modes button[aria-pressed='true'] { color: var(--text-accent); border-color: var(--accent); }
 .agent-command-hint { margin-top: 12px; color: var(--muted); font-size: .8125rem; line-height: 1.6; }
+.agent-paper-option {
+  display: flex;
+  align-items: start;
+  gap: 9px;
+  margin-block: 12px;
+  font-size: .875rem;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.agent-paper-option input { flex: none; margin: .2em 0 0; width: 16px; height: 16px; accent-color: var(--accent); }
+.agent-paper-option small { display: block; color: var(--muted); font-size: .8125rem; font-weight: 400; }
 .agent-workspace .skill-invocation { margin-top: 8px; }
 .agent-workspace .skill-invocation pre { font-size: .8125rem; }
 .agent-workspace .skill-invocation-actions { margin-top: 10px; }
