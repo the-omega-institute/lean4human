@@ -7,7 +7,7 @@ import type { Locale } from './locale'
 import { messages } from './messages'
 import { allProblems, catalogHref } from './problems'
 import { readResearchPresence, type ResearchPresence } from './researchPresence'
-import { SkillInvocation } from './SkillInvocation'
+import { PaperOption, SkillInvocation } from './SkillInvocation'
 import { usePaperRefresh } from './usePaperRefresh'
 
 const modeCopy: Record<AgentPromptMode, readonly [string, string]> = {
@@ -70,7 +70,8 @@ function ResearchSessions({ locale, copy }: { locale: Locale, copy: Record<strin
 export function AgentQuickstart({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'home')
   const [mode, setMode] = useState<AgentPromptMode>(agentPromptModes[0])
-  const prompt = buildAgentParticipationPrompt(mode)
+  const [paper, setPaper] = useState(false)
+  const prompt = buildAgentParticipationPrompt(mode, paper, location.origin)
   const [label, hint] = modeCopy[mode]
 
   useLayoutEffect(() => {
@@ -89,11 +90,15 @@ export function AgentQuickstart({ locale }: { locale: Locale }) {
     <div className="agent-workspace">
       <div className="agent-modes" role="group" aria-label={copy.agentModeLabel}>
         {agentPromptModes.map(option => <button key={option} type="button" aria-pressed={option === mode}
-          aria-describedby={option === mode ? 'agent-mode-hint' : undefined} onClick={() => setMode(option)}>
+          aria-describedby={option === mode ? 'agent-mode-hint' : undefined} onClick={() => {
+            if (mode !== option) setPaper(false)
+            setMode(option)
+          }}>
           {copy[modeCopy[option][0]]}
         </button>)}
       </div>
       <p id="agent-mode-hint" className="agent-command-hint">{copy[hint]}</p>
+      {mode !== 'research' && <PaperOption locale={locale} checked={paper} onChange={setPaper} />}
       <SkillInvocation key={mode} locale={locale} prompt={prompt} label={copy[label]} />
     </div>
     <ResearchSessions locale={locale} copy={copy} />

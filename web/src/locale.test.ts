@@ -494,6 +494,66 @@ test('the copied prompt uses the selected language for every field and preserves
   }
 })
 
+test('the staging portal cannot request a public paper on a mirrored production PR', () => {
+  for (const copy of [zhProblems, enProblems]) {
+    const home = catalog(copy === zhProblems ? 'zh' : 'en', 'home.json')
+    const url = 'https://github.com/lean4human/' + problem.problemId
+    const mirror: ProblemDetail = {
+      ...problem, status: 'disproved', repository: { ...problem.repository, url },
+      acceptedSolution: {
+        githubId: '42', login: 'ada', pullRequestNumber: '2', mergeSha: 'c'.repeat(40),
+        pullRequestUrl: url + '/pull/2', mergeUrl: url + '/commit/' + 'c'.repeat(40),
+      },
+    }
+    const render = (origin: string) => buildGoalPrompt(contributionPrompt(mirror, copy, true, origin), home).text
+    assert.match(render('https://lean4human.org'), /lean4human-pr-paper/)
+    for (const origin of ['https://just-for-staging.lean4human.org', 'https://lean4human-lean4human-staging.apps.nyxid.ai']) {
+      assert.doesNotMatch(render(origin), /lean4human-pr-paper|\/pull\/2/)
+    }
+  }
+})
+
+test('a paper is opt-in and stays bound to this solution, including a disproof', () => {
+  const url = 'https://github.com/lean4human-staging/' + problem.problemId
+  const topic = { ...problem, repository: { ...problem.repository, url } }
+  const accepted = {
+    githubId: '42', login: 'solver', pullRequestNumber: '37', mergeSha: 'e'.repeat(40),
+    pullRequestUrl: url + '/pull/37', mergeUrl: url + '/commit/' + 'e'.repeat(40),
+  }
+  for (const copy of [enProblems, zhProblems]) {
+    const home = catalog(copy === zhProblems ? 'zh' : 'en', 'home.json')
+    const render = (p: ProblemDetail, paper?: boolean) =>
+      buildGoalPrompt(contributionPrompt(p, copy, paper, 'https://staging.example'), home).text
+    const together = render(topic, true)
+    assert.notEqual(together, render(topic))
+    assert.equal(render(topic, false), render(topic))
+    assert.match(together, /lean4human-prove.*mode=auto/)
+    assert.match(together, /同一(?:个)?(?:解答)? PR|same (?:solution )?PR/i)
+    assert.ok(together.includes(problem.target.digest))
+    assert.ok(together.includes(topic.repository.url))
+    assert.doesNotMatch(together, /undefined|\{\w+\}|lean4human-paper-submit/)
+    for (const status of ['proved', 'disproved'] as const) {
+      const solved = { ...topic, status, acceptedSolution: accepted }
+      const note = render(solved, true)
+      assert.match(render(solved), /mode=update/)
+      assert.doesNotMatch(note, /mode=update|mode=auto|lean4human-paper-submit|undefined|\{\w+\}/)
+      for (const value of [problem.problemId, problem.target.digest, accepted.pullRequestUrl, accepted.mergeUrl, '@solver']) {
+        assert.ok(note.includes(value), value)
+      }
+      assert.ok(note.split('\n').some(line => line === 'https://staging.example/api/v1/problems/' + problem.problemId))
+      assert.match(note, /lean4human-pr-paper.*problem=L4H-/)
+      assert.match(note, /原 PR|original PR/)
+      assert.doesNotMatch(note, /lean4human-agent-skills/)
+      const beforeAcceptance = render({ ...topic, status }, true)
+      assert.match(beforeAcceptance, /lean4human-prove.*mode=auto/)
+      assert.ok(beforeAcceptance.includes(home.agentIncludePaper))
+      assert.doesNotMatch(beforeAcceptance, /\/pull\/37|mode=update/)
+    }
+    const inconsistent = { ...topic, acceptedSolution: accepted }
+    assert.equal(render(inconsistent, true), render(inconsistent))
+  }
+})
+
 test('verified history alone cannot credit an author or turn the contribution prompt into an update', async () => {
   const sha = 'c'.repeat(40)
   const accepted = {

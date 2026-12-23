@@ -5,6 +5,7 @@ export type AgentPromptMode = (typeof agentPromptModes)[number]
 const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
 const cmaResearchUrl = 'https://cma.nyxid.ai/api/v1/triggers/public/pub_e9ed71612d334cf58b839cd4cc8e2856/open/plc_bd19ee4ba13244999f0657e618a68e84'
 const accountSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/chrono-app-participate/SKILL.md'
+const paperSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/lean4human-pr-paper/SKILL.md'
 export const canonicalSiteOrigin = 'https://lean4human.org'
 
 function siteOrigin(value: string): string {
@@ -21,8 +22,9 @@ export function canonicalSiteUrl(path: string, origin = canonicalSiteOrigin): st
 }
 
 export type ResearchTask = {
-  skill: 'lean4human-auto' | 'lean4human-prove' | 'lean4human-paper-submit' | 'lean4human-paper-review'
-  goal: AgentPromptMode | 'target' | 'update' | 'submit' | 'revise' | 'comment' | 'review' | 'nomination'
+  skill: 'lean4human-auto' | 'lean4human-prove' | 'lean4human-paper-submit' | 'lean4human-paper-review' | 'lean4human-pr-paper'
+  goal: AgentPromptMode | 'target' | 'update' | 'submit' | 'revise' | 'comment' | 'review' | 'nomination' | 'writeup'
+  includePaper?: boolean
   argument?: string
   details?: string
 }
@@ -31,22 +33,26 @@ export type SkillTask = ResearchTask | { skill: 'chrono-app-participate'; goal: 
 
 export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   const account = task.skill === 'chrono-app-participate'
-  const source = account ? accountSkillSource : agentSkillsRepository
+  const writeup = task.skill === 'lean4human-pr-paper'
+  const together = task.skill === 'lean4human-prove' && task.includePaper
+  const source = account ? accountSkillSource : writeup ? paperSkillSource : agentSkillsRepository
   const skill = !account && task.argument
     ? task.skill + (task.goal === 'nomination' ? ' ' + task.argument : ' (' + task.argument + ')')
     : task.skill
   const goal = account ? task.goal : copy['agentGoal_' + task.goal]
   const header = copy.agentGoal.replace('{skill}', () => skill).replace('{goal}', () => goal)
-  const updates = account ? copy.agentAccountUpdates : copy.agentUpdates
-  const text = ['/goal ' + header, !account && task.details, updates, source].filter(Boolean).join('\n')
+  const updates = account ? copy.agentAccountUpdates : writeup ? undefined : copy.agentUpdates
+  const text = ['/goal ' + header, !account && task.details,
+    together && copy.agentIncludePaper + ' ' + paperSkillSource, updates, source].filter(Boolean).join('\n')
   const cmaHref = task.skill === 'lean4human-auto' && task.goal === 'research' && !task.argument && !task.details
     ? cmaResearchUrl : undefined
   return { text, source, cmaHref }
 }
 
-export function buildAgentParticipationPrompt(mode: AgentPromptMode): ResearchTask {
+export function buildAgentParticipationPrompt(mode: AgentPromptMode, includePaper = false, origin?: string): ResearchTask {
   return mode === 'research' ? { skill: 'lean4human-auto', goal: mode }
-    : { skill: 'lean4human-prove', goal: mode, argument: 'mode=' + mode }
+    : { skill: 'lean4human-prove', goal: mode, argument: 'mode=' + mode, includePaper,
+        details: includePaper ? canonicalSiteUrl('/api/v1/problems', origin) : undefined }
 }
 
 export function paperSubmitPrompt(previousRound?: string): ResearchTask {
