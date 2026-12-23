@@ -42,7 +42,7 @@ test('a single proof can include a paper without enrolling the research loop or 
         continue
       }
       assert.ok(selected.text.includes('mode=' + mode))
-      assert.ok(selected.text.includes('https://staging.example/api/v1/problems'))
+      assert.equal(selected.text.split('\n')[1], 'https://staging.example/api/v1/problems')
       assert.ok(selected.text.includes(copy.agentIncludePaper))
       assert.match(selected.text, /lean4human\/blob\/dev\/\.agents\/skills\/lean4human-pr-paper\/SKILL\.md/)
       assert.ok(selected.text.endsWith(standard.source))

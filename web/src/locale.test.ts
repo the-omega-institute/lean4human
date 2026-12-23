@@ -540,7 +540,7 @@ test('a paper is opt-in and stays bound to this solution, including a disproof',
       for (const value of [problem.problemId, problem.target.digest, accepted.pullRequestUrl, accepted.mergeUrl, '@solver']) {
         assert.ok(note.includes(value), value)
       }
-      assert.ok(note.includes('https://staging.example/api/v1/problems/' + problem.problemId))
+      assert.ok(note.split('\n').some(line => line === 'https://staging.example/api/v1/problems/' + problem.problemId))
       assert.match(note, /lean4human-pr-paper.*problem=L4H-/)
       assert.match(note, /原 PR|original PR/)
       assert.doesNotMatch(note, /lean4human-agent-skills/)
