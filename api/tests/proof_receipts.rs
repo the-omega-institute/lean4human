@@ -1051,6 +1051,42 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
 }
 
 #[test]
+fn only_show_the_verified_mathesis_version_of_this_release() {
+    let work = "lean4human-53aeabca04060aed8341b5e6c2580b012472435f6d4f5eba6bd7ae13b3646ea0";
+    let pdf = hash(b"verified PDF");
+    let source = hash(b"verified ZIP");
+    let doi = "10.5281/zenodo.25522058";
+    let record = json!({
+        "id": work, "revision":"1", "kind":"note", "license":"CC-BY-4.0",
+        "pdf":{"sha256": pdf}, "source":{"sha256": source},
+        "archive":{"doi":doi,"concept_doi":"10.5281/zenodo.25522057"},
+        "resolution_archive":{"marker":"lean4human-zenodo-v1", "version":1,
+            "authorized_at":"2026-12-22T08:18:52Z","pdf_sha256":pdf,"source_sha256":source}
+    });
+    assert_eq!(archived_note(&record, work, &pdf, &source), Some(doi));
+    for (field, replacement) in [
+        ("/id", json!("another")),
+        ("/kind", json!("article")),
+        ("/revision", json!("2")),
+        ("/license", Value::Null),
+        ("/archive", Value::Null),
+        ("/archive/doi", json!("10.5281/zenodo.25522057")),
+        ("/archive/doi", json!("10.5281/zenodo.42?")),
+        ("/resolution_archive/marker", Value::Null),
+        ("/resolution_archive/version", json!(2)),
+        ("/resolution_archive/authorized_at", Value::Null),
+        ("/resolution_archive/pdf_sha256", json!(source)),
+        ("/resolution_archive/source_sha256", json!(pdf)),
+        ("/pdf/sha256", json!(source)),
+        ("/source/sha256", json!(pdf)),
+    ] {
+        let mut wrong = record.clone();
+        *wrong.pointer_mut(field).unwrap() = replacement;
+        assert_eq!(archived_note(&wrong, work, &pdf, &source), None, "{field}");
+    }
+}
+
+#[test]
 fn latest_official_overlay_preserves_the_topic_and_rejects_mixed_edits() {
     let tree = |rows: &[(&str, &str)]| {
         json!({"truncated":false,"tree":rows.iter().map(|(path,sha)|json!({
@@ -1058,6 +1094,7 @@ fn latest_official_overlay_preserves_the_topic_and_rejects_mixed_edits() {
         })).collect::<Vec<_>>()})
     };
     let frozen = [
+        ("paper/note.tex", BASE),
         ("lean/proofs/proposition/Solution.lean", BASE),
         ("lean/targets/proposition/Target.lean", BASE),
         ("lean/preparation/proposition/audit.json", BASE),
@@ -1080,6 +1117,7 @@ fn latest_official_overlay_preserves_the_topic_and_rejects_mixed_edits() {
     candidate.push((".github/problem-input.cjs", HEAD));
     let mut official = managed.map(|path| (path, HEAD)).to_vec();
     official.extend([
+        ("paper/note.tex", HEAD),
         (".github/problem-input.cjs", HEAD),
         ("README.md", HEAD),
         (".chrono-harness/template-answers.yml", HEAD),
@@ -1088,6 +1126,17 @@ fn latest_official_overlay_preserves_the_topic_and_rejects_mixed_edits() {
         book_template::latest_tree(&tree(&original), &tree(rows), &tree(&official))
     };
     assert!(check(&candidate).is_ok());
+    let mut replaced = candidate.clone();
+    replaced[0].1 = HEAD;
+    assert!(
+        check(&replaced).is_err(),
+        "a template cannot replace an author's manuscript"
+    );
+    assert!(
+        book_template::latest_tree(&tree(&original[1..]), &tree(&replaced), &tree(&official))
+            .is_err(),
+        "template maintenance cannot submit a manuscript"
+    );
     for index in 0..candidate.len() {
         let mut tampered = candidate.clone();
         tampered[index].1 = LATER_HEAD;

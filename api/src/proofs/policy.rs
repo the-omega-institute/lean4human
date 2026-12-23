@@ -5,6 +5,22 @@
 #[cfg(verus_keep_ghost)]
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
+/// The authorized first edition and the published archive must both describe
+/// the release that the reader is downloading.
+#[cfg_attr(verus_keep_ghost, verus_spec(show => ensures
+    show == (same_work && first_note && consent && same_pdf && same_source && version_doi)
+))]
+pub fn published_note(
+    same_work: bool,
+    first_note: bool,
+    consent: bool,
+    same_pdf: bool,
+    same_source: bool,
+    version_doi: bool,
+) -> bool {
+    same_work && first_note && consent && same_pdf && same_source && version_doi
+}
+
 pub enum Workflow {
     Independent,
     Topic,

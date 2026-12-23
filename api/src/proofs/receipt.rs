@@ -2779,6 +2779,53 @@ fn download_host(url: &url::Url) -> bool {
     )
 }
 
+/// Mathesis independently checks the published Zenodo record before adding
+/// archive.doi. Its absence never blocks delivery of a verified GitHub release.
+// verus-boundary 1ef6c4057b748279e7c9ab3bf5f5ea8974411d7eebeb19b99396c939c8563e61 Reads bounded public Mathesis metadata under the SHA-256 of the registered production topic ID.
+pub(crate) async fn solution_doi(
+    http: &reqwest::Client,
+    repository: &str,
+    pdf: &str,
+    source: &str,
+) -> Option<String> {
+    let problem = repository.strip_prefix("lean4human/")?;
+    let work = format!("lean4human-{}", hash(problem.as_bytes()));
+    let response = http
+        .get(format!(
+            "https://mathesis-omega-research.apps.chrono-ai.fun/api/v1/collected-papers/{work}"
+        ))
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await
+        .ok()?;
+    if response.status() != StatusCode::OK {
+        return None;
+    }
+    let bytes = read_bounded(response, MAX_JSON).await.ok()?;
+    let record: Value = serde_json::from_slice(&bytes).ok()?;
+    archived_note(&record, &work, pdf, source).map(str::to_owned)
+}
+
+// verus-boundary 0169c7a2c95c91d75eab811f4f8ea4b7823d1bda8e542d379f53f9225d48b53c Projects Mathesis JSON and numeric Zenodo DOI syntax to published_note for the two verified asset hashes.
+fn archived_note<'a>(record: &'a Value, work: &str, pdf: &str, source: &str) -> Option<&'a str> {
+    let authorization = &record["resolution_archive"];
+    let doi = record["archive"]["doi"].as_str()?;
+    policy::published_note(
+        record["id"] == work,
+        record["kind"] == "note" && record["revision"] == "1" && authorization["version"] == 1,
+        authorization["marker"] == "lean4human-zenodo-v1"
+            && record["license"] == "CC-BY-4.0"
+            && authorization["authorized_at"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+        record["pdf"]["sha256"] == pdf && authorization["pdf_sha256"] == pdf,
+        record["source"]["sha256"] == source && authorization["source_sha256"] == source,
+        doi.strip_prefix("10.5281/zenodo.").is_some_and(decimal)
+            && record["archive"]["concept_doi"] != doi,
+    )
+    .then_some(doi)
+}
+
 #[derive(Deserialize)]
 struct Registry {
     schema: String,
