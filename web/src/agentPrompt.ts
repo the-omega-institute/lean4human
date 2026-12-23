@@ -1,4 +1,4 @@
-import type { Locale } from './locale.ts'
+import { isProductionSite, type Locale } from './locale.ts'
 
 export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
@@ -6,6 +6,7 @@ const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human
 const cmaResearchUrl = 'https://cma.nyxid.ai/api/v1/triggers/public/pub_e9ed71612d334cf58b839cd4cc8e2856/open/plc_bd19ee4ba13244999f0657e618a68e84'
 const accountSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/chrono-app-participate/SKILL.md'
 const paperSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/lean4human-pr-paper/SKILL.md'
+const archiveSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/lean4human-paper-archive/SKILL.md'
 export const canonicalSiteOrigin = 'https://lean4human.org'
 
 function siteOrigin(value: string): string {
@@ -30,8 +31,14 @@ export type ResearchTask = {
 }
 
 export type SkillTask = ResearchTask | { skill: 'chrono-app-participate'; goal: string }
+  | { skill: 'lean4human-paper-archive'; site: string; problem: string; commit: string }
 
 export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
+  if (task.skill === 'lean4human-paper-archive') {
+    const args = 'site=' + task.site + ' problem=' + task.problem + ' commit=' + task.commit + ' mode=preview'
+    const text = ['/goal $' + task.skill + ' ' + args, copy.agentArchivePreview, archiveSkillSource].join('\n')
+    return { text, source: archiveSkillSource, cmaHref: undefined }
+  }
   const account = task.skill === 'chrono-app-participate'
   const writeup = task.skill === 'lean4human-pr-paper'
   const together = task.skill === 'lean4human-prove' && task.includePaper
@@ -43,16 +50,22 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   const header = copy.agentGoal.replace('{skill}', () => skill).replace('{goal}', () => goal)
   const updates = account ? copy.agentAccountUpdates : writeup ? undefined : copy.agentUpdates
   const text = ['/goal ' + header, !account && task.details,
-    together && copy.agentIncludePaper + ' ' + paperSkillSource, updates, source].filter(Boolean).join('\n')
+    together && copy.agentIncludePaper + ' ' + paperSkillSource,
+    (together || writeup) && copy.agentPaperChecks, updates, source].filter(Boolean).join('\n')
   const cmaHref = task.skill === 'lean4human-auto' && task.goal === 'research' && !task.argument && !task.details
     ? cmaResearchUrl : undefined
   return { text, source, cmaHref }
 }
 
 export function buildAgentParticipationPrompt(mode: AgentPromptMode, includePaper = false, origin?: string): ResearchTask {
-  return mode === 'research' ? { skill: 'lean4human-auto', goal: mode }
-    : { skill: 'lean4human-prove', goal: mode, argument: 'mode=' + mode, includePaper,
-        details: includePaper ? canonicalSiteUrl('/api/v1/problems', origin) : undefined }
+  if (mode === 'research') return { skill: 'lean4human-auto', goal: mode }
+  const task: ResearchTask = { skill: 'lean4human-prove', goal: mode, argument: 'mode=' + mode, includePaper }
+  if (includePaper) {
+    const catalog = canonicalSiteUrl('/api/v1/problems', origin)
+    const owner = isProductionSite(new URL(catalog).hostname) ? 'lean4human' : 'lean4human-staging'
+    task.details = catalog + '\nhttps://github.com/' + owner + '/'
+  }
+  return task
 }
 
 export function paperSubmitPrompt(previousRound?: string): ResearchTask {

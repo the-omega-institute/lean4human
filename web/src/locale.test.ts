@@ -508,14 +508,16 @@ test('the staging portal cannot request a public paper on a mirrored production 
     const render = (origin: string) => buildGoalPrompt(contributionPrompt(mirror, copy, true, origin), home).text
     assert.match(render('https://lean4human.org'), /lean4human-pr-paper/)
     for (const origin of ['https://just-for-staging.lean4human.org', 'https://lean4human-lean4human-staging.apps.nyxid.ai']) {
-      assert.doesNotMatch(render(origin), /lean4human-pr-paper|\/pull\/2/)
+      assert.doesNotMatch(render(origin), /lean4human-pr-paper|\/pull\/2|paper\/note\.tex|solution-paper-/)
     }
   }
 })
 
 test('a paper is opt-in and stays bound to this solution, including a disproof', () => {
   const url = 'https://github.com/lean4human-staging/' + problem.problemId
-  const topic = { ...problem, repository: { ...problem.repository, url } }
+  const topic = { ...problem, repository: { ...problem.repository, url,
+    sourceUrl: url + '/blob/' + problem.target.baselineSha + '/' + problem.target.sourcePath,
+  } }
   const accepted = {
     githubId: '42', login: 'solver', pullRequestNumber: '37', mergeSha: 'e'.repeat(40),
     pullRequestUrl: url + '/pull/37', mergeUrl: url + '/commit/' + 'e'.repeat(40),
@@ -527,6 +529,7 @@ test('a paper is opt-in and stays bound to this solution, including a disproof',
     const together = render(topic, true)
     assert.notEqual(together, render(topic))
     assert.equal(render(topic, false), render(topic))
+    assert.doesNotMatch(render(topic), /paper\/note\.tex|lean4human-pr-paper/)
     assert.match(together, /lean4human-prove.*mode=auto/)
     assert.match(together, /同一(?:个)?(?:解答)? PR|same (?:solution )?PR/i)
     assert.ok(together.includes(problem.target.digest))
@@ -542,11 +545,22 @@ test('a paper is opt-in and stays bound to this solution, including a disproof',
       }
       assert.ok(note.split('\n').some(line => line === 'https://staging.example/api/v1/problems/' + problem.problemId))
       assert.match(note, /lean4human-pr-paper.*problem=L4H-/)
-      assert.match(note, /原 PR|original PR/)
+      assert.match(note, /同一题仓.*另开.*PR|new PR.*same (?:topic |problem )?repository/i)
+      assert.match(note, /只(?:提交|改动) paper\/note\.tex|only paper\/note\.tex/i)
+      assert.match(note, /不修改证明|(?:do not change|leave).*proof/i)
+      assert.match(note, /首解作者.*写权限|first (?:accepted )?sol(?:ution author|ver).*write access/i)
+      assert.doesNotMatch(note, /公开回复|不另开|public reply|post .*original PR/i)
+      for (const prompt of [together, note]) {
+        assert.ok(prompt.includes(topic.repository.sourceUrl))
+        assert.match(prompt, /paper\/note\.tex/)
+        assert.match(prompt, /GitHub.*完整文件|full file.*GitHub/i)
+        assert.match(prompt, /Zenodo.*另行授权|Zenodo.*separate authorization/i)
+        assert.match(prompt, /solution-paper-.*paper\.pdf.*source\.zip.*manifest\.json/)
+      }
       assert.doesNotMatch(note, /lean4human-agent-skills/)
       const beforeAcceptance = render({ ...topic, status }, true)
       assert.match(beforeAcceptance, /lean4human-prove.*mode=auto/)
-      assert.ok(beforeAcceptance.includes(home.agentIncludePaper))
+      assert.match(beforeAcceptance, /paper\/note\.tex/)
       assert.doesNotMatch(beforeAcceptance, /\/pull\/37|mode=update/)
     }
     const inconsistent = { ...topic, acceptedSolution: accepted }

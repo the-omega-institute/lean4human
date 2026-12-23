@@ -14,7 +14,7 @@ import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
   addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, attributionCorrectionHref, citedDeclarations, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
-  canWritePaper, problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
+  canWritePaper, problemFormula, problemHref, problemRoute, readProblem, readSolutionPaper, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
 import { CategoryIcon, OriginByline, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
@@ -354,6 +354,8 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
         <section><h2 id="statement" tabIndex={-1}>{t.statement}</h2><MathText text={problem.statement} /></section>
         {problem.assumptions && <section><h2>{t.assumptions}</h2><MathText text={problem.assumptions} /></section>}
         {formula && <section><h2>{t.formula}</h2><MathText text={String.raw`\[${formula}\]`} wrap /></section>}
+        {problem.acceptedSolution && canWritePaper(problem, location.origin) &&
+          <SolutionPaperLinks problem={problem} locale={locale} />}
         <section>
           <h2><Code2 size={19} aria-hidden="true" />{t.lean}</h2>
           <pre tabIndex={0}><LeanCode source={problem.leanStatement} /></pre>
@@ -423,6 +425,34 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
       </aside>
     </div>
   </main>
+}
+
+function SolutionPaperLinks({ problem, locale }: { problem: ProblemDetail; locale: Locale }) {
+  const t = messages(locale, 'problems')
+  const load = useMemo(() => (signal: AbortSignal) =>
+    readSolutionPaper(problem.problemId, problem.repository.url, problem.target.digest, signal), [problem])
+  const { result, retry } = useCatalogRequest(load)
+  if (result && 'error' in result) return <section className="problem-actions">
+    <span>{t.paperUnavailable}</span><button className="secondary-button" onClick={retry}>{t.retry}</button>
+  </section>
+  const paper = result?.data
+  if (!paper) return null
+  return <section className="solution-paper">
+    <h2><BookOpen size={19} aria-hidden="true" />{t.solutionPaper}</h2>
+    <div className="problem-actions">
+      <a className="primary-button" href={paper.pdfUrl}>{t.downloadPaper}</a>
+      <a className="catalog-text-link" href={paper.sourceUrl}>{t.downloadSource}</a>
+      <a className="catalog-text-link" href={'https://github.com/' + paper.repository + '/releases/tag/' + paper.tag}
+        title={paper.commit}>GitHub <code>{paper.commit.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" /></a>
+      {paper.doi && <a className="catalog-text-link" href={'https://doi.org/' + paper.doi}>DOI {paper.doi}</a>}
+    </div>
+    {!paper.doi && <details>
+      <summary>{t.archivePreview}</summary>
+      <p>{t.archiveLimits}</p>
+      <SkillInvocation locale={locale} label={t.archivePreview} skillLabel={t.archiveGuide}
+        prompt={{ skill: 'lean4human-paper-archive', site: location.origin, problem: problem.problemId, commit: paper.commit }} />
+    </details>}
+  </section>
 }
 
 function ProofReuse({ problem, locale, copy }: { problem: ProblemDetail; locale: Locale; copy: Record<string, string> }) {
