@@ -614,6 +614,34 @@ export async function readVerifiedExample(
   return example
 }
 
+type SolutionPaper = {
+  repository: string; commit: string; tag: string; targetDigest: string
+  texSha256: string; pdfSha256: string; sourceSha256: string
+  pdfUrl: string; sourceUrl: string; doi?: string
+}
+
+export async function readSolutionPaper(
+  id: string, repositoryUrl: string, digest: string, signal: AbortSignal, request = fetch,
+) {
+  const path = endpoint + '/' + encodeURIComponent(id) + '/solution-paper'
+  const paper = await get<SolutionPaper>(path, signal, request).catch(error => {
+    if (error instanceof CatalogError && error.status === 404) return null
+    throw error
+  })
+  if (!paper || !validProblemId(id)
+    || (paper.repository !== 'lean4human/' + id && paper.repository !== 'lean4human-staging/' + id)
+    || 'https://github.com/' + paper.repository !== repositoryUrl.replace(/\/$/, '')
+    || typeof paper.commit !== 'string' || !/^[0-9a-f]{40}$/.test(paper.commit)
+    || paper.tag !== 'solution-paper-' + paper.commit || paper.targetDigest !== digest
+    || ![paper.texSha256, paper.pdfSha256, paper.sourceSha256, digest].every(
+      hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
+    || paper.pdfUrl !== path + '/' + paper.commit + '/paper.pdf'
+    || paper.sourceUrl !== path + '/' + paper.commit + '/source.zip') return null
+  const { doi, ...edition } = paper
+  return paper.repository === 'lean4human/' + id && typeof doi === 'string' && /^10\.5281\/zenodo\.[1-9]\d{0,19}$/.test(doi)
+    ? { ...edition, doi } : edition as SolutionPaper
+}
+
 export async function readProblem(
   locale: Locale, identifier: string, signal: AbortSignal, cursors?: { proofBefore: string } | { disproofBefore: string }, request = fetch,
 ) {

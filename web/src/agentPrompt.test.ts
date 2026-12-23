@@ -7,6 +7,20 @@ import {
   paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt, nominationPrompt,
 } from './agentPrompt.ts'
 
+test('the archive action only previews the selected release on the originating site', () => {
+  for (const copy of [en, zh]) {
+    const site = 'https://lean4human-lean4human-staging.apps.nyxid.ai'
+    const problem = 'L4H-20261219-135309-6AD5-NaturalMultiplicationCommutes'
+    const commit = '1'.repeat(40)
+    const { text, source, cmaHref } = buildGoalPrompt({ skill: 'lean4human-paper-archive', site, problem, commit }, copy)
+    assert.equal(text.split('\n')[0], '/goal $lean4human-paper-archive site=' + site + ' problem=' + problem + ' commit=' + commit + ' mode=preview')
+    assert.ok(text.includes(copy.agentArchivePreview))
+    assert.match(source, /\/lean4human-paper-archive\/SKILL.md$/)
+    assert.doesNotMatch(text, /mode=submit|mode=readback/)
+    assert.equal(cmaHref, undefined)
+  }
+})
+
 test('each home goal names the skill, scopes the work and checks stable releases', () => {
   for (const copy of [en, zh]) {
     for (const mode of agentPromptModes) {
@@ -36,18 +50,34 @@ test('a single proof can include a paper without enrolling the research loop or 
     for (const mode of agentPromptModes) {
       const standard = buildGoalPrompt(buildAgentParticipationPrompt(mode), copy)
       const selected = buildGoalPrompt(buildAgentParticipationPrompt(mode, true, 'https://staging.example'), copy)
-      assert.doesNotMatch(standard.text, /lean4human-pr-paper/)
+      assert.doesNotMatch(standard.text, /lean4human-pr-paper|paper\/note\.tex|solution-paper-|Zenodo/)
       if (mode === 'research') {
         assert.deepEqual(selected, standard)
         continue
       }
       assert.ok(selected.text.includes('mode=' + mode))
       assert.equal(selected.text.split('\n')[1], 'https://staging.example/api/v1/problems')
-      assert.ok(selected.text.includes(copy.agentIncludePaper))
+      assert.match(selected.text, /https:\/\/github\.com\/lean4human-staging\//)
+      assert.doesNotMatch(selected.text, /https:\/\/github\.com\/lean4human\//)
+      assert.match(selected.text, /同一(?:个)?(?:解答)? PR|same (?:solution )?PR/i)
+      assert.match(selected.text, /paper\/note\.tex/)
+      assert.match(selected.text, /本地.*升级|local.*upgrade/i)
+      assert.doesNotMatch(selected.text, /PR 的正文里|公开在正文中|public description|Only Lean files/i)
       assert.match(selected.text, /lean4human\/blob\/dev\/\.agents\/skills\/lean4human-pr-paper\/SKILL\.md/)
       assert.ok(selected.text.endsWith(standard.source))
       assert.equal(selected.cmaHref, undefined)
     }
+  }
+})
+
+test('a production paper goal selects the production organization and keeps release and archive separate', () => {
+  for (const copy of [en, zh]) {
+    const { text } = buildGoalPrompt(buildAgentParticipationPrompt('auto', true), copy)
+    assert.match(text, /https:\/\/lean4human\.org\/api\/v1\/problems/)
+    assert.match(text, /https:\/\/github\.com\/lean4human\//)
+    assert.doesNotMatch(text, /lean4human-staging/)
+    for (const file of ['solution-paper-', 'paper.pdf', 'source.zip', 'manifest.json']) assert.ok(text.includes(file))
+    assert.match(text, /Zenodo.*另行授权|Zenodo.*separate authorization/i)
   }
 })
 

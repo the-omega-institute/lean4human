@@ -3,8 +3,42 @@ import test from 'node:test'
 import { dayPosition, growthAreaPath, growthPath, growthScale, overlapsEarlierTrend, trendChange } from './catalogGrowthModel.ts'
 import { mathRenderSource } from './mathSource.ts'
 import {
-  attributionCorrectionHref, chartedWorkList, citedDeclarations, readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
+  attributionCorrectionHref, chartedWorkList, citedDeclarations, readCatalogOverview, readSolutionPaper, watchCatalogOverview, type CatalogOverviewState,
 } from './problems.ts'
+
+test('a solution paper belongs to the requested repository, target, commit and same-origin download paths', async () => {
+  const problemId = 'L4H-20261213-113405-5C7C-AdditiveDisplacementForSignedIntervals'
+  const path = '/api/v1/problems/' + problemId + '/solution-paper'
+  const repository = 'lean4human-staging/' + problemId
+  const commit = 'a'.repeat(40)
+  const targetDigest = '1'.repeat(64)
+  const edition = {
+    repository, commit, tag: 'solution-paper-' + commit, targetDigest,
+    pdfSha256: '2'.repeat(64), sourceSha256: '3'.repeat(64), texSha256: '4'.repeat(64),
+    pdfUrl: path + '/' + commit + '/paper.pdf', sourceUrl: path + '/' + commit + '/source.zip',
+  }
+  const signal = new AbortController().signal
+  const read = (changes = {}, status = 200) => readSolutionPaper(problemId, 'https://github.com/' + repository, targetDigest, signal,
+    async (url, init) => {
+      assert.equal(url, path)
+      assert.equal(init?.signal, signal)
+      return Response.json({ ...edition, ...changes }, { status })
+    })
+  assert.deepEqual(await read(), edition)
+  for (const changes of [
+    { repository: 'lean4human/' + problemId }, { targetDigest: edition.pdfSha256 }, { tag: 'latest' },
+    { commit: 'a'.repeat(39) }, { pdfUrl: 'https://example.org/paper.pdf' }, { sourceUrl: path + '/source.zip' },
+    { texSha256: '' }, { sourceSha256: null }, { pdfSha256: 'xyz' },
+  ]) assert.equal(await read(changes), null)
+  assert.equal((await read({ doi: '10.5281/zenodo.123' }))?.doi, undefined)
+  assert.equal(await read({}, 404), null)
+  await assert.rejects(read({}, 503), { status: 503 })
+  const production = 'lean4human/' + problemId
+  const archived = (doi: string) => readSolutionPaper(problemId, 'https://github.com/' + production,
+    targetDigest, signal, async () => Response.json({ ...edition, repository: production, doi }))
+  assert.equal((await archived('10.5281/zenodo.123'))?.doi, '10.5281/zenodo.123')
+  assert.equal((await archived('10.5281/zenodo.123?x'))?.doi, undefined)
+})
 
 test('charted works keep valid upstream paper coordinates and drop malformed ones', () => {
   const work = { workId: 'arxiv.2401.01234', title: 'A classification theorem', locator: 'Thm 2', sourceUrl: 'https://arxiv.org/abs/2401.01234', confirmed: true }

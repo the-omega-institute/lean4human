@@ -302,8 +302,8 @@ pub(crate) async fn receipt(
     response(&row)
 }
 
-// verus-boundary 977a480d285795708f141fac13b47af9f2bf1667ae61f64be698a7326cf16b2b Checks the provided SHA-256 with ring and reads the page tree and encryption metadata through lopdf.
-pub(super) fn inspect(bytes: &[u8], size: i64, sha: &str) -> Result<i64> {
+// verus-boundary 1afe46e44d3ed9a9490a4631ce40833f33c11e8964f6215351b2923fe3c53a74 Checks the provided SHA-256 with ring and reads the page tree and encryption metadata through lopdf.
+pub(crate) fn inspect(bytes: &[u8], size: i64, sha: &str) -> Result<i64> {
     if size != bytes.len() as i64 || !bytes.starts_with(b"%PDF-") {
         return Err(INVALID);
     }
@@ -613,10 +613,10 @@ pub(in crate::papers) async fn revoke(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn one_page() -> Vec<u8> {
+    pub(crate) fn one_page() -> Vec<u8> {
         use lopdf::{dictionary, Object};
         let mut file = lopdf::Document::with_version("1.5");
         let pages = file.new_object_id();
