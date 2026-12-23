@@ -531,7 +531,8 @@ export function contributionHref(locale: Locale, identifier: string) {
 }
 
 export function canWritePaper(problem: ProblemDetail) {
-  return problem.status === 'unproved' ? !problem.acceptedSolution : Boolean(problem.acceptedSolution)
+  // Until the protected merge is known the only option is writing with a new solution.
+  return !problem.acceptedSolution || problem.status !== 'unproved'
 }
 
 export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>, paper = false, origin?: string): ResearchTask {

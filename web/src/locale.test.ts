@@ -523,8 +523,13 @@ test('a paper is opt-in and stays bound to this solution, including a disproof',
       assert.match(note, /lean4human-pr-paper.*problem=L4H-/)
       assert.match(note, /原 PR|original PR/)
       assert.doesNotMatch(note, /lean4human-agent-skills/)
-      assert.equal(render({ ...problem, status }, true), render({ ...problem, status }))
+      const beforeAcceptance = render({ ...problem, status }, true)
+      assert.match(beforeAcceptance, /lean4human-prove.*mode=auto/)
+      assert.ok(beforeAcceptance.includes(home.agentIncludePaper))
+      assert.doesNotMatch(beforeAcceptance, /\/pull\/37|mode=update/)
     }
+    const inconsistent = { ...problem, acceptedSolution: accepted }
+    assert.equal(render(inconsistent, true), render(inconsistent))
   }
 })
 
