@@ -58,6 +58,7 @@ fn zip_source(files: &[(&str, &[u8])]) -> Vec<u8> {
 struct Fixture {
     run: Value,
     merge: Value,
+    changed_page: Option<usize>,
     merge_base: &'static str,
     repo: Value,
     tag: Value,
@@ -82,6 +83,7 @@ impl Fixture {
         let mut fixture = Self {
             merge: json!({"sha":MERGE,"parents":[{"sha":FIRST},{"sha":LATER}],
                 "files":[{"filename":"paper/note.tex","status":"added"}]}),
+            changed_page: None,
             merge_base: MERGE,
             run: json!({"id":1,"repository":repo,"head_repository":repo,"head_sha":MERGE,"head_branch":"main",
                 "event":"push","path":".github/workflows/layer-lean4human-solution-paper.yml",
@@ -125,7 +127,17 @@ impl Fixture {
             }
             "" => self.repo.to_string().into_bytes(),
             "/branches/main" => json!({"name":"main","protected":true,"commit":{"sha":self.main}}).to_string().into_bytes(),
-            p if p==format!("/commits/{MERGE}") => self.merge.to_string().into_bytes(),
+            p if p.starts_with(&format!("/commits/{MERGE}?per_page=100&page=")) => {
+                let page = p.rsplit_once('=').unwrap().1.parse::<usize>().unwrap();
+                assert!((1..=6).contains(&page));
+                let mut merge = self.merge.clone();
+                merge["files"] = json!(self.merge["files"].as_array().unwrap().iter()
+                    .skip((page-1)*100).take(100).collect::<Vec<_>>());
+                if self.changed_page == Some(page) {
+                    merge["parents"][1]["sha"] = json!(FIRST);
+                }
+                merge.to_string().into_bytes()
+            }
             p if p==format!("/compare/{MERGE}...{}?per_page=1",self.main) =>
                 json!({"base_commit":{"sha":MERGE},"merge_base_commit":{"sha":self.merge_base}}).to_string().into_bytes(),
             p if p==format!("/git/ref/tags/solution-paper-{MERGE}") => {
@@ -301,6 +313,70 @@ async fn release_requires_the_current_main_run_and_verified_bytes() {
         .pop();
     data.lock().unwrap().run["conclusion"] = json!("failure");
     assert_eq!(reader.load(&cache, None).await.err().unwrap().0, 404);
+}
+
+#[tokio::test]
+async fn manuscript_after_the_first_300_files_must_belong_to_the_same_merge() {
+    let (server, data) = server().await;
+    let github = github_at(server.url.clone());
+    let access = github.proof_access("20", 42).await.unwrap();
+    let http = reqwest::Client::new();
+    let mut topic = Topic {
+        problem: NAME.into(),
+        installation: "20".into(),
+        id: 42,
+        repository: REPO.into(),
+        target: TARGET.into(),
+        first: MERGE.into(),
+        proof: LATER.into(),
+    };
+    {
+        let mut f = data.lock().unwrap();
+        let mut files: Vec<_> = (0..512)
+            .map(|i| {
+                json!({
+                    "filename":format!("lean/proofs/proposition/Modules/M{i}.lean"),"status":"added"
+                })
+            })
+            .collect();
+        files.push(json!({"filename":"lean/proofs/proposition/Solution.lean","status":"added"}));
+        files.push(f.merge["files"][0].clone());
+        f.merge["files"] = json!(files);
+    }
+    let reader = Reader {
+        access: &access,
+        http: &http,
+        topic: &topic,
+    };
+    let start = Instant::now();
+    let paper = reader.load(&Cache::default(), None).await.unwrap();
+    assert_eq!(paper.metadata.commit, MERGE);
+    {
+        let mut f = data.lock().unwrap();
+        println!(
+            "514 files: {} GETs, {} bytes, {:?}",
+            f.requests,
+            f.bytes,
+            start.elapsed()
+        );
+        assert_eq!(f.requests, 15);
+        f.changed_page = Some(4);
+    }
+    assert_eq!(
+        reader.load(&Cache::default(), None).await.err().unwrap().0,
+        404
+    );
+    data.lock().unwrap().changed_page = None;
+    topic.first = FIRST.into();
+    let reader = Reader {
+        access: &access,
+        http: &http,
+        topic: &topic,
+    };
+    assert_eq!(
+        reader.load(&Cache::default(), None).await.err().unwrap().0,
+        404
+    );
 }
 
 #[tokio::test]
