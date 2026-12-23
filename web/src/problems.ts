@@ -558,9 +558,11 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
       details: [fields, evidence, update, accepted.pullRequestUrl].join('\n'),
     }
   }
+  // Prove's automatic selection excludes propositions already proved in the source.
+  const formalize = includePaper && problem.tags.some(t => t.category === 'form' && t.key === 'proved-in-source')
   return {
     skill: 'lean4human-prove', goal: accepted ? 'update' : 'target',
-    argument: accepted ? 'mode=update' : 'mode=auto',
+    argument: accepted ? 'mode=update' : formalize ? 'mode=formalize' : 'mode=auto',
     details: [fields, evidence, update].filter(Boolean).join('\n\n'),
     includePaper,
   }

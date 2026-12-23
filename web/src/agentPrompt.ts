@@ -3,6 +3,8 @@ import { isProductionSite, type Locale } from './locale.ts'
 export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
 const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
+// The older stable Prove guide forbids manuscript files in proof PRs.
+const topicPaperProve = agentSkillsRepository + '/tree/f2b560f6e331aa9e8d1a8b2571c77e0fe46ab7a0/skills/lean4human-prove'
 const cmaResearchUrl = 'https://cma.nyxid.ai/api/v1/triggers/public/pub_e9ed71612d334cf58b839cd4cc8e2856/open/plc_bd19ee4ba13244999f0657e618a68e84'
 const accountSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/chrono-app-participate/SKILL.md'
 const paperSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/lean4human-pr-paper/SKILL.md'
@@ -42,13 +44,13 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   const account = task.skill === 'chrono-app-participate'
   const writeup = task.skill === 'lean4human-pr-paper'
   const together = task.skill === 'lean4human-prove' && task.includePaper
-  const source = account ? accountSkillSource : writeup ? paperSkillSource : agentSkillsRepository
+  const source = account ? accountSkillSource : writeup ? paperSkillSource : together ? topicPaperProve : agentSkillsRepository
   const skill = !account && task.argument
     ? task.skill + (task.goal === 'nomination' ? ' ' + task.argument : ' (' + task.argument + ')')
     : task.skill
   const goal = account ? task.goal : copy['agentGoal_' + task.goal]
   const header = copy.agentGoal.replace('{skill}', () => skill).replace('{goal}', () => goal)
-  const updates = account ? copy.agentAccountUpdates : writeup ? undefined : copy.agentUpdates
+  const updates = account ? copy.agentAccountUpdates : writeup || together ? undefined : copy.agentUpdates
   const text = ['/goal ' + header, !account && task.details,
     together && copy.agentIncludePaper + ' ' + paperSkillSource,
     (together || writeup) && copy.agentPaperChecks, updates, source].filter(Boolean).join('\n')
