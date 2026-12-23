@@ -1588,7 +1588,7 @@ async fn process(
     Ok(outcome)
 }
 
-// verus-boundary 7d5c5b023e9db20ea2f7b44e914ca9295516164dca329cc036513b270d63a58e Persists verified MongoDB evidence, notifies public statistics after a first durable decision, and delivers the resolved ID to Kameo.
+// verus-boundary 77c8d7078f402c58e70203306545de37f0dd0f12be9ac31d2ee66ecfa97c57d7 Persists verified MongoDB evidence, notifies public statistics after a first durable decision, and delivers the resolved ID to Kameo.
 async fn publish_receipt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1597,13 +1597,28 @@ async fn publish_receipt(
     let raw = citation.get_str("verdict").map_err(|_| CHANGED)?;
     let same_attempt = citation.get_str("runId").ok() == Some(&attempt.run.to_string())
         && citation.get_i64("runAttempt").ok() == Some(attempt.attempt);
+    let topic = citation.get_document("topicProof").ok();
+    let paper_only = topic
+        .and_then(|topic| topic.get("paperOnly"))
+        .map(|flag| flag.as_bool().ok_or(CHANGED))
+        .transpose()?
+        .unwrap_or(false);
     let verdict = match policy::publication(
         same_attempt,
         receipt::maintenance_verdict(raw).is_some(),
-        citation.get_document("topicProof").is_ok(),
+        topic.is_some(),
         raw == ProofVerdict::Proved.as_str(),
         raw == ProofVerdict::Disproved.as_str(),
+        paper_only,
     ) {
+        policy::Publication::Recheck => {
+            // The inbox retains the full original receipt for merge and replay.
+            // A manuscript author did not contribute another Lean proof.
+            return Ok(ReceiptStatus {
+                merge_pending: true,
+                ..policy::verified_receipt(policy::parse_verdict(raw).ok_or(CHANGED)?)
+            });
+        }
         policy::Publication::Maintenance => {
             return Ok(ReceiptStatus {
                 status: receipt::maintenance_verdict(raw).ok_or(CHANGED)?,

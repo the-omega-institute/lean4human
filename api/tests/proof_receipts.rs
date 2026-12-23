@@ -3278,6 +3278,97 @@ async fn receipt_delivery(verdict: &str) {
     app.store.db.drop().await.unwrap();
 }
 
+#[test]
+fn paper_only_requires_the_exact_base_and_a_single_added_or_modified_manuscript() {
+    let diff = |files: Value| json!({"base_commit":{"sha":BASE}, "merge_base_commit":{"sha":BASE}, "files":files});
+    let note = json!({"filename":"paper/note.tex", "status":"added"});
+    let lean = json!({"filename":"lean/proofs/proposition/Solution.lean", "status":"added"});
+    let actual = diff(json!([note]));
+    assert_eq!(paper_only_change(&actual, BASE), Ok(true));
+    assert_eq!(
+        paper_only_change(
+            &diff(json!([{"filename":"paper/note.tex","status":"modified"}])),
+            BASE
+        ),
+        Ok(true)
+    );
+    assert_eq!(
+        paper_only_change(&diff(json!([lean, note])), BASE),
+        Ok(false)
+    );
+    assert_eq!(paper_only_change(&diff(json!([lean])), BASE), Ok(false));
+    for invalid in [
+        Value::Null,
+        json!([]),
+        json!([{}]),
+        json!([{"filename":"paper/note.tex","status":"removed"}]),
+    ] {
+        assert!(paper_only_change(&diff(invalid), BASE).is_err());
+    }
+    for field in ["base_commit", "merge_base_commit"] {
+        let mut stale = actual.clone();
+        stale[field]["sha"] = json!(HEAD);
+        assert!(paper_only_change(&stale, BASE).is_err());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_only_rechecks_never_credit_another_proof_even_on_replay() {
+    let app = receipt_app(&receipt_settings(), "http://127.0.0.1:1/").await;
+    let problems = app.store.problems().await.unwrap();
+    problems.insert_one(registration_document()).await.unwrap();
+    let binding = registration();
+    let candidate = attempt(&binding);
+    let mut citation = doc! {
+        "verdict":"proved", "proofSha":HEAD, "runId":RUN.to_string(), "runAttempt":1_i64,
+        "pullRequestNumber":"4", "author":{"githubId":"234","login":"fixture-author"},
+        "topicProof":{"baseSha":BASE},
+        "receiptEvidence":{
+            "workflowRevision":BASE,"checkerRevision":UPDATE_CHECKER,"workflowKind":TOPIC_SOURCE,
+            "checkSuiteNodeId":"test","artifactId":"123","artifactDigest":format!("sha256:{DIGEST}"),
+            "inputDigest":DIGEST,"kernelLogSha256":DIGEST,
+        }
+    };
+    let records = app.store.proof_records().await.unwrap();
+    assert!(
+        publish_receipt(&app, &candidate, citation.clone())
+            .await
+            .unwrap()
+            .merge_pending
+    );
+    let before = problems.find_one(doc! {}).await.unwrap().unwrap();
+    assert_eq!(records.count_documents(doc! {}).await.unwrap(), 1);
+    citation.insert("pullRequestNumber", "5");
+    citation.insert("proofSha", LATER_HEAD);
+    citation.insert("author", doc! {"githubId":"999","login":"writer"});
+    citation.insert("topicProof", doc! {"baseSha":HEAD,"paperOnly":true});
+    citation.insert("runId", LATER_RUN.to_string());
+    let recheck = Attempt {
+        run: LATER_RUN,
+        ..candidate
+    };
+    for verdict in ["proved", "proved", "disproved"] {
+        citation.insert("verdict", verdict);
+        let result = publish_receipt(&app, &recheck, citation.clone())
+            .await
+            .unwrap();
+        assert_eq!(result.status, verdict);
+        assert!(result.merge_pending);
+        assert_eq!(records.count_documents(doc! {}).await.unwrap(), 1);
+        assert_eq!(
+            records
+                .count_documents(doc! {"author.githubId":"999"})
+                .await
+                .unwrap(),
+            0
+        );
+    }
+    let after = problems.find_one(doc! {}).await.unwrap().unwrap();
+    assert_eq!(after.get("proofDecision"), before.get("proofDecision"));
+    app.store.db.drop().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archive() {
@@ -3859,6 +3950,48 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             assert_eq!(inbox.count_documents(key.clone()).await.unwrap(), 1);
         }
         let initial = inbox.find_one(key.clone()).await.unwrap().unwrap();
+        // Reuse the exact checked provider history and permissions. An
+        // archived recheck cannot become a first solution or bypass access.
+        if matches!(
+            scenario,
+            "retry"
+                | "owner_update"
+                | "write_update"
+                | "outsider_update"
+                | "unverified_first_merge"
+        ) {
+            let binding = registration();
+            let attempt = attempt(&binding);
+            let mut citation = initial
+                .get_document("verifiedReceipt")
+                .unwrap()
+                .get_document("citation")
+                .unwrap()
+                .clone();
+            citation
+                .get_document_mut("topicProof")
+                .unwrap()
+                .insert("paperOnly", true);
+            let evidence = attempt.merge_evidence(&citation).unwrap();
+            let access = app
+                .problem_provisioner
+                .proof_access("20", REPOSITORY)
+                .await
+                .unwrap();
+            let current = attempt.fetch_pull(&access, 4).await.unwrap();
+            assert_eq!(
+                attempt
+                    .check_proof_author(&app, &access, &evidence, false, &current)
+                    .await,
+                match scenario {
+                    "retry" => Err("accepted_solution_required"),
+                    "outsider_update" => Err("proof_author_or_write_access_required"),
+                    "unverified_first_merge" => Err(OWNER_UNVERIFIED),
+                    _ => Ok(()),
+                },
+                "{scenario}"
+            );
+        }
         if scenario == "owner_update" {
             let citation = initial
                 .get_document("verifiedReceipt")

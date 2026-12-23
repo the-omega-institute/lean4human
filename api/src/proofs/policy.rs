@@ -241,19 +241,42 @@ pub fn source_evidence(
     }
 }
 
+/// Only a receipt for the exact protected comparison can describe a paper
+/// supplement. A Lean submission can also include a note.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == if !bound || !has_files || (note_alone && !added_or_modified) {
+        None
+    } else { Some(note_alone) }
+))]
+pub fn paper_supplement(
+    bound: bool,
+    has_files: bool,
+    note_alone: bool,
+    added_or_modified: bool,
+) -> Option<bool> {
+    if bound && has_files && (!note_alone || added_or_modified) {
+        Some(note_alone)
+    } else {
+        None
+    }
+}
+
 pub enum Publication {
     Proof,
     Disproof,
+    Recheck,
     Maintenance,
     Reject,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(outcome =>
     ensures
-        (outcome matches Publication::Proof) <==> same_attempt && !maintenance && proved && !disproved,
-        (outcome matches Publication::Disproof) <==> same_attempt && !maintenance && !proved && disproved,
-        (outcome matches Publication::Maintenance) <==> same_attempt && maintenance && topic_binding,
+        (outcome matches Publication::Proof) <==> same_attempt && !maintenance && !paper_only && proved && !disproved,
+        (outcome matches Publication::Disproof) <==> same_attempt && !maintenance && !paper_only && !proved && disproved,
+        (outcome matches Publication::Recheck) <==> same_attempt && !maintenance && topic_binding && paper_only && proved != disproved,
+        (outcome matches Publication::Maintenance) <==> same_attempt && maintenance && topic_binding && !paper_only,
         (outcome matches Publication::Reject) <==> !same_attempt || (maintenance && !topic_binding) ||
+            (paper_only && (!topic_binding || maintenance)) ||
             (!maintenance && proved == disproved),
 ))]
 pub fn publication(
@@ -262,8 +285,16 @@ pub fn publication(
     topic_binding: bool,
     proved: bool,
     disproved: bool,
+    paper_only: bool,
 ) -> Publication {
     if same_attempt {
+        if paper_only {
+            return if topic_binding && !maintenance && proved != disproved {
+                Publication::Recheck
+            } else {
+                Publication::Reject
+            };
+        }
         match (maintenance, proved, disproved) {
             (true, _, _) if topic_binding => return Publication::Maintenance,
             (false, true, false) => return Publication::Proof,
@@ -752,10 +783,14 @@ verus! {
         let topic = possible_workflow(Some(Workflow::Topic), Some(Event::PullTarget));
         assert(!push && topic);
 
-        let proved = publication(true, false, true, true, false);
-        let disproof = publication(true, false, true, false, true);
-        let upgrade = publication(true, true, true, false, false);
-        let unknown = publication(true, false, true, false, false);
+        let proved = publication(true, false, true, true, false, false);
+        let disproof = publication(true, false, true, false, true, false);
+        let upgrade = publication(true, true, true, false, false, false);
+        let unknown = publication(true, false, true, false, false, false);
+        let supplement = publication(true, false, true, true, false, true);
+        let unbound = publication(true, false, false, true, false, true);
+        assert(supplement matches Publication::Recheck);
+        assert(unbound matches Publication::Reject);
         assert(proved matches Publication::Proof);
         assert(disproof matches Publication::Disproof);
         assert(upgrade matches Publication::Maintenance);
