@@ -2835,8 +2835,8 @@ pub(crate) struct PaperOrigin<'a> {
 }
 
 impl PaperOrigin<'_> {
-    // verus-boundary 57148a3e796e7767913ca001c836ca64ebc0f014b2ea0c8c597e7d410599b7dd Project the saved GitHub and Lean identifiers to staging_paper before deriving the Catalog key.
-    fn work(&self) -> Option<String> {
+    // verus-boundary 88d06478a1b701bece48aea5a98be760b39327f6f9bfe8fe8b14da6ed15c9cd6 Project the saved GitHub and Lean identifiers to staging_paper before deriving the Catalog key.
+    pub(crate) fn work(&self) -> Option<String> {
         let key = match self.repository.strip_prefix("lean4human/") {
             Some(problem) => problem,
             None if policy::staging_paper(
@@ -2854,8 +2854,8 @@ impl PaperOrigin<'_> {
     }
 }
 
-// verus-boundary 323df10e0e2812a4edd507a51b817bd5f22a11798398b4cd6d07d6badec9c31d Check the public byline shape for paper_origin. Catalog verifies contributor identities, contributions and permissions.
-fn staging_byline(record: &Value) -> bool {
+// verus-boundary 3a0293c5b806a7602acf35622ec9ab6e187384abeb3d71f54c969f94ab308531 Check the public byline shape for paper_origin. Catalog verifies contributor identities, contributions and permissions.
+pub(crate) fn staging_byline(record: &Value) -> bool {
     let credit = &record["authorship"];
     let (Some(authors), Some(contributions), Some(contact)) = (
         record["authors"].as_array(),
@@ -2896,7 +2896,7 @@ fn staging_byline(record: &Value) -> bool {
         })
 }
 
-/// The portal never requests a deposit. The fixed Mathesis origin is trusted
+/// This historical lookup never requests a deposit. The fixed Mathesis origin is trusted
 /// for publication, authorization and verification of the Zenodo files.
 // verus-boundary 20cabb40f58913b19138becf6b8d4ffe6ba3746bc195aeab6017ea4607d62c57 Read bounded, anonymous Mathesis metadata only for an eligible work and delegate verification to archived_note.
 pub(crate) async fn solution_doi(

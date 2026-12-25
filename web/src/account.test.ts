@@ -9,7 +9,7 @@ import { createServer } from 'vite'
 import {
   ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, honorEvidenceHref, orcidAccountView,
   paperEvidenceHref, readAccountHonors, readContributions, readDisclosure, readOrcidAccount, requestGitHubAccount,
-  readPaperPreferences, savePaperPreferences, type PaperPreferences,
+  readPaperPreferences, savePaperPreferences, type PaperPreferences, readZenodoSubmissions,
   leaderboardEditor, requestLeaderboardParticipation, requestSession, signInHref, updateBrowserAccount, type AccountHonors,
 } from './account.ts'
 import { pageHref } from './locale.ts'
@@ -482,6 +482,73 @@ test('leaderboard participation drops the former binding’s pending save and ta
   assert.deepEqual(states.at(-1), { phase: 'ready', value: { githubId: '77', participating: false, revision: 8 } })
   await next.toggle()
   assert.deepEqual(states.at(-1), { phase: 'saved', value: { githubId: '77', participating: true, revision: 9 } })
+})
+
+const edition = {
+  problem: 'L4H-20990102-120000-A1B2-SyntheticAlpha', commit: 'a'.repeat(40), title: 'A < B',
+  state: 'verified', doi: '10.5281/zenodo.123',
+}
+const submission = { batch: 'private-batch', phase: 'completed', items: [edition] }
+
+test('Zenodo progress uses one private GET and discards stale or unsupported responses', async () => {
+  const controller = new AbortController()
+  const subject = 'a/b 账户'
+  let calls = 0
+  const progress = await readZenodoSubmissions(subject, controller.signal, async (url, init) => {
+    calls++
+    assert.equal(url, '/api/v1/account/zenodo-submissions')
+    assert.equal(init?.mode, 'same-origin')
+    assert.equal(init?.redirect, 'error')
+    assert.equal(init?.method ?? 'GET', 'GET')
+    assert.equal(init?.body, undefined)
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(init?.signal, controller.signal)
+    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+    return Response.json({ batches: [submission, { ...submission, batch: 'empty', items: [] }] })
+  })
+  assert.equal(calls, 1)
+  assert.deepEqual(progress, [submission])
+  await assert.rejects(readZenodoSubmissions(subject, controller.signal, async () =>
+    Response.json({ batches: [submission] }, { status: 202 })))
+  const read = (batches: unknown) => readZenodoSubmissions(subject, controller.signal, async () => Response.json({ batches }))
+  assert.deepEqual(await read([]), [])
+  for (const patch of [{ phase: 'authorized' }, { batch: '' }, { items: [{ ...edition, state: 'unknown' }] },
+    { items: [{ ...edition, problem: '../other' }] }, { items: [{ ...edition, commit: 'old' }] }]) {
+    await assert.rejects(read([{ ...submission, ...patch }]))
+  }
+  for (const [status, message] of [[401, 'signedOut'], [403, 'denied'], [409, 'accountChanged'], [503, 'unavailable']] as const) {
+    await assert.rejects(readZenodoSubmissions(subject, controller.signal, async () => Response.json({}, { status })), { message })
+  }
+  await assert.rejects(readZenodoSubmissions(subject, controller.signal, async () => {
+    controller.abort()
+    return Response.json({ batches: [submission] })
+  }), { name: 'AbortError' })
+})
+
+test('Zenodo progress shows only the topic and verified version links, in both languages', async t => {
+  const vite = await accountRenderer(t)
+  const { ZenodoSubmissionList } = await vite.ssrLoadModule('/src/AccountPage.tsx')
+  const states = ['pending', 'publishing', 'blocked', 'duplicate', 'uncertain', 'checking', 'verified'] as const
+  const phases = ['submitted', 'paused', 'completed'] as const
+  const batches = phases.map((phase, i) => ({
+    batch: 'private-batch-' + i, phase,
+    items: i === 0 ? states.map((state, index) => ({ ...edition, state, commit: String(index).repeat(40) }))
+      : [{ ...edition, doi: i === 1 ? '10.5281/zenodo.123?redirect' : '10.5281/zenodo.0' }],
+  }))
+  const data = await readZenodoSubmissions('a', new AbortController().signal, async () => Response.json({ batches }))
+  for (const [locale, copy] of [['en', en], ['zh', zh]] as const) {
+    const render = (batches: typeof data) => renderToStaticMarkup(createElement(ZenodoSubmissionList, { locale, batches }))
+    assert.equal(render([]), '')
+    const html = render(data)
+    assert.ok(html.includes(copy.zenodoTitle))
+    for (const state of [...states, ...phases]) assert.ok(html.includes(copy[`zenodo-${state}`]), state)
+    assert.ok(html.includes('href="' + problemHref(locale, edition.problem) + '"'))
+    assert.ok(html.includes('A &lt; B'))
+    assert.ok(html.includes('href="https://doi.org/' + edition.doi + '"'))
+    assert.equal(html.match(/https:\/\/doi\.org\//g)?.length, 1)
+    assert.doesNotMatch(html, /<form|<button|<input|\/api\/|private-batch|redirect|zenodo\.0/)
+  }
 })
 
 async function accountRenderer(t: TestContext) {

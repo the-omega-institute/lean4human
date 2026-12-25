@@ -1,78 +1,157 @@
-//! A browser grants access to exactly one frozen Lean4Human submission.
-//! Only the server-side submission writer may populate the edition digests.
+//! One account submission, one immutable set of separately authorized releases.
+//! The publishing application owns the OAuth grant. No browser or agent receives it.
 use super::*;
-use crate::auth::{account_key, account_return, redirect, sha256, Browser};
-use crate::auth_policy::{self as policy, LoginReply};
-use axum::{
-    extract::{rejection::QueryRejection, Query},
-    response::Redirect,
-    Form,
-};
+use crate::{auth_policy as policy, problems::solution_paper};
+use axum::http::Method;
+use futures_util::TryStreamExt;
 use mongodb::bson::{self, doc, DateTime, Document};
-use serde::Deserialize;
-use url::Url;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-const CALLBACK: &str = "/api/auth/zenodo/callback";
-const SCOPE: &str = "deposit:write deposit:actions";
+mod grant;
+mod ledger;
+mod publication;
+mod rdm;
+pub(crate) use grant::OAuth;
+pub(crate) use ledger::readback;
+
+const EDITIONS: &str = "zenodoEditions";
 const BATCHES: &str = "zenodoSubmissions";
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "zenodo_submission_changed");
+const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "zenodo_unavailable");
+const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_zenodo_edition");
 
-pub(crate) struct OAuth {
-    client: String,
-    secret: String,
-    callback: String,
-    token: Url,
-    http: reqwest::Client,
-}
-
-impl OAuth {
-    // verus-boundary 32cf58f489c4765bcbb719e2d27cb4226b16637ae8a38cd6fbde93ce274f4440 Build the optional no-redirect, no-retry HTTP client and callback from the deployed site origin.
-    pub(crate) fn configured(
-        env: &Settings,
-        browser: Option<&Browser>,
-    ) -> std::result::Result<Option<Self>, &'static str> {
-        let setting = |key| env.get(key).filter(|s| !s.trim().is_empty());
-        let (Some(client), Some(secret), Some(browser)) = (
-            setting("ZENODO_CLIENT_ID"),
-            setting("ZENODO_CLIENT_SECRET"),
-            browser,
-        ) else {
-            return Ok(None);
-        };
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(8))
-            .build()
-            .map_err(|_| "zenodo_http_client")?;
-        Ok(Some(Self {
-            client: client.clone(),
-            secret: secret.clone(),
-            callback: format!("{}{CALLBACK}", browser.public_origin()),
-            token: Url::parse("https://zenodo.org/oauth/token").map_err(|_| "zenodo_config")?,
-            http,
-        }))
-    }
-}
-
-// verus-boundary a8b587653ff391ec95129f1a65a1ced164898313e62d845cb58836c6437f9952 Mount Axum browser endpoints and reject HEAD before any state claim.
+// verus-boundary 895ceb7ac69d576e2e2f2c739257eeac30f1ff3d78e6211bb80129c581919def Attach the account and independent representative endpoints without a browser authorization route.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
-        .route("/api/auth/zenodo/start", post(start))
-        .route(CALLBACK, get(callback).head(|| async { METHOD }))
+        .route(
+            "/api/v1/account/zenodo-submissions",
+            get(progress).post(submit),
+        )
+        .route("/api/v1/account/zenodo-submissions/resume", post(resume))
+        .route("/api/v1/account/zenodo-editions", post(approve))
+        .route("/api/v1/account/zenodo-editions/withdraw", post(withdraw))
 }
 
+#[derive(Deserialize, Serialize, ToSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Approval {
+    /// Issuer-scoped Lean4Human account key of the original submitter.
+    account: String,
+    /// Approved platform uploader, a canonical decimal Zenodo user ID.
+    uploader: String,
+    /// Digest of the rights, priority and authorship evidence retained by the representative.
+    evidence: String,
+    /// Frozen public metadata, provenance and byte descriptors, never file URLs or credentials.
+    work: Value,
+}
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ZenodoStart {
-    subject: String,
-    /// Opaque handle supplied by the authenticated submission, never a list of URLs.
+pub(crate) struct Edition {
+    edition: String,
+}
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Editions {
+    editions: Vec<String>,
+}
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Batch {
     batch: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
+struct Receipt {
+    origin: String,
+    representative: String,
+    approval: Approval,
+}
+
+impl Receipt {
+    // verus-boundary 39be25acf1f98cdb1e0fb9c575cf97d248fe61f2a1ee017cce6849c23864286c Canonicalize the registered representative, site and complete authorization before hashing the private receipt.
+    fn id(&self) -> String {
+        rdm::digest(&json!(self))
+    }
+
+    // verus-boundary 7f2ffbbaf0edc684080aceb115305af36bd775b82d6fb69373852596a89ec9e9 Decode the public JSON byline, approved material and site-specific root repository for the verified release.
+    fn validate(&self, app: &App) -> Result<()> {
+        let a = &self.approval;
+        let w = &a.work;
+        let problem = w["problem"].as_str().ok_or(INVALID)?;
+        let owner = match self.origin.as_str() {
+            "https://lean4human.org" => "lean4human",
+            "https://just-for-staging.lean4human.org" => "lean4human-staging",
+            _ => return Err(DENIED),
+        };
+        if !policy::zenodo_representative(
+            app.zenodo_representatives.contains(&self.representative),
+            self.representative != a.account,
+            auth::valid_state(&a.account),
+            proofs::evidence_id(proofs::EvidenceId::Digest, &a.evidence),
+            w["authorize_publication"] == true,
+            w["authorize_zenodo"] == true,
+            proofs::staging_byline(w),
+        ) {
+            return Err(DENIED);
+        }
+        if !crate::problem_ids::valid(problem)
+            || w["repository"] != format!("{owner}/{problem}")
+            || w["first_github_id"].as_str().is_none_or(|v| {
+                !proofs::evidence_id(proofs::EvidenceId::Public(v.parse::<u64>().is_ok()), v)
+            })
+            || w["prior_publication_checked"] != true
+            || w.as_object().is_none_or(|obj| {
+                obj.keys().any(|k| {
+                    !matches!(
+                        k.as_str(),
+                        "problem"
+                            | "repository"
+                            | "repository_id"
+                            | "target_sha256"
+                            | "proof_sha"
+                            | "first_merge"
+                            | "commit"
+                            | "tex_sha256"
+                            | "first_github_id"
+                            | "prior_publication_checked"
+                            | "authorize_publication"
+                            | "authorize_zenodo"
+                            | "work"
+                            | "current_version"
+                            | "doi"
+                            | "license"
+                            | "published_on"
+                            | "title"
+                            | "abstract_text"
+                            | "pdf"
+                            | "source"
+                            | "authors"
+                            | "authorship"
+                            | "creators"
+                    )
+                })
+            })
+            || !proofs::evidence_id(
+                proofs::EvidenceId::Public(a.uploader.parse::<u64>().is_ok()),
+                &a.uploader,
+            )
+            || w["commit"]
+                .as_str()
+                .is_none_or(|v| v.len() != 40 || !proofs::sha(v))
+            || w["title"]
+                .as_str()
+                .is_none_or(|s| s.chars().any(char::is_control))
+        {
+            return Err(INVALID);
+        }
+        let key = rdm::operation_key(w).map_err(|_| INVALID)?;
+        rdm::metadata::draft(w, &key).map_err(|_| INVALID)?;
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, Clone)]
 struct Submission {
     #[serde(rename = "_id")]
     id: String,
@@ -83,253 +162,286 @@ struct Submission {
 }
 
 impl Submission {
-    // verus-boundary 3a2f6d22ef1b96855888e4a23c6717fe555299c0ca1d4c54a9e2281b60be10e3 Decode MongoDB fields, hash the canonical tuple and pass distinct evidence_id results to zenodo_submission.
+    // verus-boundary c8819b6f03da3690442f4ecd45938bd4c73f8548036c5d1af8217f413894b1cf Hash the issuer account, originating service, approved uploader and ordered receipt IDs for this exact submission.
+    fn identity(&self) -> String {
+        auth::sha256(&json!([self.account, self.origin, self.uploader, self.editions]).to_string())
+    }
+    // verus-boundary 7d5d1e9819077905fac2e7695eb7e197f4d444d057ae76c42bcce29239ebe09d Decode the distinct digest and numeric uploader facts for zenodo_submission and compare the immutable tuple.
     fn valid(&self) -> bool {
         let mut seen = std::collections::HashSet::new();
         policy::zenodo_submission(
             self.editions.len(),
-            self.editions.iter().all(|edition| {
-                proofs::evidence_id(proofs::EvidenceId::Digest, edition) && seen.insert(edition)
-            }),
+            self.editions
+                .iter()
+                .all(|id| proofs::evidence_id(proofs::EvidenceId::Digest, id) && seen.insert(id)),
             proofs::evidence_id(
                 proofs::EvidenceId::Public(self.uploader.parse::<u64>().is_ok()),
                 &self.uploader,
             ),
-            self.id
-                == sha256(
-                    &json!([self.account, self.origin, self.uploader, self.editions]).to_string(),
-                ),
+            self.identity() == self.id,
         )
     }
-
-    // verus-boundary 1f07049e9d9b865b003f0b6a386cddb16066f72a305a2f8ff743603ffc0974bb Encode the immutable batch fields for the MongoDB compare-and-set filter.
+    // verus-boundary e73af571276c795a55fea39756c15267a22f478099f321e97d28628df79a006c Bind MongoDB reads to the caller, exact ordered edition set and current platform protocol.
     fn filter(&self) -> Document {
-        doc! {"_id": &self.id, "account": &self.account, "origin": &self.origin,
-        "uploader": &self.uploader, "editions": &self.editions}
+        doc! {"_id":&self.id,"account":&self.account,"origin":&self.origin,"uploader":&self.uploader,"editions":&self.editions,"platform":true}
     }
 }
 
-/// Start one Zenodo authorization for a previously submitted batch.
-#[utoipa::path(post, path="/api/auth/zenodo/start", operation_id="zenodoStart",
-    security(("BrowserSession"=[])), params(("locale"=Option<String>,Query)),
-    request_body(content=ZenodoStart,content_type="application/x-www-form-urlencoded"),
-    responses((status=303,description="Redirect to Zenodo or report an unavailable client"),
-    (status=401,description="Browser sign-in required"),(status=403,description="Origin rejected"),
-    (status=409,description="Account or submission changed"),(status=503,description="Unavailable storage")))]
-// verus-boundary 4975b342f0457514cc521a97977b8fbb234648277faec8ce60482f64c77516aa Check browser origin and setup_subject, store the session-bound state digest atomically and build the fixed provider URL.
-pub(crate) async fn start(
+// verus-boundary 3e9f1b62860140cbcfac612cfb062d58eafda4619fbf7295fed54cffc4ddfd9e Use the host's configured public origin, never request Host or an input URL.
+fn site(app: &App) -> Result<&str> {
+    app.browser
+        .as_ref()
+        .map(auth::Browser::public_origin)
+        .ok_or(UNAVAILABLE)
+}
+
+// verus-boundary 925cadd73e1732ec2a8ea94a52a40e5a0edf55b07c748adea5c59d9ea8d021ff Resolve only the original authenticated person through the host's existing NyxID participant verification.
+async fn participant(app: &App, h: &HeaderMap) -> Result<String> {
+    let (issuer, subject) = auth::proof_participant(app, h).await?;
+    Ok(auth::account_key(&issuer, &subject))
+}
+
+/// Record an independently authorized joint edition. Only the designated company representative can attest it.
+#[utoipa::path(post,path="/api/v1/account/zenodo-editions",operation_id="approveZenodoEdition",
+    security(("NyxIDProxy"=[])), request_body=Approval,
+    responses((status=200,description="Private immutable edition digest"),(status=403,description="Representative required"),(status=409,description="Withdrawn or changed")))]
+// verus-boundary 834ebdc94484bdf679b30988afde3a94a77952456bc77abcbf8424e0b7238f0e Authenticate the independent representative, verify the exact original files and insert one immutable MongoDB approval.
+pub(crate) async fn approve(
     State(app): State<App>,
-    headers: HeaderMap,
-    Query(query): Query<LocaleQuery>,
-    Form(form): Form<ZenodoStart>,
-) -> Result<Redirect> {
-    let (browser, session) = orcid::browser_session(&app, &headers)?;
-    browser.origin(&headers)?;
-    if !policy::setup_subject(&session.subject, &form.subject) {
-        return Err(ApiError(StatusCode::CONFLICT, "account_changed"));
-    }
-    let locale = query.resolve()?;
-    let Some(oauth) = &app.zenodo else {
-        return Ok(Redirect::to(&account_return(
-            Some(locale),
-            "zenodo",
-            Some("unavailable"),
-        )));
+    h: HeaderMap,
+    Json(approval): Json<Approval>,
+) -> Result<Json<Value>> {
+    let representative = participant(&app, &h).await?;
+    let receipt = Receipt {
+        origin: site(&app)?.into(),
+        representative,
+        approval,
     };
-    if !auth::valid_state(&form.batch) {
-        return Err(CONFLICT);
+    receipt.validate(&app)?;
+    let id = receipt.id();
+    let data = bson::serialize_to_document(&receipt).map_err(|_| INVALID)?;
+    if bson::serialize_to_vec(&data).map_err(|_| INVALID)?.len() > 128 * 1024 {
+        return Err(INVALID);
     }
-    let batches = app.store.durable_collection(BATCHES);
-    let account = account_key(&session.issuer, &session.subject);
-    let batch: Submission = batches
-        .clone_with_type()
-        .find_one(doc! {
-            "_id": &form.batch, "account": &account,"origin":browser.public_origin()
-        })
+    solution_paper::originals(&app, &receipt.approval.work, &receipt.approval.account).await?;
+    let w = &receipt.approval.work;
+    let field = |k: &str| w[k].as_str().ok_or(INVALID);
+    let origin = proofs::PaperOrigin {
+        problem: field("problem")?,
+        repository: field("repository")?,
+        id: field("repository_id")?.parse().map_err(|_| INVALID)?,
+        target: field("target_sha256")?,
+        proof: field("proof_sha")?,
+        commit: field("commit")?,
+        tex: field("tex_sha256")?,
+    };
+    let pdf = w["pdf"]["sha256"].as_str().ok_or(INVALID)?;
+    let source = w["source"]["sha256"].as_str().ok_or(INVALID)?;
+    if readback(&app, &origin, field("first_merge")?, pdf, source)
         .await?
-        .ok_or(CONFLICT)?;
-    if !batch.valid() {
-        return Err(CONFLICT);
-    }
-    // The browser receives only an encrypted handle. Its authenticated nonce
-    // doubles as the one-time challenge and the callback can use Mongo's _id index.
-    let now = DateTime::now();
-    let expires = identity::now().saturating_add(600);
-    let state = browser.seal("zenodo-state", &batch.id, expires);
-    let mut filter = batch.filter();
-    filter.insert(
-        "$or",
-        vec![
-            doc! {"phase":"submitted"},
-            doc! {"phase":"authorizing","oauth.expiresAt":{"$lte":now}},
-        ],
-    );
-    let updated = batches.update_one(filter,doc!{"$set":{
-        "phase":"authorizing","oauth":{
-            "state":sha256(&state),"client":&oauth.client,"session":session.fingerprint,
-            "locale":locale,"expiresAt":DateTime::from_millis(now.timestamp_millis().saturating_add(600_000)),
-        }
-    }}).await?;
-    if updated.matched_count != 1 {
-        return Err(CONFLICT);
-    }
-    let mut url = Url::parse("https://zenodo.org/oauth/authorize").expect("fixed Zenodo URL");
-    url.query_pairs_mut().extend_pairs([
-        ("client_id", oauth.client.as_str()),
-        ("redirect_uri", &oauth.callback),
-        ("response_type", "code"),
-        ("scope", SCOPE),
-        ("state", &state),
-    ]);
-    Ok(Redirect::to(url.as_str()))
-}
-
-#[derive(Deserialize)]
-pub(crate) struct CallbackQuery {
-    state: Option<String>,
-    code: Option<String>,
-    error: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct User {
-    id: Value,
-}
-
-#[derive(Deserialize)]
-struct Token {
-    error: Option<serde::de::IgnoredAny>,
-    token_type: String,
-    access_token: String,
-    scope: String,
-    expires_in: u64,
-    user: User,
-}
-
-// verus-boundary fb82c54661e2ce6898a552158956037743ab696ca307002433f8ab1cab135493 Send the code once, bound the response and apply valid_oauth_grant and unexpired to the provider identity and scopes.
-async fn exchange(oauth: &OAuth, code: &str, uploader: &str) -> Option<(String, u64)> {
-    let issued = identity::now();
-    let mut response = oauth
-        .http
-        .post(oauth.token.clone())
-        .header("accept", "application/json")
-        .form(&[
-            ("client_id", oauth.client.as_str()),
-            ("client_secret", &oauth.secret),
-            ("grant_type", "authorization_code"),
-            ("redirect_uri", &oauth.callback),
-            ("code", code),
-        ])
-        .send()
-        .await
-        .ok()?;
-    if response.status().as_u16() != 200 {
-        return None;
-    }
-    let mut bytes = vec![];
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > 65536 - bytes.len() {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let token: Token = serde_json::from_slice(&bytes).ok()?;
-    let id = &token.user.id;
-    let expected =
-        id.as_str() == Some(uploader) || id.as_u64().is_some_and(|n| n.to_string() == uploader);
-    if !policy::valid_oauth_grant(
-        token.error.is_some(),
-        token.token_type.eq_ignore_ascii_case("bearer"),
-        policy::valid_text(policy::Text::Bearer, token.access_token.as_bytes()),
-        token.expires_in,
-        matches!(
-            token.scope.as_str(),
-            SCOPE | "deposit:actions deposit:write"
-        ),
-        expected,
-    ) {
-        return None;
-    }
-    let until = issued.checked_add(token.expires_in)?;
-    policy::unexpired(until, identity::now()).then_some((token.access_token, until))
-}
-
-// verus-boundary 45cd18695785bd9ed28e83c68a1fe4bb033db5adc68ecd9adcb1f1d3455d362a Build a local account redirect with only the registered locale and result.
-fn result(locale: Option<&str>, outcome: &str) -> Response {
-    redirect(&account_return(locale, "zenodo", Some(outcome)))
-}
-
-/// Claim a state once and commit the grant with the exact batch before returning.
-#[utoipa::path(get,path="/api/auth/zenodo/callback", operation_id="zenodoCallback",
-    security(("BrowserSession"=[])),params(("state"=String,Query),("code"=Option<String>,Query),("error"=Option<String>,Query)),
-    responses((status=302,description="Return to the account with the handoff status only")))]
-// verus-boundary 5ec613330576624290bb251eecd4337bf3c9e7a64ddf7f9298397cc83a458e59 Atomically consume the MongoDB state, run claimed_reply and bind the encrypted grant to the unchanged submission.
-pub(crate) async fn callback(
-    State(app): State<App>,
-    headers: HeaderMap,
-    query: std::result::Result<Query<CallbackQuery>, QueryRejection>,
-) -> Response {
-    let (Some(oauth), Ok((browser, session)), Ok(Query(query))) =
-        (&app.zenodo, orcid::browser_session(&app, &headers), query)
-    else {
-        return result(None, "failed");
-    };
-    if headers.contains_key("origin") && browser.origin(&headers).is_err() {
-        return result(None, "failed");
-    }
-    let Some(state) = query.state.as_deref().filter(|s| s.len() <= 512) else {
-        return result(None, "failed");
-    };
-    let Some(id) = browser.open::<String>("zenodo-state", state) else {
-        return result(None, "failed");
-    };
-    let batches = app.store.durable_collection(BATCHES);
-    let claim = sha256(state);
-    let row = batches.find_one_and_update(doc! {
-        "_id":&id,"account":account_key(&session.issuer,&session.subject),"origin": browser.public_origin(),
-        "phase":"authorizing","oauth.client":&oauth.client,"oauth.state":&claim,
-        "oauth.session":&session.fingerprint,"oauth.expiresAt":{"$gt":DateTime::now()},
-    },doc!{"$set":{"phase":"exchanging","claim":&claim},"$unset":{"oauth":""}}).await;
-    let Ok(Some(row)) = row else {
-        return result(None, "failed");
-    };
-    let locale = row
-        .get_document("oauth")
-        .ok()
-        .and_then(|d| d.get_str("locale").ok())
-        .and_then(registered_locale);
-    let Ok(batch) = bson::deserialize_from_document::<Submission>(row) else {
-        return result(locale, "failed");
-    };
-    if !batch.valid() {
-        return result(locale, "failed");
-    }
-    let mut filter = batch.filter();
-    filter.extend(doc! {"phase":"exchanging","claim":&claim});
-    let denied = query.error.as_deref().map(|s| s == "access_denied");
-    let mut update = doc! {};
-    let status = match policy::claimed_reply(true, denied, query.code.as_deref()) {
-        LoginReply::Exchange(code) => match exchange(oauth, code, &batch.uploader).await {
-            Some((token, until)) => {
-                let purpose = format!("zenodo/{}/{}", sha256(&oauth.client), batch.id);
-                update.insert("grant", browser.seal(&purpose, token, until));
-                "authorized"
-            }
-            None => "unverified",
-        },
-        LoginReply::Cancelled => "cancelled",
-        LoginReply::Failed => "failed",
-    };
-    update.insert("phase", status);
-    match batches
-        .update_one(filter, doc! {"$set":update,"$unset":{"claim":""}})
-        .await
+        .is_some()
+        || proofs::solution_doi(&app.http, origin, pdf, source)
+            .await
+            .is_some()
     {
-        Ok(written) if written.matched_count == 1 => result(locale, status),
-        _ => result(locale, "unavailable"),
+        return Err(CONFLICT);
+    }
+    let result = app
+        .store
+        .durable_collection(EDITIONS)
+        .update_one(
+            doc! {"_id":&id,"revoked":{"$ne":true}},
+            doc! {"$setOnInsert":{"receipt":data,"createdAt":DateTime::now()}},
+        )
+        .upsert(true)
+        .await;
+    match result {
+        Err(e) if store::duplicate_key(&e) => Err(CONFLICT),
+        Err(e) => Err(e.into()),
+        Ok(_) => Ok(Json(json!({"edition":id}))),
     }
 }
 
+/// Stop future writes. Existing publication evidence remains intact.
+#[utoipa::path(post,path="/api/v1/account/zenodo-editions/withdraw",operation_id="withdrawZenodoEdition",
+    security(("NyxIDProxy"=[])), request_body=Edition,
+    responses((status=200,description="Withdrawal recorded"),(status=404,description="No matching approval")))]
+// verus-boundary 7e56268181996236e17ae474e7f37174c77319e8b5a3df408e895e85bf6a149d Persist an irrevocable stop for this version when the recorded owner or representative withdraws.
+pub(crate) async fn withdraw(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(input): Json<Edition>,
+) -> Result<Json<Value>> {
+    let caller = participant(&app, &h).await?;
+    let result=app.store.durable_collection(EDITIONS).update_one(
+        doc!{"_id":input.edition,"receipt.origin":site(&app)?,"$or":[{"receipt.approval.account":&caller},{"receipt.representative":&caller}]},
+        doc!{"$set":{"revoked":true}}).await?;
+    if result.matched_count != 1 {
+        return Err(MISSING);
+    }
+    Ok(Json(json!({"revoked":true})))
+}
+
+// verus-boundary e21241b97c684a58df37724ad56f7cc6314a7996ae22dab801bd85fb07214b78 Decode the majority-read approval for this account and site and recompute its immutable identifier.
+async fn receipt(app: &App, id: &str, account: &str) -> Result<(Receipt, bool)> {
+    let row = app
+        .store
+        .durable_collection(EDITIONS)
+        .find_one(doc! {"_id":id,
+        "receipt.origin":site(app)?,"receipt.approval.account":account})
+        .await?
+        .ok_or(MISSING)?;
+    let data = row.get_document("receipt").map_err(|_| CONFLICT)?;
+    let receipt: Receipt = bson::deserialize_from_document(data.clone()).map_err(|_| CONFLICT)?;
+    if receipt.id() != id {
+        return Err(CONFLICT);
+    }
+    Ok((receipt, !row.contains_key("revoked")))
+}
+
+/// Hand off one ordered submission. Idempotent repeats return the original handle.
+#[utoipa::path(post,path="/api/v1/account/zenodo-submissions",operation_id="submitZenodoEditions",
+    security(("NyxIDProxy"=[])), request_body=Editions,
+    responses((status=200,description="Original batch handle, not a publication receipt"),(status=409,description="Invalid submission scope")))]
+// verus-boundary c124fcd26d1561bc0642091c4c19805cc1c38e9ee64a76acb8850986a525cd5a Authenticate the submitting account and store the ordered set exactly once, then wake the local background consumer.
+pub(crate) async fn submit(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(input): Json<Editions>,
+) -> Result<Json<Value>> {
+    let account = participant(&app, &h).await?;
+    let batch = accept(&app, account, input.editions).await?;
+    Ok(Json(json!({"batch":batch})))
+}
+
+// verus-boundary f8fda43c16c36ab6ec676933c27d78c521db15a43626af3b31f61ce7cd61afcb Bind all receipt IDs to the same caller and uploader, then use the unique batch and multikey indexes to reject overlap.
+async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<String> {
+    let origin = site(app)?.to_owned();
+    if editions.is_empty() || editions.len() > 100 {
+        return Err(INVALID);
+    }
+    let mut uploader = String::new();
+    let mut items = doc! {};
+    let mut works = std::collections::HashSet::new();
+    for id in &editions {
+        if !proofs::evidence_id(proofs::EvidenceId::Digest, id) || items.contains_key(id) {
+            return Err(INVALID);
+        }
+        let (r, active) = receipt(app, id, &account).await?;
+        let a = r.approval;
+        if uploader.is_empty() {
+            uploader = a.uploader.clone()
+        }
+        if uploader != a.uploader
+            || !works.insert(a.work["work"].as_str().ok_or(CONFLICT)?.to_owned())
+        {
+            return Err(CONFLICT);
+        }
+        items.insert(id,doc!{"problem":a.work["problem"].as_str().ok_or(CONFLICT)?,
+            "commit":a.work["commit"].as_str().ok_or(CONFLICT)?,"title":a.work["title"].as_str().ok_or(CONFLICT)?,
+            "state":if active {"pending"}else{"blocked"}});
+    }
+    let mut batch = Submission {
+        id: String::new(),
+        account,
+        origin,
+        uploader,
+        editions,
+    };
+    batch.id = batch.identity();
+    if !batch.valid() {
+        return Err(CONFLICT);
+    }
+    let collection = app.store.durable_collection(BATCHES);
+    ledger::prepare(app).await?;
+    let inserted = collection
+        .update_one(
+            batch.filter(),
+            doc! {"$setOnInsert":{
+            "items":items,"createdAt":DateTime::now(),"queued":true}},
+        )
+        .upsert(true)
+        .await;
+    match inserted {
+        Err(e) if store::duplicate_key(&e) => return Err(CONFLICT),
+        Err(e) => return Err(e.into()),
+        Ok(result) if result.upserted_id.is_some() => app.zenodo_wakeup.notify_one(),
+        _ => {}
+    }
+    Ok(batch.id)
+}
+
+/// Resume the same submission without changing the edition list.
+#[utoipa::path(post,path="/api/v1/account/zenodo-submissions/resume",operation_id="resumeZenodoSubmission",
+    security(("NyxIDProxy"=[])),request_body=Batch,
+    responses((status=202,description="Reconciliation requested for original batch"),(status=404,description="No matching submission")))]
+// verus-boundary 794439a8e814fa113ab34100cf615793208f1a41bf4eea858c302edb7c81f11d Queue only the caller's existing incomplete submission, never accept another manifest on recovery.
+pub(crate) async fn resume(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(input): Json<Batch>,
+) -> Result<StatusCode> {
+    let account = participant(&app, &h).await?;
+    let row = app
+        .store
+        .durable_collection(BATCHES)
+        .update_one(
+            doc! {"_id":input.batch,"account":account,
+            "origin":site(&app)?,"platform":true,"done":{"$ne":true}},
+            doc! {"$set":{"queued":true}},
+        )
+        .await?;
+    if row.matched_count == 0 {
+        return Err(MISSING);
+    }
+    app.zenodo_wakeup.notify_one();
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Private, credential-free publication state. Only verified records expose a DOI.
+#[utoipa::path(get,path="/api/v1/account/zenodo-submissions",operation_id="getZenodoSubmissions",
+    security(("NyxIDProxy"=[]),("BrowserSession"=[])),
+    responses((status=200,description="Account batches in submission order")))]
+// verus-boundary e465f405fe4e5fd290eabbca56e08976fb7e89f04d6ec5e54d952b984200b3de Restrict the MongoDB projection to the original account and expose ordered task status without grants or private approvals.
+pub(crate) async fn progress(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+    let (issuer, subject, _) = auth::paper_principal(&app, &h, &Method::GET, false).await?;
+    let mut rows = app
+        .store
+        .durable_collection(BATCHES)
+        .find(doc! {"account":auth::account_key(&issuer,&subject),
+        "origin":site(&app)?,"platform":true})
+        .sort(doc! {"createdAt":-1})
+        .await?;
+    let mut batches = Vec::new();
+    while let Some(row) = rows.try_next().await? {
+        let b: Submission = bson::deserialize_from_document(row.clone()).map_err(|_| CONFLICT)?;
+        if !b.valid() {
+            return Err(CONFLICT);
+        }
+        let items = row.get_document("items").map_err(|_| CONFLICT)?;
+        let mut output = Vec::new();
+        let mut phase = "completed";
+        for id in &b.editions {
+            let item = items.get_document(id).map_err(|_| CONFLICT)?;
+            let state = item.get_str("state").map_err(|_| CONFLICT)?;
+            let mut public = json!({"problem":item.get_str("problem").map_err(|_|CONFLICT)?,
+                "commit":item.get_str("commit").map_err(|_|CONFLICT)?,
+                "title":item.get_str("title").map_err(|_|CONFLICT)?,"state":state});
+            if state == "verified" {
+                public["doi"] = json!(item.get_str("doi").map_err(|_| CONFLICT)?);
+            } else if matches!(state, "pending" | "publishing") {
+                phase = "submitted";
+            } else if phase == "completed" {
+                phase = "paused";
+            }
+            output.push(public);
+        }
+        batches.push(json!({"batch":b.id,"phase":phase,"items":output}));
+    }
+    Ok(Json(json!({"batches":batches})))
+}
+
+pub(crate) use ledger::run_pending;
 #[cfg(test)]
 #[path = "../tests/zenodo.rs"]
 mod tests;

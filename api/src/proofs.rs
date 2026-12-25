@@ -22,7 +22,7 @@ pub(crate) use acceptance::recover_accepted_solutions;
 pub(crate) use policy::{evidence_id, pinned_registry, Checker, EvidenceId};
 pub(crate) use policy::{retry_problem_input, source_review_head, SourceReviewHead};
 mod receipt;
-pub(crate) use receipt::{solution_doi, PaperOrigin};
+pub(crate) use receipt::{solution_doi, staging_byline, PaperOrigin};
 pub(crate) mod recheck;
 pub(crate) mod recheck_policy;
 
