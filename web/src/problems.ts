@@ -641,11 +641,7 @@ export async function readSolutionPaper(
     || paper.pdfUrl !== path + '/' + paper.commit + '/paper.pdf'
     || paper.sourceUrl !== path + '/' + paper.commit + '/source.zip') return null
   const { doi, ...edition } = paper
-  // Match PaperOrigin::work. The API verifies the repository ID and the archived files.
-  const stagingEdition = paper.repository === 'lean4human-staging/L4H-20261225-171855-A02A-CoveredGraphWithTwoEssentialSingletonSeidelSwitches'
-    && digest === '72fd5d692b2c95bda18b7c8f8bf707b749bd6ac1e93a42bc59282a558ca62e3e'
-  return (paper.repository === 'lean4human/' + id || stagingEdition)
-    && typeof doi === 'string' && /^10\.5281\/zenodo\.[1-9]\d{0,19}$/.test(doi)
+  return typeof doi === 'string' && /^10\.5281\/zenodo\.[1-9]\d{0,19}$/.test(doi)
     ? { ...edition, doi } : edition as SolutionPaper
 }
 

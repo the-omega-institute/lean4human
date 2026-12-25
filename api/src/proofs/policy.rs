@@ -13,8 +13,8 @@ pub fn staging_paper(repository: bool, id: bool, target: bool) -> bool {
     repository && id && target
 }
 
-/// Require the exact trusted edition and its original proof for the one
-/// staging import. Legacy receipts are confined to production.
+/// Bind each staging edition to its source and proof. Legacy receipts
+/// are confined to production.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (staging == tagged && (!staging || (binding && source && proof && authorship)))
 ))]

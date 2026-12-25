@@ -1059,37 +1059,42 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
 
 #[test]
 fn staging_doi_binds_the_original_proof_and_the_exact_supplement() {
-    let repo = format!("lean4human-staging/{STAGING_PROBLEM}");
+    for (problem, id) in [
+        ("L4H-20261201-101010-A0A0-FirstExample", 101),
+        ("L4H-20261202-111111-B0B0-SecondExample", 202),
+    ] {
+        check_staging_edition(problem, id);
+    }
+}
+
+fn check_staging_edition(problem: &str, id: u64) {
+    let repo = format!("lean4human-staging/{problem}");
     let mut origin = PaperOrigin {
+        problem,
         repository: &repo,
-        id: 1511626118,
-        target: STAGING_TARGET,
+        id,
+        target: DIGEST,
         proof: HEAD,
         commit: LATER_HEAD,
         tex: DIGEST,
     };
-    let withdrawn = PaperOrigin {
-        repository:
-            "lean4human-staging/L4H-20261225-132545-3D3F-MinimumWeightedDegreeProfileIsSubadditive",
-        id: 1511405431,
-        target: "144ff25d2286e13d6e96ef58d553db5511f3171b251d626a888f1c2d49f06739",
-        ..origin
-    };
-    assert_eq!(withdrawn.work(), None);
     let work = origin.work().unwrap();
-    assert_eq!(
-        work,
-        "lean4human-9c1489c482bcaa3e9dd0734fc53f3ba680e60bf749aaa1166cc7aeb8351ac312"
-    );
-    origin.id += 1;
+    assert_eq!(work, format!("lean4human-{}", hash(repo.as_bytes())));
+    origin.id = 0;
     assert_eq!(origin.work(), None);
-    origin.id -= 1;
+    origin.id = id;
+    origin.target = HEAD;
+    assert_eq!(origin.work(), None);
     origin.target = DIGEST;
-    assert_eq!(origin.work(), None);
-    origin.target = STAGING_TARGET;
     origin.repository = "lean4human-staging/L4H-Another";
     assert_eq!(origin.work(), None);
-    let production = format!("lean4human/{STAGING_PROBLEM}");
+    origin.repository = "lean4human-staging/L4H-20261203-111111-CCCC-OtherExample";
+    assert_eq!(origin.work(), None);
+    origin.problem = "../other";
+    origin.repository = "lean4human-staging/../other";
+    assert_eq!(origin.work(), None);
+    origin.problem = problem;
+    let production = format!("lean4human/{problem}");
     origin.repository = &production;
     assert_ne!(origin.work().unwrap(), work);
     origin.repository = &repo;
@@ -1099,9 +1104,9 @@ fn staging_doi_binds_the_original_proof_and_the_exact_supplement() {
     let mut record = json!({
         "id":work, "revision":"1", "kind":"note", "license":"CC-BY-4.0",
         "published_on":"2026-12-25T00:00:00Z",
-        "staging":{"repository_id":"1511626118","paper_commit":LATER_HEAD,"tex_sha256":DIGEST},
-        "problems":[{"name":STAGING_PROBLEM,"source":{"kind":"url",
-            "locator":format!("https://just-for-staging.lean4human.org/api/v1/problems/{STAGING_PROBLEM}")}}],
+        "staging":{"repository_id":id.to_string(),"paper_commit":LATER_HEAD,"tex_sha256":DIGEST},
+        "problems":[{"name":problem,"source":{"kind":"url",
+            "locator":format!("https://just-for-staging.lean4human.org/api/v1/problems/{problem}")}}],
         "lean":{"url":format!("https://github.com/{repo}/blob/{HEAD}/lean/proofs/proposition/Solution.lean"),"revision":HEAD},
         "pdf":{"sha256":pdf},"source":{"sha256":source},
         "authors":[{"name":"Alex Example"}],
@@ -1113,6 +1118,14 @@ fn staging_doi_binds_the_original_proof_and_the_exact_supplement() {
     let read = |r: &Value| archived_note(r, &work, &pdf, &source, Some(&origin)).map(str::to_owned);
     assert_eq!(read(&record).as_deref(), Some(doi));
     for (field, value) in [
+        (
+            "/id",
+            json!(format!("lean4human-{}", hash(problem.as_bytes()))),
+        ),
+        (
+            "/problems/0/name",
+            json!("L4H-20261203-111111-CCCC-OtherExample"),
+        ),
         ("/staging/repository_id", json!("42")),
         ("/staging/paper_commit", json!(HEAD)),
         ("/staging/tex_sha256", json!(pdf)),
@@ -1125,9 +1138,7 @@ fn staging_doi_binds_the_original_proof_and_the_exact_supplement() {
         ),
         (
             "/problems/0/source/locator",
-            json!(format!(
-                "https://lean4human.org/api/v1/problems/{STAGING_PROBLEM}"
-            )),
+            json!(format!("https://lean4human.org/api/v1/problems/{problem}")),
         ),
         ("/archive/concept_doi", json!(doi)),
         ("/authorship/authors_approved", json!(false)),
@@ -1229,8 +1240,7 @@ fn only_show_the_verified_mathesis_version_of_this_release() {
     ]);
     assert_eq!(archived_note(&joint, work, &pdf, &source, None), Some(doi));
     let mut mixed = joint.clone();
-    mixed["staging"] =
-        json!({"repository_id":"1511626118","paper_commit":HEAD,"tex_sha256":DIGEST});
+    mixed["staging"] = json!({"repository_id":"101","paper_commit":HEAD,"tex_sha256":DIGEST});
     assert_eq!(archived_note(&mixed, work, &pdf, &source, None), None);
     for (valid, field, replacement) in [
         (&individual, "track", json!("joint")),
