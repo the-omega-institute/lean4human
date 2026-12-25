@@ -447,9 +447,9 @@ function SolutionPaperLinks({ problem, locale }: { problem: ProblemDetail; local
       {paper.doi && <a className="catalog-text-link" href={'https://doi.org/' + paper.doi}>DOI {paper.doi}</a>}
     </div>
     {!paper.doi && <details>
-      <summary>{t.archivePreview}</summary>
+      <summary>{t.archiveRequest}</summary>
       <p>{t.archiveLimits}</p>
-      <SkillInvocation locale={locale} label={t.archivePreview} skillLabel={t.archiveGuide}
+      <SkillInvocation locale={locale} label={t.archiveRequest} skillLabel={t.archiveGuide}
         prompt={{ skill: 'lean4human-paper-archive', site: location.origin, problem: problem.problemId, commit: paper.commit }} />
     </details>}
   </section>
@@ -521,10 +521,10 @@ function ProofContribution({ locale, problem, account }: { locale: Locale; probl
         <h2 id="agent-heading">{t.agentHeading}</h2>
         <p>{t.agentDescription}</p>
         {canWritePaper(problem, location.origin)
-          ? <TopicInvocation locale={locale} label={t.agentHeading} account={account} scope={problem.problemId}
-              accepted={Boolean(problem.acceptedSolution)} task={choice => contributionPrompt(problem, t, choice, location.origin)} />
+          ? <TopicInvocation locale={locale} label={t.agentHeading} account={account}
+              task={choice => contributionPrompt(problem, choice, location.origin)} />
           : <SkillInvocation locale={locale} label={t.agentHeading}
-              prompt={contributionPrompt(problem, t, { mode: 'lean' }, location.origin)} />}
+              prompt={contributionPrompt(problem, { mode: 'lean' }, location.origin)} />}
       </section>
       <section className="contribution-panel" aria-labelledby="local-heading">
         <h2 id="local-heading">{t.localHeading}</h2>

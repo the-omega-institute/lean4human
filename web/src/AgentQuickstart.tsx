@@ -94,7 +94,7 @@ export function AgentQuickstart({ locale, account }: { locale: Locale; account: 
         </button>)}
       </div>
       <p id="agent-mode-hint" className="agent-command-hint">{copy[hint]}</p>
-      <TopicInvocation locale={locale} account={account} label={copy[label]} scope={mode}
+      <TopicInvocation locale={locale} account={account} label={copy[label]}
         task={choice => buildAgentParticipationPrompt(mode, choice, location.origin)} />
     </div>
     <ResearchSessions locale={locale} copy={copy} />

@@ -1,5 +1,5 @@
 import { watchPublicSnapshot, type OpenSocket, type SnapshotState } from './liveSnapshots.ts'
-import { canonicalSiteOrigin, canonicalSiteUrl, defaultPaperChoice, type ResearchTask } from './agentPrompt.ts'
+import { canonicalSiteOrigin, type PaperChoice, type TopicTask } from './agentPrompt.ts'
 import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
 import { isProductionSite, pageHref, type Locale } from './locale.ts'
 
@@ -538,35 +538,16 @@ export function canWritePaper(problem: ProblemDetail, origin = canonicalSiteOrig
     && (!problem.acceptedSolution || problem.status !== 'unproved')
 }
 
-export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>, choice = defaultPaperChoice, origin = canonicalSiteOrigin): ResearchTask {
-  const { problemId, repository, target } = problem
-  const includePaper = choice.mode !== 'lean' && canWritePaper(problem, origin)
-  const values: Record<string, string> = {
-    problemId, repository: repository.url, targetId: target.id, baselineSha: target.baselineSha,
-    sourceUrl: repository.sourceUrl, sourcePath: target.sourcePath, proofPath: target.proofPath,
+export function contributionPrompt(problem: ProblemDetail, choice?: PaperChoice, site = canonicalSiteOrigin): TopicTask {
+  const { problemId, target, acceptedSolution } = problem
+  const paper = canWritePaper(problem, site) ? choice : { mode: 'lean' as const }
+  const topic = { site, problem: problemId, target: target.digest, paper }
+  if (acceptedSolution && paper?.mode !== 'lean') {
+    return { ...topic, skill: 'lean4human-pr-paper', merge: acceptedSolution.mergeSha }
   }
-  const fields = copy.promptFields.replace(/\{(\w+)\}/g, (placeholder, key: string) => values[key] ?? placeholder)
-  const accepted = problem.acceptedSolution
-  const update = accepted && copy.updatePrompt.replace('{author}', '@' + accepted.login).replace('{mergeUrl}', accepted.mergeUrl)
-  const evidence = includePaper && [
-    copy.targetDigest.replace('{digest}', target.digest),
-    canonicalSiteUrl(endpoint + '/' + encodeURIComponent(problemId), origin),
-  ].join('\n')
-  if (includePaper && accepted) {
-    return {
-      skill: 'lean4human-pr-paper', goal: 'writeup', argument: 'problem=' + problemId,
-      paper: choice, site: origin,
-      details: [fields, evidence, update, accepted.pullRequestUrl].join('\n'),
-    }
-  }
-  // Prove's automatic selection excludes propositions already proved in the source.
-  const formalize = includePaper && problem.tags.some(t => t.category === 'form' && t.key === 'proved-in-source')
-  return {
-    skill: 'lean4human-prove', goal: accepted ? 'update' : 'target',
-    argument: accepted ? 'mode=update' : formalize ? 'mode=formalize' : 'mode=auto',
-    details: [fields, evidence, update].filter(Boolean).join('\n\n'),
-    paper: includePaper ? choice : undefined, site: origin,
-  }
+  const formalize = problem.tags.some(t => t.category === 'form' && t.key === 'proved-in-source')
+  const mode = acceptedSolution ? 'update' : formalize ? 'formalize' : 'auto'
+  return { ...topic, skill: 'lean4human-prove', argument: 'mode=' + mode }
 }
 
 export class CatalogError extends Error {
@@ -641,7 +622,11 @@ export async function readSolutionPaper(
     || paper.pdfUrl !== path + '/' + paper.commit + '/paper.pdf'
     || paper.sourceUrl !== path + '/' + paper.commit + '/source.zip') return null
   const { doi, ...edition } = paper
-  return paper.repository === 'lean4human/' + id && typeof doi === 'string' && /^10\.5281\/zenodo\.[1-9]\d{0,19}$/.test(doi)
+  // The API checks the GitHub repository ID, approval and archive. Only this staging edition can show its receipt.
+  const supportsDoi = paper.repository === 'lean4human/' + id
+    || (paper.repository === 'lean4human-staging/L4H-20261225-132545-3D3F-MinimumWeightedDegreeProfileIsSubadditive'
+      && digest === '144ff25d2286e13d6e96ef58d553db5511f3171b251d626a888f1c2d49f06739')
+  return supportsDoi && typeof doi === 'string' && /^10\.5281\/zenodo\.[1-9]\d{0,19}$/.test(doi)
     ? { ...edition, doi } : edition as SolutionPaper
 }
 
@@ -651,6 +636,10 @@ export async function readProblem(
   const query = new URLSearchParams({ locale, ...cursors })
   const problem = await get<ProblemDetail>(endpoint + '/' + encodeURIComponent(identifier) + '?' + query, signal, request)
   validateProofStatus(problem?.status)
+  if (problem.problemId !== identifier || !validProblemId(identifier)
+    || typeof problem.target?.digest !== 'string' || !/^[a-f0-9]{64}$/.test(problem.target.digest)) {
+    throw new Error('Invalid problem target')
+  }
   if (!validLiterature(problem.literature)) throw new Error('Invalid literature record')
   if (!validInscription(problem.inscription, problem.status)) throw new Error('Invalid proof inscription')
   if (!validTags(problem.tags)) throw new Error('Invalid catalog tags')

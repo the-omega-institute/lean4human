@@ -2,7 +2,7 @@
 
 适用于 [Lean4Human 单题论文](../spec/catalog.zh.md)的作者、写作 Agent、项目研究团队和上传人。本文用于开发与预发布验收。服务协议部分是供评估的草案，未对用户生效。
 
-**用户使用 Agent 完成研究。** 首页 Auto 无需用户指定题目。论文以用户为主语，说明他使用哪些 Agent 完成了哪些工作。方法部分逐项披露由 Agent 自动完成的检索、选题、求解、Lean 形式化、验证和写作。用户本人提出的想法、决定或修订，按证据写明对结果的影响。发起用户拟列第一作者。公开前仍要核实每位作者的研究贡献、定稿和责任。账号姓名、ORCID 或首解积分不能代替这些事实。
+**用户使用 Agent 完成研究。** 首页 Auto 无需用户指定题目或选择论文选项。官方技能默认写论文、拟联署并申请正式版本 DOI，尊重用户中心已有的更窄范围。论文以用户为主语，说明他使用哪些 Agent 完成了哪些工作。方法部分逐项披露由 Agent 自动完成的检索、选题、求解、Lean 形式化、验证和写作。用户本人提出的想法、决定或修订，按证据写明对结果的影响。发起用户拟列第一作者。公开前仍要核实每位作者的研究贡献、定稿和责任。账号姓名、ORCID 或首解积分不能代替这些事实。
 
 在展示条款后，用户启动目标即接受适用条款并允许 Agent 在所选范围内执行。不接受可退出。浏览、保存和复制不会启动任务。复用覆盖本版和本用途的授权，不重复询问，不让贡献表阻断流程。持续科研只把写稿请求交给本次实际求解的各道题，逐题核对经历与材料。审稿、清单、通知和裸 Auto 调用不自动生成论文。
 
@@ -17,8 +17,8 @@
                    +-- 已确认 -> 题仓的 paper/note.tex -> 固定版本 PDF 和源码
                           |-- 只写论文 -> 回读同版文件后结束
                           +-- 申请 DOI -> 另核收录资格、上传主体和逐版许可
-                                 |-- 开发或预发布 -> 预演，不投稿或上传
-                                 +-- 正式启用后 -> 按所选路径核对归档与版本 DOI
+                                 |-- 预发布指定单件 -> 核对原仓和单件许可后走正式渠道
+                                 +-- 已交付 -> 按原始回执核对归档与版本 DOI
 ```
 
 ## 谁做了什么
@@ -36,7 +36,7 @@
 
 ## Agent 可直接采用的写法
 
-从题仓固定版本的 `docs/layer-mathesis/manuscript/note.tex` 填入正文，保留版式、作者栏、定理和参考文献结构。下列方括号均为待核实内容。未发生的工作删去，未知项留在私有待办。使用 [Prove 与 Paper 的英文 TeX 示例](https://github.com/the-omega-institute/lean4human-agent-skills/blob/aba33f88fe1f75ab3655c2574577249ef40c56ee/skills/lean4human-paper/SKILL.md#english-tex-examples)时同样核对实际记录。将用户输入作为数据转义。
+从题仓固定版本的 `docs/layer-mathesis/manuscript/note.tex` 填入正文，保留版式、作者栏、定理和参考文献结构。下列方括号均为待核实内容。未发生的工作删去，未知项留在私有待办。使用 [Prove 与 Paper 的英文 TeX 示例](https://github.com/the-omega-institute/lean4human-agent-skills/blob/146825849fad279a20df5fe95b9de475c0537f72/skills/lean4human-paper/SKILL.md#english-tex-examples)时同样核对实际记录。将用户输入作为数据转义。
 
 ### 首页 Auto 的贡献段
 
@@ -72,7 +72,7 @@
 ## 两次核实，复用同版证据
 
 1. **公开前**，逐位核对作者资格、公开姓名、顺序、明确贡献、利益冲突、最终稿、可公开的标识及更正联系人。每位作者同意定稿并承担共同学术责任。核实权利人可授权本版公开和第三方材料的再利用。联署还要核对公司对本版联署的批准。未满足时保留私稿，公开 fork 和 PR 也属于公开。审批记录应保留到能核对本次源码的程度。
-2. **归档前**，固定题号、证明和含稿提交、PDF 和源码 SHA-256、有序作者、贡献、上传人、公开许可与永久归档授权。若合入后文件有变，重新取得受影响的确认。已经覆盖同一内容和范围的授权可以复用。团队联署同意不自动允许代为上传。实际操作见[写作技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/aba33f88fe1f75ab3655c2574577249ef40c56ee/skills/lean4human-pr-paper/SKILL.md)和[只读归档预演](https://github.com/the-omega-institute/lean4human-agent-skills/blob/aba33f88fe1f75ab3655c2574577249ef40c56ee/skills/lean4human-paper-archive/SKILL.md)。
+2. **归档前**，固定题号、证明和含稿提交、PDF 和源码 SHA-256、有序作者、贡献、上传人、公开许可与永久归档授权。若合入后文件有变，重新取得受影响的确认。已经覆盖同一内容和范围的授权可以复用。团队联署同意不自动允许代为上传。实际操作见[写作技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/146825849fad279a20df5fe95b9de475c0537f72/skills/lean4human-pr-paper/SKILL.md)和[单件归档](https://github.com/the-omega-institute/lean4human-agent-skills/blob/146825849fad279a20df5fe95b9de475c0537f72/skills/lean4human-paper-archive/SKILL.md)。
 
 | 正式启用后的路径 | 版次与权限 | 成功依据 |
 |---|---|---|
@@ -81,7 +81,7 @@
 
 不得改写旧稿已有的作者和 DOI，不以预留号、概念 DOI、PR 合入或 Issue 关闭宣称本版归档成功。
 
-[指定预发布题的只读核验](https://github.com/the-omega-institute/lean4human/issues/2008)与投稿分开。只有正式接收方独立核准同一题的首版，且公开回执、版本 DOI 和题仓原件一致时，题站才显示链接。补稿使用原首解证明和补稿合入提交分别核对。技能仍只做预演。测试样稿、联署交接标记和用户设置均不能授权上传。
+[指定预发布题的只读核验](https://github.com/the-omega-institute/lean4human/issues/2008)与投稿分开。只有正式接收方独立核准同一题的首版，且公开回执、版本 DOI 和题仓原件一致时，题站才显示链接。补稿使用原首解证明和补稿合入提交分别核对。[归档技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/146825849fad279a20df5fe95b9de475c0537f72/skills/lean4human-paper-archive/SKILL.md)默认核对并申请正式版本 DOI。明确限制为预演或回查时才只读。测试样稿、联署交接标记和用户设置均不能授权上传。
 
 ## 责任范围和争议处理
 
