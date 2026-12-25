@@ -534,7 +534,7 @@ test('the default paper and DOI stay bound to one solution, including a disproof
     const written: ProblemDetail = { ...topic, tags: [{ category: 'form', key: 'proved-in-source', en: 'Proved in source', zh: '原文已证' }] }
     assert.match(render(written, true), /lean4human-prove.*mode=formalize/)
     assert.match(render(written, false), /lean4human-prove.*mode=auto/)
-    assert.match(together, /lean4human-agent-skills\/tree\/[0-9a-f]{40}\/skills\/lean4human-prove/)
+    assert.match(together, /lean4human-agent-skills\/blob\/[0-9a-f]{40}\/skills\/lean4human-prove\/SKILL\.md#submit-a-topic-paper/)
     assert.match(together, /同一(?:个)?(?:解答)? PR|same (?:solution )?PR/i)
     assert.ok(together.includes(problem.target.digest))
     assert.ok(together.includes(topic.repository.url))

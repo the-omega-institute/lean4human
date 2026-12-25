@@ -5,6 +5,26 @@
 #[cfg(verus_keep_ghost)]
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
+/// The Catalog certifies authorship to Mathesis. For old editions, retain the
+/// original archive marker. An author's own deposit must have no such marker.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (if legacy { institution }
+           else { approved && ((personal && !has_marker) || (company && institution)) })
+))]
+pub fn archive_route(
+    legacy: bool,
+    approved: bool,
+    personal: bool,
+    has_marker: bool,
+    company: bool,
+    institution: bool,
+) -> bool {
+    if legacy {
+        return institution;
+    }
+    approved && ((personal && !has_marker) || (company && institution))
+}
+
 /// The authorized first edition and the published archive must both describe
 /// the release that the reader is downloading.
 #[cfg_attr(verus_keep_ghost, verus_spec(show => ensures

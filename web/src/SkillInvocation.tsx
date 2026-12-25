@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
-import { buildGoalPrompt, canonicalSiteOrigin, defaultPaperChoice, type PaperChoice, type ResearchTask, type SkillTask } from './agentPrompt'
+import { buildGoalPrompt, canonicalSiteOrigin, defaultPaperChoice, type Authorship, type PaperChoice, type ResearchTask, type SkillTask } from './agentPrompt'
 import { readPaperPreferences } from './account'
 import type { BrowserAccount } from './useBrowserAccount'
 import { pageHref, type Locale } from './locale'
@@ -48,10 +48,11 @@ function TopicOptions({ locale, label, accepted, task, choice }: TopicProps & { 
   const problem = messages(locale, 'problems')
   const [paperOverride, setPaper] = useState<boolean>()
   const [doiOverride, setDoi] = useState<boolean>()
+  const [authorship, setAuthorship] = useState<Authorship>('joint')
   if (!choice) return <p role="status">{copy.agentLoading}</p>
   const paper = paperOverride ?? choice.mode !== 'lean'
   const doi = doiOverride ?? choice.mode === 'doi'
-  const prompt = task({ ...choice, mode: !paper ? 'lean' : doi ? 'doi' : 'paper' })
+  const prompt = task({ ...choice, authorship, mode: !paper ? 'lean' : doi ? 'doi' : 'paper' })
   const writeup = prompt.goal === 'writeup'
   return <>
     <label className="agent-paper-option">
@@ -66,6 +67,15 @@ function TopicOptions({ locale, label, accepted, task, choice }: TopicProps & { 
         <small>{location.origin === canonicalSiteOrigin ? copy.agentDoiHint : copy.agentDoiStage}</small>
       </span>
     </label>}
+    {paper && <fieldset className="agent-authorship">
+      <legend>{copy.agentAuthorship}</legend>
+      {(['joint', 'individual'] as const).map(option =>
+        <label key={option}><input type="radio" name="authorship" value={option}
+          checked={authorship === option} onChange={() => setAuthorship(option)} />
+          {option === 'joint' ? copy.agentJoint : copy.agentIndividual}
+        </label>)}
+      <p>{authorship === 'joint' ? copy.agentJointHint : copy.agentIndividualHint}</p>
+    </fieldset>}
     <div className="agent-byline">
       {paper && <span>{copy.agentByline} · <bdi>{choice.authorName || copy.agentNoByline}</bdi>
         {choice.orcid && <> · ORCID <bdi>{choice.orcid}</bdi> ({choice.orcidSource === 'linked' ? copy.agentLinked : copy.agentUnverified})</>}

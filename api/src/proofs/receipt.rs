@@ -2851,21 +2851,42 @@ pub(crate) async fn solution_doi(
     archived_note(&record, &work, pdf, source).map(str::to_owned)
 }
 
-// verus-boundary 5299d2bcc0dd66dd12f511eb33efab02d735898453336c836c2dca5fa5afd51b Projects Mathesis JSON and numeric Zenodo DOI syntax to published_note for the two verified asset hashes.
+// verus-boundary 19b2810800cd88543ff9e2cafd76a1f2acfdfb9c944aec5f3d9de9da8bab0ed0 Projects trusted Mathesis edition, archive and authorship fields to archive_route and published_note for both verified asset hashes.
 fn archived_note<'a>(record: &'a Value, work: &str, pdf: &str, source: &str) -> Option<&'a str> {
     let authorization = &record["resolution_archive"];
     let doi = record["archive"]["doi"].as_str()?;
+    let authorship = &record["authorship"];
+    let route = policy::archive_route(
+        record.get("authorship").is_none(),
+        authorship["authors_approved"] == true
+            && authorship["company"] == "ChronoAI Pte. Ltd."
+            && authorship["platform"] == "Lean4Human"
+            && authorship["project"] == "The Omega Institute",
+        authorship["track"] == "individual"
+            && authorship["archive_doi"] == doi
+            && authorship.get("company_approval").is_none(),
+        record.get("resolution_archive").is_some(),
+        authorship["track"] == "joint"
+            && authorship.get("archive_doi").is_none()
+            && authorship["company_approval"]
+                .as_str()
+                .is_some_and(|id| id.len() == 40 && sha(id)),
+        authorization["marker"] == "lean4human-zenodo-v1"
+            && authorization["version"] == 1
+            && record["published_on"] == authorization["authorized_at"]
+            && authorization["pdf_sha256"] == pdf
+            && authorization["source_sha256"] == source,
+    );
     policy::published_note(
         record["id"] == work,
-        record["kind"] == "note" && record["revision"] == "1" && authorization["version"] == 1,
-        authorization["marker"] == "lean4human-zenodo-v1"
+        record["kind"] == "note" && record["revision"] == "1",
+        route
             && record["license"] == "CC-BY-4.0"
-            && record["published_on"] == authorization["authorized_at"]
-            && authorization["authorized_at"]
+            && record["published_on"]
                 .as_str()
                 .is_some_and(|s| OffsetDateTime::parse(s, &Rfc3339).is_ok()),
-        record["pdf"]["sha256"] == pdf && authorization["pdf_sha256"] == pdf,
-        record["source"]["sha256"] == source && authorization["source_sha256"] == source,
+        record["pdf"]["sha256"] == pdf,
+        record["source"]["sha256"] == source,
         doi.strip_prefix("10.5281/zenodo.").is_some_and(decimal)
             && record["archive"]["concept_doi"] != doi,
     )
