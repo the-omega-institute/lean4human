@@ -627,7 +627,7 @@ pub(crate) async fn current(app: &App, work: &Value, account: &str) -> Result<()
     Ok(())
 }
 
-// verus-boundary 95f3bf92863098d91d43e5e038e7880963344c7ce754e8c3cbc563fdfa7baacb Compare the complete approved provenance and both descriptors to the scoped GitHub Release, then return the verified bytes.
+// verus-boundary dfb0066904c7ded355bc463e7052dfa5ce3084069cd7a3031ca0718f7d894de0 Compare the complete approved provenance and both descriptors to the scoped GitHub Release, then return the verified bytes.
 pub(crate) async fn originals(app: &App, work: &Value, account: &str) -> Result<(Bytes, Bytes)> {
     current(app, work, account).await?;
     let problem = work["problem"].as_str().ok_or(MISSING)?;
@@ -646,7 +646,7 @@ pub(crate) async fn originals(app: &App, work: &Value, account: &str) -> Result<
     if work["work"] != origin.work().ok_or(MISSING)?
         || work["repository"] != topic.repository
         || !topic.repository.ends_with(&format!("/{problem}"))
-        || work["repository_id"] != topic.id.to_string()
+        || work["repository_id"].as_str() != Some(topic.id.to_string().as_str())
         || work["target_sha256"] != topic.target
         || work["proof_sha"] != topic.proof
         || work["first_merge"] != topic.first
