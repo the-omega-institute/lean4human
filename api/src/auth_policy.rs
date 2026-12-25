@@ -374,7 +374,7 @@ pub fn login_reply<T>(error: Option<bool>, code: Option<T>) -> LoginReply<T> {
     r matches LoginReply::Exchange(sent) ==> code == Some(sent),
     (r is Cancelled) == (claimed && denial == Some(true) && code.is_none()),
 ))]
-pub fn orcid_reply(claimed: bool, denial: Option<bool>, code: Option<&str>) -> LoginReply<&str> {
+pub fn claimed_reply(claimed: bool, denial: Option<bool>, code: Option<&str>) -> LoginReply<&str> {
     match (claimed, denial, code) {
         (true, None, Some(c)) if matches!(c.len(), 1..=2048) => LoginReply::Exchange(c),
         (true, Some(true), None) => LoginReply::Cancelled,
@@ -383,17 +383,30 @@ pub fn orcid_reply(claimed: bool, denial: Option<bool>, code: Option<&str>) -> L
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (!error && bearer && access && lifetime > 0 && authenticate && canonical_id),
+    ok == (!error && bearer && access && lifetime > 0 && exact_scopes && expected_identity),
 ))]
-pub fn orcid_token(
+pub fn valid_oauth_grant(
     error: bool,
     bearer: bool,
     access: bool,
     lifetime: u64,
-    authenticate: bool,
-    canonical_id: bool,
+    exact_scopes: bool,
+    expected_identity: bool,
 ) -> bool {
-    !error && bearer && access && lifetime > 0 && authenticate && canonical_id
+    !error && bearer && access && lifetime > 0 && exact_scopes && expected_identity
+}
+
+/// Only the frozen edition set for this approved uploader can receive a grant.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (count > 0 && distinct_digests && uploader && unchanged),
+))]
+pub fn zenodo_submission(
+    count: usize,
+    distinct_digests: bool,
+    uploader: bool,
+    unchanged: bool,
+) -> bool {
+    count != 0 && distinct_digests && uploader && unchanged
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(status => ensures

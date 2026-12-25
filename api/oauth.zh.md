@@ -98,6 +98,17 @@ NyxID 换发时不返回新 ID 令牌。API 将 [UserInfo](https://github.com/Ch
 
 orcidBindings 按 Paper 账号键和规范 iD 分别保证唯一。该记录同时是奖励凭据。首次绑定时保存当次读取的奖励，之后改配置不会改变已发奖励。早期没有 reward 字段的记录按 100 分计一次。回调中断后先刷新账号页，尚未绑定再重新授权。停用客户端可暂停新绑定，保留原记录与积分。恢复数据时一并恢复该集合，不要重发积分。
 
+## 一次提交的 Zenodo 授权
+
+预发布和正式站分别在 API 服务的密钥存储配置各自的 `ZENODO_CLIENT_ID` 和 `ZENODO_CLIENT_SECRET`。两者连接正式 Zenodo。给每个客户端登记其对应的回调。
+
+- 预发布站使用 `https://just-for-staging.lean4human.org/api/auth/zenodo/callback`
+- 正式站使用 `https://lean4human.org/api/auth/zenodo/callback`
+
+原站服务端先根据本人任务固定站点、账号、获准上传人和本次稿件的版本摘要。浏览器同源表单只向 `POST /api/auth/zenodo/start?locale=zh` 发送当前 `subject` 和原提交的 `batch`。同稿的所有文件以及同时提交的多篇稿件共用一次回调。不会从账号待办补入新稿。缺少配置或未找到原批次时无法开始授权。
+
+MongoDB 的 `zenodoSubmissions` 在原批次上保存十分钟有效、绑定会话和客户端的一次性状态摘要。后端原子消费状态后换码，校验 `user.id`、有效期及 `deposit:write deposit:actions` 两项权限。访问令牌按站点、客户端和批次加密，刷新令牌丢弃。拒绝、失权、身份变化或换码结果无法确认时停止。重复回调不再次换码。回调返回的 `authorized` 仅表示授权已交接，发表进度与版本 DOI 依照[直发验收](https://github.com/the-omega-institute/lean4human/issues/2019)逐篇核对。
+
 ## 绑定 GitHub 账户
 
 将 GitHub App 的回调配置为 `PUBLIC_BASE_URL/api/auth/github/callback`，与 NyxID 登录使用相同来源。在 API 服务上设置 `GITHUB_APP_CLIENT_ID`，从部署密钥存储注入 `GITHUB_APP_CLIENT_SECRET`。API 通过 [GitHub App 用户授权](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) 取得令牌，并用 `GET /user` 核对账户。

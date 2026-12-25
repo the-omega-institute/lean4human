@@ -98,6 +98,17 @@ The same-origin form sends the current subject to `POST /api/auth/orcid/start?lo
 
 The orcidBindings document is the credit receipt. Both the Paper account key and canonical iD are unique. A new receipt stores the grant amount at binding. Later changes affect new bindings only. Receipts without a reward field count as 100 credits once. After an interruption, refresh the account page and authorize again only if the link is missing. Disabling the client preserves existing credits. Restore this collection with the account data without issuing additional credits.
 
+## Authorize one Zenodo submission
+
+Configure a separate `ZENODO_CLIENT_ID` and `ZENODO_CLIENT_SECRET` in each API service's secret store. Both sites use production Zenodo. Register the corresponding callback on each client.
+
+- Staging uses `https://just-for-staging.lean4human.org/api/auth/zenodo/callback`
+- Production uses `https://lean4human.org/api/auth/zenodo/callback`
+
+The server fixes the site, account, approved uploader and edition digests for the original submission. The same-origin browser form sends only the current `subject` and original `batch` to `POST /api/auth/zenodo/start?locale=en`. All files and papers in the submission share one callback. Later work stays outside it. Missing configuration or a missing batch prevents authorization.
+
+MongoDB stores a ten-minute, single-use state digest on the original `zenodoSubmissions` record. Only the initiating session and client can claim it. The backend exchanges the code once, checks `user.id`, expiry and both `deposit:write deposit:actions` scopes, and encrypts the access token for this site, client and batch. It discards refresh tokens. Denial, missing permission, an identity change or an uncertain exchange stops the handoff. A duplicate callback cannot exchange the code again. The `authorized` redirect confirms the grant only. Verify [publication and version DOI](https://github.com/the-omega-institute/lean4human/issues/2019) separately for each paper.
+
 ## Link a GitHub account
 
 Register `PUBLIC_BASE_URL/api/auth/github/callback` on the GitHub App using the NyxID sign-in origin. Configure `GITHUB_APP_CLIENT_ID` on the API and inject `GITHUB_APP_CLIENT_SECRET` from the deployment secret store. The API uses [GitHub App user authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) and checks the account with `GET /user`.
