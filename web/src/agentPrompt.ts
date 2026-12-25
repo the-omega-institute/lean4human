@@ -4,8 +4,8 @@ import type { PaperPreferences } from './account.ts'
 export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
 const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
-// The older stable Prove guide forbids manuscript files in proof PRs.
-const topicPaperProve = agentSkillsRepository + '/tree/f2b560f6e331aa9e8d1a8b2571c77e0fe46ab7a0/skills/lean4human-prove'
+// Keep the selected byline and scope when Prove hands off to the writing skill.
+const topicPaperProve = agentSkillsRepository + '/blob/c760dd331200f2e7f1d1be10b76fce4f7a78f671/skills/lean4human-prove/SKILL.md#submit-a-topic-paper'
 const cmaResearchUrl = 'https://cma.nyxid.ai/api/v1/triggers/public/pub_e9ed71612d334cf58b839cd4cc8e2856/open/plc_bd19ee4ba13244999f0657e618a68e84'
 const accountSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/chrono-app-participate/SKILL.md'
 const paperSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/lean4human-pr-paper/SKILL.md'
@@ -25,7 +25,9 @@ export function canonicalSiteUrl(path: string, origin = canonicalSiteOrigin): st
   return new URL(siteOrigin(origin) + '/' + path.replace(/^\/+/, '')).href
 }
 
-export type PaperChoice = Pick<PaperPreferences, 'mode'> & Partial<Pick<PaperPreferences, 'authorName' | 'orcidSource' | 'orcid'>>
+export type Authorship = 'joint' | 'individual'
+export type PaperChoice = Pick<PaperPreferences, 'mode'> &
+  Partial<Pick<PaperPreferences, 'authorName' | 'orcidSource' | 'orcid'>> & { authorship?: Authorship }
 export const defaultPaperChoice: PaperChoice = { mode: 'doi' }
 
 export type ResearchTask = {
@@ -60,12 +62,18 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   const byline = paper && (paper.authorName || paper.orcid) && JSON.stringify({
     authorName: paper.authorName ?? '', orcidSource: paper.orcid ? paper.orcidSource : 'none', orcid: paper.orcid ?? null,
   })
+  const authorship = paper?.authorship ?? 'joint'
+  const attribution = paper && [
+    'authorship=' + authorship,
+    writeup || task.goal === 'target' ? copy.agentChosenProblem : copy.agentProblemSearch,
+    copy.agentPaperRoles, authorship === 'joint' ? copy.agentJointChecks : copy.agentIndividualChecks,
+  ].join('\n')
   const archive = paper?.mode === 'doi' && !account && [
-    copy.agentDoiPreview, task.site === canonicalSiteOrigin ? copy.agentDoiSubmit : copy.agentDoiReadOnly, archiveSkillSource,
+    copy.agentDoiPreview, task.site === canonicalSiteOrigin ? copy.agentDoiHandoff : copy.agentDoiReadOnly, archiveSkillSource,
   ].join('\n')
   const text = ['/goal ' + header, !account && task.details,
     together && copy.agentIncludePaper + ' ' + paperSkillSource,
-    paper && copy.agentBylineChecks, byline, paper && copy.agentPaperChecks,
+    attribution, paper && copy.agentBylineChecks, byline, paper && copy.agentPaperChecks,
     paper?.mode === 'paper' && copy.agentStopAtPaper, archive, updates, source].filter(Boolean).join('\n')
   const cmaHref = task.skill === 'lean4human-auto' && task.goal === 'research' && !task.argument && !task.details
     ? cmaResearchUrl : undefined

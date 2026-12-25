@@ -1072,6 +1072,65 @@ fn only_show_the_verified_mathesis_version_of_this_release() {
             "authorized_at":"2026-12-22T08:18:52Z","pdf_sha256":pdf,"source_sha256":source}
     });
     assert_eq!(archived_note(&record, work, &pdf, &source), Some(doi));
+    let mut individual = record.clone();
+    individual
+        .as_object_mut()
+        .unwrap()
+        .remove("resolution_archive");
+    individual["authorship"] = json!({
+        "track":"individual","platform":"Lean4Human","project":"The Omega Institute",
+        "company":"ChronoAI Pte. Ltd.","archive_doi":doi,"authors_approved":true,
+        "contributions":["Designed the study and reviewed the final proof."],
+        "corresponding_author":0, "ai_use":"Agent selected a problem and wrote the first draft."
+    });
+    assert_eq!(archived_note(&individual, work, &pdf, &source), Some(doi));
+    let mut joint = record.clone();
+    joint["authorship"] = individual["authorship"].clone();
+    joint["authorship"]
+        .as_object_mut()
+        .unwrap()
+        .remove("archive_doi");
+    joint["authorship"]["track"] = json!("joint");
+    joint["authorship"]["company_approval"] = json!("a".repeat(40));
+    joint["authorship"]["contributions"] = json!([
+        "Designed the study and reviewed the final proof.",
+        "Team developed the reduction."
+    ]);
+    assert_eq!(archived_note(&joint, work, &pdf, &source), Some(doi));
+    for (valid, field, replacement) in [
+        (&individual, "track", json!("joint")),
+        (&individual, "archive_doi", json!("10.5281/zenodo.777")),
+        (&individual, "company_approval", json!("b".repeat(40))),
+        (&joint, "track", json!("invalid")),
+        (&joint, "company_approval", Value::Null),
+        (&joint, "company_approval", json!("self-approved")),
+        (&joint, "archive_doi", json!(doi)),
+    ] {
+        let mut wrong = valid.clone();
+        wrong["authorship"][field] = replacement;
+        assert_eq!(archived_note(&wrong, work, &pdf, &source), None, "{field}");
+    }
+    for valid in [&individual, &joint] {
+        for pointer in [
+            "/authorship/authors_approved",
+            "/authorship/company",
+            "/published_on",
+            "/pdf/sha256",
+            "/source/sha256",
+            "/license",
+            "/authorship",
+        ] {
+            let mut wrong = valid.clone();
+            *wrong.pointer_mut(pointer).unwrap() = Value::Null;
+            assert_eq!(
+                archived_note(&wrong, work, &pdf, &source),
+                None,
+                "{pointer}"
+            );
+        }
+    }
+    individual["resolution_archive"] = record["resolution_archive"].clone();
+    assert_eq!(archived_note(&individual, work, &pdf, &source), None);
     for (field, replacement) in [
         ("/id", json!("another")),
         ("/kind", json!("article")),

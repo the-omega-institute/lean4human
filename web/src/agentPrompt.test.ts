@@ -67,7 +67,7 @@ test('a single proof can include a paper without enrolling the research loop or 
       assert.match(selected.text, /本地.*升级|local.*upgrade/i)
       assert.doesNotMatch(selected.text, /PR 的正文里|公开在正文中|public description|Only Lean files/i)
       assert.match(selected.text, /lean4human\/blob\/dev\/\.agents\/skills\/lean4human-pr-paper\/SKILL\.md/)
-      assert.match(selected.source, /lean4human-agent-skills\/tree\/[0-9a-f]{40}\/skills\/lean4human-prove$/)
+      assert.match(selected.source, /lean4human-agent-skills\/blob\/[0-9a-f]{40}\/skills\/lean4human-prove\/SKILL\.md#submit-a-topic-paper$/)
       assert.ok(selected.text.endsWith(selected.source))
       assert.ok(!selected.text.includes(copy.agentUpdates))
       assert.equal(selected.cmaHref, undefined)
@@ -83,8 +83,34 @@ test('a production paper goal selects the production organization and keeps rele
     assert.doesNotMatch(text, /lean4human-staging/)
     for (const file of ['solution-paper-', 'paper.pdf', 'source.zip', 'manifest.json']) assert.ok(text.includes(file))
     assert.match(text, /Zenodo.*另行授权|Zenodo.*separate authorization/i)
-    assert.match(text, /mode=submit/)
+    assert.doesNotMatch(text, /mode=submit/)
     assert.match(text, /CC BY 4.0/)
+  }
+})
+
+test('single-problem writing names a proposed first author and selects one explicit publication track', () => {
+  for (const copy of [en, zh]) {
+    for (const mode of ['paper', 'doi'] as const) {
+      for (const authorship of [undefined, 'joint', 'individual'] as const) {
+        const choice = { mode, authorship }
+        const topic = buildAgentParticipationPrompt('auto', choice, 'https://just-for-staging.lean4human.org')
+        const { text } = buildGoalPrompt(topic, copy)
+        assert.ok(text.includes('authorship=' + (authorship ?? 'joint')))
+        assert.match(text, /第一作者|first author/i)
+        assert.match(text, /The Omega Institute/)
+        assert.match(text, /ChronoAI Pte\. Ltd\./)
+        assert.match(text, /仅在工具实际选题时|only if the tool selected/i)
+        assert.doesNotMatch(text, /委托|commissioning|user chose this problem|用户自己选定了本题/i)
+        assert.doesNotMatch(text, /mode=submit|compute_support/)
+        if (authorship === 'individual') assert.match(text, /个人账号|personal account/i)
+        else assert.match(text, /公司授权代表|authorized company representative/i)
+        if (mode === 'paper') assert.doesNotMatch(text, /mode=preview/)
+      }
+    }
+    for (const goal of ['research', 'auto'] as const) {
+      const plain = buildGoalPrompt(buildAgentParticipationPrompt(goal, { mode: 'lean' }), copy)
+      assert.doesNotMatch(plain.text, /authorship=|The Omega Institute|ChronoAI Pte/)
+    }
   }
 })
 
@@ -106,7 +132,10 @@ test('personal task preferences never transfer account data or change who may pu
         assert.ok(text.split('\n').includes(JSON.stringify({ authorName, orcidSource, orcid })))
         assert.match(text, /ORCID/)
         if (mode === 'paper') assert.doesNotMatch(text, /mode=preview|mode=submit|lean4human-paper-archive/)
-        else assert.match(text, /mode=preview.*mode=submit/s)
+        else {
+          assert.match(text, /mode=preview/)
+          assert.doesNotMatch(text, /mode=submit/)
+        }
       }
     }
   }
