@@ -1,6 +1,6 @@
 ---
 name: lean4human-pr-paper
-description: 为一题随 Lean 解答提交 paper/note.tex 或在首解后单独补稿。默认拟由委托人第一署名、项目团队末位联署，也可明确选择个人稿。按实际贡献和逐版批准决定能否公开。
+description: 为一题随 Lean 解答提交 paper/note.tex 或在首解后单独补稿。默认拟由选题并求解的用户第一署名、项目团队末位联署，也可明确选择个人稿。按实际贡献和逐版批准决定能否公开。
 ---
 
 # 给题仓的解答写论文
@@ -19,7 +19,7 @@ description: 为一题随 Lean 解答提交 paper/note.tex 或在首解后单独
 
 对写稿和补稿，先读[单题论文署名、逐版确认与争议处理](../../../docs/solution-paper-authorship.zh.md)。署名方式只适用于本题。默认拟选 `authorship=joint`，用户拟列第一作者，获准的项目团队列末位。只有用户明确选择 `authorship=individual` 才按个人稿准备。不把默认值、操作账号或启动任务当作批准。资料冲突、作者资格未确认、缺少定稿同意或联合批准时，仅留私稿并列出缺口，不静默换路，不妨碍独立获准的 Lean 工作。
 
-1. 从实际委托和工作记录还原是谁做的。用户委托自己的 Agent 在 Lean4Human 上自主选题、求解、验证和起草时，按实归给 Agent。只有确有证据才写用户指定了研究方向。指定方向不能推导出亲选本题、亲自证明或撰写全文。
+1. 用户自己选定本题并求解，拟列第一作者。记录选题、采用的解法、关键判断和证明步骤，分开披露 Agent 的辅助工作。不要从自动化工具名或 `mode=auto` 推断题目由工具选择。仅在工具实际选题时披露自动选题。首解后补稿要核对原解题者，代交人不自动取得第一作者资格。
 2. 逐项记录用户实际作出的研究决定、具体的学术贡献、实质审阅与修订、最终版本确认及愿承担的责任。把核实的第一作者贡献写入 `authorship.contributions[0]`。其他作者按署名顺序逐项记录，通讯作者须是负责答疑和更正的个人。仅启动工具、填写姓名或关联 ORCID 均不够。不能以概括性的“已审阅”补足未知事实。
 3. 在 `authorship.ai_use` 中另列实际使用的 Agent、模型、技能及其在选题、求解、验证和写作中的具体步骤，交代项目提供的软件、方法和基础设施。标明哪些判断由人复核。工具不列为作者。Lean 验证只覆盖固定的形式命题，不证明题意对应、引文、创新性或整篇论文正确。
 4. 两路都在首页、贡献和责任说明中区分 Lean4Human 平台、The Omega Institute 项目团队与新加坡 ChronoAI Pte. Ltd.。项目没有独立法人资格，公司不重复列为作者。按真实关系填写个人单位。核实版权人、用户对所交内容及授权的保证、公开许可、实际或拟定上传人和归档范围。说明作者共同承担的学术责任、联系与纠错方式，以及平台没有为其他结论普遍背书。不得承诺免除共同责任或法定不可排除的责任，不把拟议条款写成生效合同。
@@ -41,7 +41,7 @@ description: 为一题随 Lean 解答提交 paper/note.tex 或在首解后单独
 | `linked` | 仅采信本站按当前账号真实绑定解析的 iD。没有绑定或不一致时不得声称已绑定，不改用缓存或手填号。 |
 | `manual` | 用户自己填写。即使多个账号手填同一号码，仍分别核实，不视为绑定、同一账号或共同作者。 |
 
-沿用 [Mathesis 个人身份与 ORCID 核对方法](https://github.com/the-omega-institute/lean4human-agent-skills/blob/bb73047e490d4107969133665a979f9acca566b3/skills/lean4human-paper/SKILL.md#permissions-for-a-new-manuscript)，不套用旧版固定集体署名或投稿指令。对照证明历史、实际分工、稳定 GitHub 数字 ID 和本人认可的有序作者名单。分别确认每位作者的贡献、署名和公开许可。`authorName` 仅作候选，未填时用本人确认的公开姓名，缺少公开姓名时可用获准的 `@login`。不猜测姓名、单位或作者资格。仅提供 iD 也不能据此自行署名。
+沿用 [Mathesis 个人身份与 ORCID 核对方法](https://github.com/the-omega-institute/lean4human-agent-skills/blob/c760dd331200f2e7f1d1be10b76fce4f7a78f671/skills/lean4human-paper/SKILL.md#permissions-for-a-new-manuscript)，不套用旧版固定集体署名或投稿指令。对照证明历史、实际分工、稳定 GitHub 数字 ID 和本人认可的有序作者名单。分别确认每位作者的贡献、署名和公开许可。`authorName` 仅作候选，未填时用本人确认的公开姓名，缺少公开姓名时可用获准的 `@login`。不猜测姓名、单位或作者资格。仅提供 iD 也不能据此自行署名。
 
 对两种来源的 iD 都要核对本人公开资料或其已核实出版记录与 [ORCID 公开记录](https://orcid.org/) 的关联、公开姓名及获准署名。仅同名、格式或校验位正确均不够。确认后在该个人作者旁链接 `https://orcid.org/{iD}`，使用标准带连字符的 iD。同一稿件不得重复使用或分给集体作者。未核实就省略 iD，若与获准名单冲突，保留本地稿并说明差异。偏好和绑定均不授予作者资格、公开许可、归档授权或论文积分。
 
@@ -51,7 +51,7 @@ description: 为一题随 Lean 解答提交 paper/note.tex 或在首解后单独
 2. 固定题仓当前 `main` 的完整 SHA。阅读该提交的贡献说明、`lean/PROOF_SUBMISSION.md`、`lean/targets.json`、固定检查器和工作流。确认允许本次文件组合并支持合入后发布。仅有写作模板不证明可交稿。旧版不支持或能力未确认时保留完整本地稿，报告仓库、固定版本、缺失能力和需要升级的模板或检查器。不要自行更改题仓规则、工作流或保护设置。独立获准的纯 Lean 提交可按题仓规则继续。
 3. 用登记的来源版本、原文定位、冻结目标原始字节和摘要核对命题及证明方向。按 GitHub 数字 ID 核对操作账号和贡献者，确认公开许可、第三方引用及署名。缺证时不要代签、推送或开稿件 PR。
 
-**随新解答交稿。** 与 [lean4human-prove](https://github.com/the-omega-institute/lean4human-agent-skills/tree/bb73047e490d4107969133665a979f9acca566b3/skills/lean4human-prove) 共用选题、解答、分支和 PR。它负责选题、Lean 验证与题仓预检，本技能负责这一份论文。按已核实的题仓规则，在本地解答通过后、最终推送和预检前加入稿件。只改允许的 Lean 解答、辅助文件和 `paper/note.tex`。不要先交证明再等待首解后转交其他发表流程。修复证明时同步核对论文与最终解答。
+**随新解答交稿。** 与 [lean4human-prove](https://github.com/the-omega-institute/lean4human-agent-skills/tree/c760dd331200f2e7f1d1be10b76fce4f7a78f671/skills/lean4human-prove) 共用选题、解答、分支和 PR。沿用用户选定的题目。Prove 负责解答辅助、Lean 验证与题仓预检，本技能负责这一份论文。只有用户启用自动选题且未指定题目时才由 Prove 选题。按已核实的题仓规则，在本地解答通过后、最终推送和预检前加入稿件。只改允许的 Lean 解答、辅助文件和 `paper/note.tex`。不要先交证明再等待首解后转交其他发表流程。修复证明时同步核对论文与最终解答。
 
 **首解后补稿。** 核实 `acceptedSolution`、`inscription`、GitHub 原 PR、目标仓、合入提交和首解作者数字 ID。沿 `/api/v1/problems/{problemId}/proofs` 的 `nextCursor` 用 `after` 翻页，匹配原 PR、已验证 SHA、证明或否证方向、运行编号和尝试次数的成功回执。比较受验解答与合入树，核实当前解答仍支持所写结论。仅有 CI 成功、另一解答或最近一次提交不足以认定首解。只有首解作者或当前具有题仓 `write`、`maintain`、`admin` 权限的账号可补交。从已核实的当前 `main` 新建分支，向同一题仓的 `main` 另开 PR。完整差异只能是新增或获准修订 `paper/note.tex`。保持全部 Lean 字节、首解、署名和计分不变，照常复验现有解答。
 

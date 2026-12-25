@@ -558,7 +558,10 @@ test('the default paper and DOI stay bound to one solution, including a disproof
       assert.match(note, /不修改证明|(?:do not change|leave).*proof/i)
       assert.match(note, /首解作者.*写权限|first (?:accepted )?sol(?:ution author|ver).*write access/i)
       assert.doesNotMatch(note, /公开回复|不另开|public reply|post .*original PR/i)
-      for (const prompt of [together, note]) {
+      for (const prompt of [together, render(written, true), note]) {
+        assert.match(prompt, /用户自己选定本题并求解|user who chose this problem and worked out the solution/i)
+        assert.doesNotMatch(prompt, /委托|commissioning|自主选题|autonomous problem selection/i)
+        assert.match(prompt, /第一作者|first author/i)
         assert.ok(prompt.includes(topic.repository.sourceUrl))
         assert.match(prompt, /paper\/note\.tex/)
         assert.match(prompt, /GitHub.*完整文件|full file.*GitHub/i)

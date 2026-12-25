@@ -5,7 +5,7 @@ export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as con
 export type AgentPromptMode = (typeof agentPromptModes)[number]
 const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
 // Keep the selected byline and scope when Prove hands off to the writing skill.
-const topicPaperProve = agentSkillsRepository + '/blob/bb73047e490d4107969133665a979f9acca566b3/skills/lean4human-prove/SKILL.md#submit-a-topic-paper'
+const topicPaperProve = agentSkillsRepository + '/blob/c760dd331200f2e7f1d1be10b76fce4f7a78f671/skills/lean4human-prove/SKILL.md#submit-a-topic-paper'
 const cmaResearchUrl = 'https://cma.nyxid.ai/api/v1/triggers/public/pub_e9ed71612d334cf58b839cd4cc8e2856/open/plc_bd19ee4ba13244999f0657e618a68e84'
 const accountSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/chrono-app-participate/SKILL.md'
 const paperSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/lean4human-pr-paper/SKILL.md'
@@ -64,7 +64,9 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   })
   const authorship = paper?.authorship ?? 'joint'
   const attribution = paper && [
-    'authorship=' + authorship, copy.agentPaperRoles, authorship === 'joint' ? copy.agentJointChecks : copy.agentIndividualChecks,
+    'authorship=' + authorship,
+    writeup || task.goal === 'target' ? copy.agentChosenProblem : copy.agentProblemSearch,
+    copy.agentPaperRoles, authorship === 'joint' ? copy.agentJointChecks : copy.agentIndividualChecks,
   ].join('\n')
   const archive = paper?.mode === 'doi' && !account && [
     copy.agentDoiPreview, task.site === canonicalSiteOrigin ? copy.agentDoiHandoff : copy.agentDoiReadOnly, archiveSkillSource,

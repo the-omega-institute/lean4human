@@ -86,7 +86,7 @@ fi
 
 仅 `preview` 执行本节。按[署名与责任指引](../../../docs/solution-paper-authorship.zh.md)和[写作时的逐人核对](../lean4human-pr-paper/SKILL.md#核对署名候选)，对照 TeX、每页 PDF、元数据及获准的作者顺序和分工。任务 JSON 的 `authorName`、`orcidSource`、`orcid` 只作候选。核实每位个人作者的公开姓名或获准的 `@login`、真实单位、可选 ORCID 和实际贡献。`linked` 取本站本人绑定，`manual` 可跨账号重复手填，不冒充绑定。两者都要核对公开 ORCID 记录与本人资料，`none` 不补号。偏好不授予资格、许可或积分，不公开偏好、私人回执或内部账号资料。
 
-用户委托自己的 Agent 自主选题、求解、验证、作稿时如实披露。只有证据支持时写用户指定方向，不能将自主工作归给用户。拟列第一的用户须有实际学术贡献。逐项核对其研究决定、实质审阅、修订、定稿和责任。对照作者批准、团队实质参与及负责人、版权人、公开与永久归档许可、上传主体和争议纠错范围。不得承诺免除共同学术责任或不可排除的法定责任。缺少作者确认或联合批准就停在私稿。
+用户自己选定本题并求解，拟列第一作者。核对选题与求解贡献、实质审阅、修订、定稿和责任。逐项核实 Agent 辅助求解、验证和写作的内容。仅在工具实际选题时披露自动选题。对照作者批准、团队实质参与及负责人、版权人、公开与永久归档许可、上传主体和争议纠错范围。不得承诺免除共同学术责任或不可排除的法定责任。缺少作者确认或联合批准就停在私稿。
 
 新稿 TeX 须含 `Lean4Human`、`The Omega Institute`、`ChronoAI Pte. Ltd.`、`CC BY 4.0`、投稿人 GitHub login 与实际写作 Agent 标签。逐字核对标签与 `paper.json.agent`（最多 80 UTF-8 字节）。确认用户及其他作者的贡献、个人作者的声明、核验范围与授权一致。项目为公司在新加坡的项目，没有独立法人资格。平台、公司、工具均不作为额外作者。
 
@@ -97,14 +97,14 @@ fi
 
 ### 本地核对新稿
 
-只在有完整证据后使用私有 `approved.json`。其中 `version` 为数字 1，`edition` 为批准时站点版次的完整元数据，`paper` 为待核对的 `paper.json`。本地记录不代替任何批准。按[原稿模板](https://github.com/the-omega-institute/lean4human-agent-skills/blob/bb73047e490d4107969133665a979f9acca566b3/skills/lean4human-paper/SKILL.md#sync-to-mathesis-catalog)沿用题号、证明、题名、摘要、作者项、写作 Agent、许可、检查和文件摘要字段。不要执行旧版强制联署、投稿和归档指令。新稿顶层另有且必须有 `authorship`。只使用以下字段。
+只在有完整证据后使用私有 `approved.json`。其中 `version` 为数字 1，`edition` 为批准时站点版次的完整元数据，`paper` 为待核对的 `paper.json`。本地记录不代替任何批准。按[原稿模板](https://github.com/the-omega-institute/lean4human-agent-skills/blob/c760dd331200f2e7f1d1be10b76fce4f7a78f671/skills/lean4human-paper/SKILL.md#sync-to-mathesis-catalog)沿用题号、证明、题名、摘要、作者项、写作 Agent、许可、检查和文件摘要字段。不要执行旧版强制联署、投稿和归档指令。新稿顶层另有且必须有 `authorship`。只使用以下字段。
 
 | 字段 | 要求 |
 |---|---|
 | `track`、`platform`、`project`、`company` | 所选路径及下方三个固定名称 |
-| `contributions` | 与 `authors` 逐个同序，每项非空，1–500 UTF-8 字节。`contributions[0]` 只记第一作者实际研究贡献、审阅和定稿 |
+| `contributions` | 与 `authors` 逐个同序，每项非空，1–500 UTF-8 字节。`contributions[0]` 记录第一作者的选题、实际求解贡献、审阅和定稿 |
 | `corresponding_author` | 从 0 开始的个人作者整数序号 |
-| `ai_use` | 1–1000 UTF-8 字节，分开披露所用模型、技能、Agent 自主工作步骤与项目提供的软件、方法和基础设施 |
+| `ai_use` | 1–1000 UTF-8 字节，分开披露所用模型、技能、Agent 实际辅助步骤与项目提供的软件、方法和基础设施 |
 | `authors_approved` | 仅所有作者确认贡献、定稿与共同责任后为 true |
 | `archive_doi` | 仅个人稿必填，严禁联署稿提供 |
 
