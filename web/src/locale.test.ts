@@ -505,15 +505,15 @@ test('the staging portal cannot request a public paper on a mirrored production 
         pullRequestUrl: url + '/pull/2', mergeUrl: url + '/commit/' + 'c'.repeat(40),
       },
     }
-    const render = (origin: string) => buildGoalPrompt(contributionPrompt(mirror, copy, true, origin), home).text
+    const render = (origin: string) => buildGoalPrompt(contributionPrompt(mirror, copy, {mode: 'doi', authorName: 'Private Byline'}, origin), home).text
     assert.match(render('https://lean4human.org'), /lean4human-pr-paper/)
     for (const origin of ['https://just-for-staging.lean4human.org', 'https://lean4human-lean4human-staging.apps.nyxid.ai']) {
-      assert.doesNotMatch(render(origin), /lean4human-pr-paper|\/pull\/2|paper\/note\.tex|solution-paper-/)
+      assert.doesNotMatch(render(origin), /lean4human-pr-paper|\/pull\/2|paper\/note\.tex|solution-paper-|Private Byline/)
     }
   }
 })
 
-test('a paper is opt-in and stays bound to this solution, including a disproof', () => {
+test('the default paper and DOI stay bound to one solution, including a disproof', () => {
   const url = 'https://github.com/lean4human-staging/' + problem.problemId
   const topic = { ...problem, repository: { ...problem.repository, url,
     sourceUrl: url + '/blob/' + problem.target.baselineSha + '/' + problem.target.sourcePath,
@@ -525,15 +525,15 @@ test('a paper is opt-in and stays bound to this solution, including a disproof',
   for (const copy of [enProblems, zhProblems]) {
     const home = catalog(copy === zhProblems ? 'zh' : 'en', 'home.json')
     const render = (p: ProblemDetail, paper?: boolean) =>
-      buildGoalPrompt(contributionPrompt(p, copy, paper, 'https://staging.example'), home).text
+      buildGoalPrompt(contributionPrompt(p, copy, paper === undefined ? undefined : { mode: paper ? 'doi' : 'lean' }, 'https://staging.example'), home).text
     const together = render(topic, true)
-    assert.notEqual(together, render(topic))
-    assert.equal(render(topic, false), render(topic))
-    assert.doesNotMatch(render(topic), /paper\/note\.tex|lean4human-pr-paper/)
+    assert.equal(together, render(topic))
+    assert.notEqual(render(topic, false), render(topic))
+    assert.doesNotMatch(render(topic, false), /paper\/note\.tex|lean4human-pr-paper/)
     assert.match(together, /lean4human-prove.*mode=auto/)
     const written: ProblemDetail = { ...topic, tags: [{ category: 'form', key: 'proved-in-source', en: 'Proved in source', zh: '原文已证' }] }
     assert.match(render(written, true), /lean4human-prove.*mode=formalize/)
-    assert.match(render(written), /lean4human-prove.*mode=auto/)
+    assert.match(render(written, false), /lean4human-prove.*mode=auto/)
     assert.match(together, /lean4human-agent-skills\/tree\/[0-9a-f]{40}\/skills\/lean4human-prove/)
     assert.match(together, /同一(?:个)?(?:解答)? PR|same (?:solution )?PR/i)
     assert.ok(together.includes(problem.target.digest))
@@ -542,7 +542,11 @@ test('a paper is opt-in and stays bound to this solution, including a disproof',
     for (const status of ['proved', 'disproved'] as const) {
       const solved = { ...topic, status, acceptedSolution: accepted }
       const note = render(solved, true)
-      assert.match(render(solved), /mode=update/)
+      assert.match(render(solved, false), /mode=update/)
+      assert.equal(render(solved), note)
+      const paperOnly = buildGoalPrompt(contributionPrompt(solved, copy, { mode: 'paper', authorName: 'Li 李', orcidSource: 'none', orcid: null }, 'https://staging.example'), home).text
+      assert.ok(paperOnly.includes('Li 李'))
+      assert.doesNotMatch(paperOnly, /lean4human-paper-archive|mode=preview|mode=submit/)
       assert.doesNotMatch(note, /mode=update|mode=auto|lean4human-paper-submit|undefined|\{\w+\}/)
       for (const value of [problem.problemId, problem.target.digest, accepted.pullRequestUrl, accepted.mergeUrl, '@solver']) {
         assert.ok(note.includes(value), value)
@@ -559,6 +563,9 @@ test('a paper is opt-in and stays bound to this solution, including a disproof',
         assert.match(prompt, /paper\/note\.tex/)
         assert.match(prompt, /GitHub.*完整文件|full file.*GitHub/i)
         assert.match(prompt, /Zenodo.*另行授权|Zenodo.*separate authorization/i)
+        assert.match(prompt, /lean4human-paper-archive/)
+        assert.match(prompt, /mode=preview/)
+        assert.doesNotMatch(prompt, /mode=submit/)
         assert.match(prompt, /solution-paper-.*paper\.pdf.*source\.zip.*manifest\.json/)
       }
       assert.doesNotMatch(note, /lean4human-agent-skills/)
@@ -568,7 +575,7 @@ test('a paper is opt-in and stays bound to this solution, including a disproof',
       assert.doesNotMatch(beforeAcceptance, /\/pull\/37|mode=update/)
     }
     const inconsistent = { ...topic, acceptedSolution: accepted }
-    assert.equal(render(inconsistent, true), render(inconsistent))
+    assert.equal(render(inconsistent, false), render(inconsistent))
   }
 })
 

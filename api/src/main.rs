@@ -24,6 +24,7 @@ mod orcid;
 mod orcid_store;
 mod pagination;
 mod paper_dispatch;
+mod paper_preferences;
 mod papers;
 mod permissions;
 mod presence;
@@ -351,13 +352,17 @@ impl Application {
         Ok(app)
     }
 }
-// verus-boundary 4b104a860d7d18ab2ceba63f7b6619578cfb4ede39b95a99715806633bba6129 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 791a8aa255cc562134be4413942f6b4e384691b6fa35b9c5fbc623c9ee860ac7 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = Router::new()
         .route("/api/auth/nyxid/session", get(auth::session))
         .route("/api/auth/nyxid/service", post(auth::service_setup::start))
         .merge(github::routes())
         .merge(orcid::routes())
+        .route(
+            paper_preferences::PATH,
+            get(paper_preferences::read).put(paper_preferences::save),
+        )
         .merge(research_org::routes())
         .merge(discussions::routes())
         .merge(agent_disclosures::routes())

@@ -1,4 +1,5 @@
 import { isProductionSite, type Locale } from './locale.ts'
+import type { PaperPreferences } from './account.ts'
 
 export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
@@ -24,10 +25,14 @@ export function canonicalSiteUrl(path: string, origin = canonicalSiteOrigin): st
   return new URL(siteOrigin(origin) + '/' + path.replace(/^\/+/, '')).href
 }
 
+export type PaperChoice = Pick<PaperPreferences, 'mode'> & Partial<Pick<PaperPreferences, 'authorName' | 'orcidSource' | 'orcid'>>
+export const defaultPaperChoice: PaperChoice = { mode: 'doi' }
+
 export type ResearchTask = {
   skill: 'lean4human-auto' | 'lean4human-prove' | 'lean4human-paper-submit' | 'lean4human-paper-review' | 'lean4human-pr-paper'
   goal: AgentPromptMode | 'target' | 'update' | 'submit' | 'revise' | 'comment' | 'review' | 'nomination' | 'writeup'
-  includePaper?: boolean
+  paper?: PaperChoice
+  site?: string
   argument?: string
   details?: string
 }
@@ -43,7 +48,8 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   }
   const account = task.skill === 'chrono-app-participate'
   const writeup = task.skill === 'lean4human-pr-paper'
-  const together = task.skill === 'lean4human-prove' && task.includePaper
+  const paper = !account && (writeup || task.skill === 'lean4human-prove') ? task.paper : undefined
+  const together = task.skill === 'lean4human-prove' && !!paper
   const source = account ? accountSkillSource : writeup ? paperSkillSource : together ? topicPaperProve : agentSkillsRepository
   const skill = !account && task.argument
     ? task.skill + (task.goal === 'nomination' ? ' ' + task.argument : ' (' + task.argument + ')')
@@ -51,18 +57,27 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   const goal = account ? task.goal : copy['agentGoal_' + task.goal]
   const header = copy.agentGoal.replace('{skill}', () => skill).replace('{goal}', () => goal)
   const updates = account ? copy.agentAccountUpdates : writeup || together ? undefined : copy.agentUpdates
+  const byline = paper && (paper.authorName || paper.orcid) && JSON.stringify({
+    authorName: paper.authorName ?? '', orcidSource: paper.orcid ? paper.orcidSource : 'none', orcid: paper.orcid ?? null,
+  })
+  const archive = paper?.mode === 'doi' && !account && [
+    copy.agentDoiPreview, task.site === canonicalSiteOrigin ? copy.agentDoiSubmit : copy.agentDoiReadOnly, archiveSkillSource,
+  ].join('\n')
   const text = ['/goal ' + header, !account && task.details,
     together && copy.agentIncludePaper + ' ' + paperSkillSource,
-    (together || writeup) && copy.agentPaperChecks, updates, source].filter(Boolean).join('\n')
+    paper && copy.agentBylineChecks, byline, paper && copy.agentPaperChecks,
+    paper?.mode === 'paper' && copy.agentStopAtPaper, archive, updates, source].filter(Boolean).join('\n')
   const cmaHref = task.skill === 'lean4human-auto' && task.goal === 'research' && !task.argument && !task.details
     ? cmaResearchUrl : undefined
   return { text, source, cmaHref }
 }
 
-export function buildAgentParticipationPrompt(mode: AgentPromptMode, includePaper = false, origin?: string): ResearchTask {
+export function buildAgentParticipationPrompt(mode: AgentPromptMode, choice = defaultPaperChoice, origin = canonicalSiteOrigin): ResearchTask {
   if (mode === 'research') return { skill: 'lean4human-auto', goal: mode }
-  const task: ResearchTask = { skill: 'lean4human-prove', goal: mode, argument: 'mode=' + mode, includePaper }
-  if (includePaper) {
+  const task: ResearchTask = { skill: 'lean4human-prove', goal: mode, argument: 'mode=' + mode }
+  if (choice.mode !== 'lean') {
+    task.paper = choice
+    task.site = origin
     const catalog = canonicalSiteUrl('/api/v1/problems', origin)
     const owner = isProductionSite(new URL(catalog).hostname) ? 'lean4human' : 'lean4human-staging'
     task.details = catalog + '\nhttps://github.com/' + owner + '/'

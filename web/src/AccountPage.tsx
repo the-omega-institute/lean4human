@@ -25,12 +25,13 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
   // Keep an incoming affiliation link above the asynchronously expanding honors and GitHub sections.
   // Same-page anchor changes must not move or remount a draft.
   const [affiliationFirst] = useState(() => location.hash === '#research-affiliation')
-  const pendingAffiliation = useRef(affiliationFirst)
+  const pendingAnchor = useRef(location.hash)
   useEffect(() => {
-    if (!pendingAffiliation.current || account.checkingSession || !session) return
-    pendingAffiliation.current = false
-    if (location.hash !== '#research-affiliation') return
-    const target = document.getElementById(session.user ? 'research-affiliation' : 'nyxid-sign-in')
+    const anchor = pendingAnchor.current
+    if (account.checkingSession || !session || !anchor) return
+    pendingAnchor.current = ''
+    if (location.hash !== anchor || (anchor !== '#research-affiliation' && anchor !== '#paper-preferences')) return
+    const target = document.getElementById(session.user ? anchor.slice(1) : 'nyxid-sign-in')
     target?.focus({ preventScroll: true })
     target?.scrollIntoView({ block: 'center' })
   }, [session, account.checkingSession])

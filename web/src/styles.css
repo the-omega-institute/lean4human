@@ -236,6 +236,21 @@ button, a { touch-action: manipulation; }
   white-space: normal;
 }
 .account-body :is(a, button) svg { flex: none; }
+#paper-preferences { scroll-margin-top: 6rem; }
+.paper-preferences { gap: 12px; }
+.paper-preferences fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.paper-preferences legend, .paper-field { padding: 0; font-weight: 600; }
+.paper-field { display: grid; gap: 6px; width: min(100%, 32rem); }
+.paper-field input {
+  min-width: 0; min-height: 44px; padding: 8px 10px; background: var(--panel-raised); color: var(--fg);
+  border: 1px solid var(--line); border-radius: 4px; font-size: 1rem; font-weight: 400;
+}
+.paper-field input[aria-invalid="true"] { border-color: var(--danger); }
+.paper-options { display: flex; flex-wrap: wrap; gap: 0 18px; }
+.paper-options label { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; min-height: 44px; cursor: pointer; }
+.paper-options input { margin: 0; width: 1rem; height: 1rem; }
+.paper-options label:has(:disabled) { color: var(--muted); cursor: default; }
+.paper-preferences p[role="status"] { color: var(--positive); }
 .ranking-switch {
   display: inline-flex; align-items: center; gap: 8px; min-height: 44px; max-width: 100%;
   margin-top: 4px; padding: 0; border: 0; background: none; color: var(--fg); font-weight: 600; text-align: start;

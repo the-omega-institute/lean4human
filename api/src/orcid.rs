@@ -103,8 +103,8 @@ pub(crate) fn routes() -> Router<App> {
         .route(CALLBACK, get(callback).head(|| async { METHOD }))
 }
 
-// verus-boundary 90a3770b0fa66e457733285dc39425917891ba5bc8e80b0af528f6cce18dd33f Rejects non-browser credential headers via channel and opens the issuer-bound session with the expected subject check.
-fn browser_session<'a>(
+// verus-boundary cb6a9fbb459d80ed536f9d1d92cdb3cf85b4095a990ccf36bace35ff479e8f8a Rejects non-browser credential headers via channel and opens the issuer-bound session with the expected subject check.
+pub(crate) fn browser_session<'a>(
     app: &'a App,
     headers: &HeaderMap,
 ) -> Result<(&'a Browser, VerifiedBrowserSession)> {
