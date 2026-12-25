@@ -131,6 +131,15 @@ test('single-problem writing names a proposed first author and selects one expli
   }
 })
 
+test('Auto keeps the research contribution separate from resources and the AI method', () => {
+  for (const copy of [en, zh]) {
+    const { text } = buildGoalPrompt(buildAgentParticipationPrompt('research'), copy)
+    assert.match(text, /作者贡献.*发起.*方法.*AI 算力|author contributions.*initiated.*methods.*AI compute/i)
+    assert.match(text, /不得虚构.*指导.*审阅|never invent.*supervision.*review/i)
+    assert.doesNotMatch(text, /提供 AI 算力等贡献|contributions such as .*providing AI compute/i)
+  }
+})
+
 test('personal task preferences never transfer account data or change who may publish', () => {
   for (const copy of [en, zh]) {
     for (const orcidSource of ['manual', 'linked', 'none'] as const) {

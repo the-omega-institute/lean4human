@@ -5,7 +5,7 @@ export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as con
 export type AgentPromptMode = (typeof agentPromptModes)[number]
 const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
 // All steps of a copied paper task must use the same installed skill revision.
-const topicSkills = agentSkillsRepository + '/blob/8299beb8b1aafae7ac909aba8e9b1d7c1b1dd6da/skills/'
+const topicSkills = agentSkillsRepository + '/blob/0345d856fad3ad80aba88308234b7b545b78f3fa/skills/'
 const autoSkillSource = topicSkills + 'lean4human-auto/SKILL.md'
 const topicPaperProve = topicSkills + 'lean4human-prove/SKILL.md#submit-a-topic-paper'
 const paperSkillSource = topicSkills + 'lean4human-pr-paper/SKILL.md'
