@@ -436,12 +436,13 @@ impl Reader<'_> {
         })
     }
 
-    // verus-boundary a58efe513835f622916be74596971dcef1f7c07fd18233a30f921f29795652d4 Bind the GitHub merge and first parent via paper_merge and compare immutable file responses across template upgrades.
+    // verus-boundary 175e54564d41101924564fb72ed114bce59c87f9ca89f52d51de5202678b021f Bind the GitHub merge and first parent via paper_merge and compare immutable file responses across template upgrades.
     async fn merged_note(&self, version: &Version) -> Result<Vec<u8>> {
         let commit = &version.commit;
-        let path = format!("/commits/{commit}");
+        let path = format!("/commits/{commit}?per_page=100&page=");
+        let first_page = format!("{path}1");
         let (merge, on_main, tex) = tokio::try_join!(
-            self.json(&path),
+            self.json(&first_page),
             self.ancestor(commit, &version.main),
             self.note(commit)
         )?;
@@ -454,11 +455,29 @@ impl Reader<'_> {
             .ok_or(MISSING)?;
         let files = merge["files"].as_array().ok_or(MISSING)?;
         let first = *commit == self.topic.first;
+        let changed = |file: &Value| {
+            file["filename"] == NOTE
+                && matches!(file["status"].as_str(), Some("added" | "modified"))
+        };
+        let mut changed_note = files.iter().any(changed);
+        // A first solution can contain 512 helpers, Solution.lean and the note.
+        // A supplement must fit on page one with exactly one changed file.
+        if first && files.len() == 100 && !changed_note {
+            for page in 2..=6 {
+                let next = self.json(&format!("{path}{page}")).await?;
+                if next["sha"] != *commit || next["parents"] != merge["parents"] {
+                    return Err(MISSING);
+                }
+                let more = next["files"].as_array().ok_or(MISSING)?;
+                changed_note = more.iter().any(changed);
+                if changed_note || more.len() < 100 {
+                    break;
+                }
+            }
+        }
         if !policy::paper_merge(
             merge["sha"] == *commit && head["sha"].as_str().is_some_and(proofs::sha),
-            files.iter().any(|f| {
-                f["filename"] == NOTE && matches!(f["status"].as_str(), Some("added" | "modified"))
-            }),
+            changed_note,
             on_main,
             first,
             head["sha"] == self.topic.proof,
