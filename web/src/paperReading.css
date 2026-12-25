@@ -20,12 +20,10 @@
 .reading-spread > aside { display: flex; flex-direction: column; }
 .reading-source { font: 1.125rem/1.8 Georgia, 'Songti SC', 'Noto Serif CJK SC', serif; white-space: pre-wrap; }
 .reading-equation { display: flex; flex-wrap: wrap; align-items: center; }
-.reading-equation > [data-cited] { flex: 1; min-width: 0; }
+.reading-equation > span { flex: 1; min-width: 0; }
 .reading-equation > .reading-inline { flex-basis: 100%; }
 .reading-source .katex { font-size: 1.08em; }
 .reading-source .katex-display { margin-block: .5rem; }
-.reading-source [data-cited] { text-decoration: underline; text-decoration-color: var(--gold-border); text-underline-offset: .2em; }
-.reading-equation [data-cited] { text-decoration: none; }
 .reading-source [data-active] { background-color: color-mix(in srgb, var(--text-accent) 19%, transparent); }
 .reading-inline { display: none; }
 .reading-desk .reading-marker, .reading-file .reading-marker {
@@ -34,6 +32,7 @@
   padding-inline: .25rem; scroll-margin-block: 10rem;
 }
 .reading-source .reading-marker { margin-inline: .25rem; vertical-align: .28em; }
+.reading-marker:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
 .reading-marker:hover, .reading-marker[aria-pressed=true], [data-active] > .reading-marker { background: var(--text-accent); color: var(--bg); }
 .reading-note {
   display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .65rem; font: .85rem/1.45 var(--heading-font);

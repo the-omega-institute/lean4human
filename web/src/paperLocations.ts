@@ -107,7 +107,15 @@ export function excerpt(raw: string, range: z.infer<typeof span>) {
   return decode.decode(bytes.subarray(range.start,range.end))
 }
 
-export function fragments(text: string, locations: ReadingLocation[]) {
+export function textReading(text: string, locations: ReadingLocation[]) {
+  let parts
+  try { parts = fragments(text, locations) } catch { parts = null }
+  // A nested passage ends before its parent. The sidebar must follow the markers.
+  const notes = parts?.flatMap(part => part.markers) ?? locations.filter(row => row.text)
+  return { parts, notes }
+}
+
+function fragments(text: string, locations: ReadingLocation[]) {
   const bytes = utf8.encode(text)
   const starts = new Map<number, ReadingLocation[]>()
   const ends = new Map<number, ReadingLocation[]>()
