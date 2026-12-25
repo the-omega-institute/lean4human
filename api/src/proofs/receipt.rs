@@ -560,7 +560,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary 085d32df0b142bac742ab9d88b46fd25ed331c90922721337e1d506cd4e2e6d0 Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
+    // verus-boundary 5eb2e4b178625645b815f65ab0f7aac00e35cca1bc68df6fb0eaca4c48393cac Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -666,7 +666,7 @@ impl Attempt<'_> {
             // The v1 contributor is the PR writer. Only the verified checker
             // and the immutable base/head diff can distinguish a recheck.
             let identity = &evidence.identity;
-            if identity.harness_revision == "2013bfc6f06d0a547d796402183209880f496026"
+            if migration_checker(&identity.harness_revision) == policy::Checker::SolutionPaper
                 && identity.base != self.registration.baseline_sha
             {
                 let comparison: Value = json(access.request(
@@ -3610,7 +3610,7 @@ fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     Ok((plan, receipt, hash(&log)))
 }
 
-// verus-boundary 49620d57df560b840ae489ec27481bd2a0d7b7a1bb92437ca19ae478613cd335 Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
+// verus-boundary 791f21d31bd2c2ced006912ae7bd039c1ef366b6766c726222f5f10c56f5c6ad Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
 fn check_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -3684,7 +3684,9 @@ fn check_archive(
     let comparison = &receipt.comparison;
     let compiler_only = matches!(
         migration_checker(&identity.harness_revision),
-        policy::Checker::Compiler | policy::Checker::SerializedPublisher
+        policy::Checker::Compiler
+            | policy::Checker::SerializedPublisher
+            | policy::Checker::SolutionPaper
     );
     if receipt.schema != SCHEMA
         || !policy::kernel_evidence(policy::KernelReceipt {
@@ -3958,6 +3960,10 @@ mod availability_tests {
             );
             assert_eq!(
                 check(&compiled, crate::provisioning::SERIALIZED_PUBLISHER),
+                Ok(())
+            );
+            assert_eq!(
+                check(&compiled, crate::provisioning::SOLUTION_PAPER_CHECKER),
                 Ok(())
             );
             assert_eq!(check(&jobs, CHECKER), Err(UPLOAD_UNAVAILABLE));

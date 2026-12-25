@@ -776,6 +776,12 @@ fn compiler_evidence_requires_the_registered_workflow_and_allowed_axioms() {
         assert_eq!(check(&plan, &receipt), rejected);
         receipt["receipt"]["axioms"] = json!(["propext"]);
         assert_eq!(check(&plan, &receipt), Ok(verdict));
+        let mut previous = plan.clone();
+        let mut prior_receipt = receipt.clone();
+        previous["identity"]["harness_revision"] = json!(crate::provisioning::SERIALIZED_PUBLISHER);
+        assert_eq!(check(&previous, &receipt), Err("receipt_identity_mismatch"));
+        prior_receipt["identity"] = previous["identity"].clone();
+        assert_eq!(check(&previous, &prior_receipt), Ok(verdict));
         for field in ["lean_kernel", "sandboxed"] {
             let mut altered = receipt.clone();
             altered["comparison"][field] = json!(true);
@@ -1010,6 +1016,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
             SIX_HOUR_PROOF_CHECKER,
             crate::provisioning::COMPILER_CHECKER,
             publisher,
+            crate::provisioning::SOLUTION_PAPER_CHECKER,
         ] {
             if !upgrades.contains(&(base, wrong)) {
                 let mut other = candidate.clone();
@@ -1268,6 +1275,11 @@ fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
 fn fork_precheck_upgrade_follows_the_verified_topic_history() {
     let compiled = crate::provisioning::COMPILER_CHECKER;
     let publisher = crate::provisioning::SERIALIZED_PUBLISHER;
+    let paper = crate::provisioning::SOLUTION_PAPER_CHECKER;
+    let same = doc! {"checkerRevision":paper,"nextCheckerRevision":paper,"bookTemplateRevision":"b".repeat(40)};
+    assert_eq!(next_policy_upgrade(Some(paper), &same), Ok(paper));
+    let legacy = doc! {"checkerRevision":publisher, "nextCheckerRevision":paper};
+    assert_eq!(next_policy_upgrade(None, &legacy), Err(OWNER_UNVERIFIED));
     let template = doc! {"checkerRevision": compiled, "nextCheckerRevision": compiled, "bookTemplateRevision": "a".repeat(40)};
     assert_eq!(next_policy_upgrade(None, &template), Ok(compiled));
     let upgraded = doc! {"checkerRevision":compiled,"nextCheckerRevision":publisher};

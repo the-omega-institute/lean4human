@@ -652,6 +652,7 @@ pub enum Checker {
     SixHourProof,
     Compiler,
     SerializedPublisher,
+    SolutionPaper,
     Unknown,
 }
 
@@ -705,6 +706,7 @@ pub fn upgrade_base(checker: Checker) -> bool {
         (result matches Some(Checker::SixHourProof)) <==> (next matches Some(Checker::SixHourProof)) && (((prior.is_none() || prior matches Some(Checker::SharedImage)) && (base matches Checker::SharedImage)) || (prior.is_none() && (base matches Checker::ReceiptIndex))),
         (result matches Some(Checker::SerializedPublisher)) <==> (prior.is_none() || prior matches Some(Checker::Compiler)) && (base matches Checker::Compiler) && (next matches Some(Checker::SerializedPublisher)),
         !(result matches Some(Checker::Compiler)),
+        !(result matches Some(Checker::SolutionPaper)),
         !(result matches Some(Checker::ReceiptIndex)),
         !(result matches Some(Checker::Publication)),
         !(result matches Some(Checker::Unknown)),
@@ -1392,7 +1394,7 @@ pub fn maintenance_source(registered: bool, migration: bool, requested: bool) ->
 
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == ((checker == Checker::OriginalEvent || checker == Checker::Publication || checker == Checker::SixHourProof
-        || checker == Checker::Compiler || checker == Checker::SerializedPublisher)
+        || checker == Checker::Compiler || checker == Checker::SerializedPublisher || checker == Checker::SolutionPaper)
         && release_valid && next_matches && prior_matches)
 ))]
 pub fn managed_template_receipt(
@@ -1404,7 +1406,10 @@ pub fn managed_template_receipt(
     // Explicit template requests were verified against the official tree.
     // Reading their receipts does not opt these revisions into legacy overlays.
     (managed_template_checker(checker)
-        || matches!(checker, Checker::Compiler | Checker::SerializedPublisher))
+        || matches!(
+            checker,
+            Checker::Compiler | Checker::SerializedPublisher | Checker::SolutionPaper
+        ))
         && release_valid
         && next_matches
         && prior_matches
