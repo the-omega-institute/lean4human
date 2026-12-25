@@ -579,7 +579,7 @@ async fn verified(app: &App, problem: &str, requested: Option<&str>) -> Result<(
     params(("problemId"=String,Path)),responses(
         (status=200,description="Verified paper metadata and download URLs for the latest published merge.",body=PaperMetadata),
         (status=404,description="No verified paper"),(status=503,description="Provider unavailable")))]
-// verus-boundary 5d35462afa785dd193417f355850eb978c9849adbdf684e4af3c4ec0d52fd6a7 Serialize verified version metadata with the optional Mathesis DOI looked up by both artifact hashes.
+// verus-boundary bcd668557c44356c0e54eefff5d387bea2402302111a1c9c90ee608ebac32711 Serialize verified version metadata with the optional Mathesis DOI looked up by both artifact hashes.
 pub(super) async fn metadata(
     State(app): State<App>,
     Path(problem): Path<String>,
@@ -589,6 +589,7 @@ pub(super) async fn metadata(
     paper.doi = proofs::solution_doi(
         &app.http,
         proofs::PaperOrigin {
+            problem: &topic.problem,
             repository: &paper.repository,
             id: topic.id,
             target: &paper.target_digest,

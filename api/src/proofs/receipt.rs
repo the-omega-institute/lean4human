@@ -2824,10 +2824,8 @@ fn download_host(url: &url::Url) -> bool {
     )
 }
 
-const STAGING_PROBLEM: &str = "L4H-20261225-132545-3D3F-MinimumWeightedDegreeProfileIsSubadditive";
-const STAGING_TARGET: &str = "144ff25d2286e13d6e96ef58d553db5511f3171b251d626a888f1c2d49f06739";
-
 pub(crate) struct PaperOrigin<'a> {
+    pub problem: &'a str,
     pub repository: &'a str,
     pub id: u64,
     pub target: &'a str,
@@ -2837,14 +2835,15 @@ pub(crate) struct PaperOrigin<'a> {
 }
 
 impl PaperOrigin<'_> {
-    // verus-boundary b742fc2f7616817bdeea6a384d092082183940fe0ca84471c3c02372cc255dd3 Project the saved GitHub and Lean identifiers to staging_paper before deriving the Catalog key.
+    // verus-boundary 57148a3e796e7767913ca001c836ca64ebc0f014b2ea0c8c597e7d410599b7dd Project the saved GitHub and Lean identifiers to staging_paper before deriving the Catalog key.
     fn work(&self) -> Option<String> {
         let key = match self.repository.strip_prefix("lean4human/") {
             Some(problem) => problem,
             None if policy::staging_paper(
-                self.repository.strip_prefix("lean4human-staging/") == Some(STAGING_PROBLEM),
-                self.id == 1511405431,
-                self.target == STAGING_TARGET,
+                self.repository.strip_prefix("lean4human-staging/") == Some(self.problem)
+                    && crate::problem_ids::valid(self.problem),
+                self.id != 0,
+                self.target.len() == 64 && sha(self.target),
             ) =>
             {
                 self.repository
@@ -2925,7 +2924,7 @@ pub(crate) async fn solution_doi(
     archived_note(&record, &work, pdf, source, staging.then_some(&origin)).map(str::to_owned)
 }
 
-// verus-boundary 1d2cb9a476f7058d44388b0825f0ac5e3846070dc6b6a6b79bd60da9221ea53c Project the Mathesis edition, original proof and publication fields to paper_origin, archive_route and published_note.
+// verus-boundary 1cc93fec5fe00f0a41de27e69ffd8906d14823ca11ae03337784de5fa3ffe6a0 Project the Mathesis edition, original proof and publication fields to paper_origin, archive_route and published_note.
 fn archived_note<'a>(
     record: &'a Value,
     work: &str,
@@ -2947,18 +2946,20 @@ fn archived_note<'a>(
                 "repository_id": s.id.to_string(), "paper_commit": s.commit, "tex_sha256": s.tex
             })
     });
-    let original = staging.is_some()
-        && record["problems"].as_array().is_some_and(|problems| {
+    let original = staging.is_some_and(|s| {
+        record["problems"].as_array().is_some_and(|problems| {
             let [problem] = problems.as_slice() else {
                 return false;
             };
             let url = format!(
-                "https://just-for-staging.lean4human.org/api/v1/problems/{STAGING_PROBLEM}"
+                "https://just-for-staging.lean4human.org/api/v1/problems/{}",
+                s.problem
             );
-            problem["name"] == STAGING_PROBLEM
+            problem["name"] == s.problem
                 && problem["source"]["kind"] == "url"
                 && problem["source"]["locator"] == url
-        });
+        })
+    });
     let proof = staging.is_some_and(|s| {
         let url = format!(
             "https://github.com/{}/blob/{}/lean/proofs/proposition/Solution.lean",
