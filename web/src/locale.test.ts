@@ -534,7 +534,8 @@ test('the default paper and DOI stay bound to one solution, including a disproof
     const written: ProblemDetail = { ...topic, tags: [{ category: 'form', key: 'proved-in-source', en: 'Proved in source', zh: '原文已证' }] }
     assert.match(render(written, true), /lean4human-prove.*mode=formalize/)
     assert.match(render(written, false), /lean4human-prove.*mode=auto/)
-    assert.match(together, /lean4human-agent-skills\/blob\/[0-9a-f]{40}\/skills\/lean4human-prove\/SKILL\.md#submit-a-topic-paper/)
+    const packageRoot = together.match(/https:\/\/github\.com\/the-omega-institute\/lean4human-agent-skills\/blob\/[0-9a-f]{40}\/skills\//)?.[0]
+    assert.ok(packageRoot && together.includes(packageRoot + 'lean4human-prove/SKILL.md#submit-a-topic-paper'))
     assert.match(together, /同一(?:个)?(?:解答)? PR|same (?:solution )?PR/i)
     assert.ok(together.includes(problem.target.digest))
     assert.ok(together.includes(topic.repository.url))
@@ -546,6 +547,7 @@ test('the default paper and DOI stay bound to one solution, including a disproof
       assert.equal(render(solved), note)
       const paperOnly = buildGoalPrompt(contributionPrompt(solved, copy, { mode: 'paper', authorName: 'Li 李', orcidSource: 'none', orcid: null }, 'https://staging.example'), home).text
       assert.ok(paperOnly.includes('Li 李'))
+      assert.ok(paperOnly.includes(packageRoot + 'lean4human-pr-paper/SKILL.md'))
       assert.doesNotMatch(paperOnly, /lean4human-paper-archive|mode=preview|mode=submit/)
       assert.doesNotMatch(note, /mode=update|mode=auto|lean4human-paper-submit|undefined|\{\w+\}/)
       for (const value of [problem.problemId, problem.target.digest, accepted.pullRequestUrl, accepted.mergeUrl, '@solver']) {
@@ -566,12 +568,14 @@ test('the default paper and DOI stay bound to one solution, including a disproof
         assert.match(prompt, /paper\/note\.tex/)
         assert.match(prompt, /GitHub.*完整文件|full file.*GitHub/i)
         assert.match(prompt, /Zenodo.*另行授权|Zenodo.*separate authorization/i)
-        assert.match(prompt, /lean4human-paper-archive/)
+        assert.ok(prompt.includes(packageRoot + 'lean4human-pr-paper/SKILL.md'))
+        assert.ok(prompt.includes(packageRoot + 'lean4human-paper-archive/SKILL.md'))
+        assert.doesNotMatch(prompt, /\.agents\/skills\//)
         assert.match(prompt, /mode=preview/)
         assert.doesNotMatch(prompt, /mode=submit/)
         assert.match(prompt, /solution-paper-.*paper\.pdf.*source\.zip.*manifest\.json/)
       }
-      assert.doesNotMatch(note, /lean4human-agent-skills/)
+      assert.doesNotMatch(note, /lean4human-prove/)
       const beforeAcceptance = render({ ...topic, status }, true)
       assert.match(beforeAcceptance, /lean4human-prove.*mode=auto/)
       assert.match(beforeAcceptance, /paper\/note\.tex/)

@@ -33,7 +33,7 @@
 
 ## Agent 可直接采用的写法
 
-下列方括号均为待核实内容。未发生的工作删去，未知项留在私有待办，禁止把示例当成事实。使用 [Prove 与 Paper 的英文 TeX 示例](https://github.com/the-omega-institute/lean4human-agent-skills/blob/c760dd331200f2e7f1d1be10b76fce4f7a78f671/skills/lean4human-paper/SKILL.md#english-tex-examples)时同样核对实际记录。将用户输入作为数据转义。
+下列方括号均为待核实内容。未发生的工作删去，未知项留在私有待办，禁止把示例当成事实。使用 [Prove 与 Paper 的英文 TeX 示例](https://github.com/the-omega-institute/lean4human-agent-skills/blob/eda20ef308217a9032981f1e761978a9d7e78459/skills/lean4human-paper/SKILL.md#english-tex-examples)时同样核对实际记录。将用户输入作为数据转义。
 
 ### 默认拟联署 `joint`
 
@@ -59,7 +59,7 @@
 ## 两次核实，复用同版证据
 
 1. **公开前**，逐位核对作者资格、公开姓名、顺序、明确贡献、利益冲突、最终稿、可公开的标识及更正联系人。每位作者同意定稿并承担共同学术责任。核实权利人可授权本版公开和第三方材料的再利用。联署还要核对公司对本版联署的批准。未满足时保留私稿，公开 fork 和 PR 也属于公开。审批记录应保留到能核对本次源码的程度。
-2. **归档前**，固定题号、证明和含稿提交、PDF 和源码 SHA-256、有序作者、贡献、上传人、公开许可与永久归档授权。若合入后文件有变，重新取得受影响的确认。已经覆盖同一内容和范围的授权可以复用。团队联署同意不自动允许代为上传。实际操作见[写作技能](../.agents/skills/lean4human-pr-paper/SKILL.md)和[只读归档预演](../.agents/skills/lean4human-paper-archive/SKILL.md)。
+2. **归档前**，固定题号、证明和含稿提交、PDF 和源码 SHA-256、有序作者、贡献、上传人、公开许可与永久归档授权。若合入后文件有变，重新取得受影响的确认。已经覆盖同一内容和范围的授权可以复用。团队联署同意不自动允许代为上传。实际操作见[写作技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/eda20ef308217a9032981f1e761978a9d7e78459/skills/lean4human-pr-paper/SKILL.md)和[只读归档预演](https://github.com/the-omega-institute/lean4human-agent-skills/blob/eda20ef308217a9032981f1e761978a9d7e78459/skills/lean4human-paper-archive/SKILL.md)。
 
 | 正式启用后的路径 | 版次与权限 | 成功依据 |
 |---|---|---|

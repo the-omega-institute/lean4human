@@ -15,7 +15,9 @@ test('the archive action only previews the selected release on the originating s
     const { text, source, cmaHref } = buildGoalPrompt({ skill: 'lean4human-paper-archive', site, problem, commit }, copy)
     assert.equal(text.split('\n')[0], '/goal $lean4human-paper-archive site=' + site + ' problem=' + problem + ' commit=' + commit + ' mode=preview')
     assert.ok(text.includes(copy.agentArchivePreview))
-    assert.match(source, /\/lean4human-paper-archive\/SKILL.md$/)
+    assert.match(source, /^https:\/\/github\.com\/the-omega-institute\/lean4human-agent-skills\/blob\/[0-9a-f]{40}\/skills\/lean4human-paper-archive\/SKILL\.md$/)
+    assert.ok(text.endsWith(source))
+    assert.ok(buildGoalPrompt(buildAgentParticipationPrompt('auto', undefined, site), copy).text.includes(source))
     assert.doesNotMatch(text, /mode=submit|mode=readback/)
     assert.equal(cmaHref, undefined)
   }
@@ -50,7 +52,7 @@ test('a single proof can include a paper without enrolling the research loop or 
     for (const mode of agentPromptModes) {
       const standard = buildGoalPrompt(buildAgentParticipationPrompt(mode, { mode: 'lean' }), copy)
       const selected = buildGoalPrompt(buildAgentParticipationPrompt(mode, undefined, 'https://staging.example'), copy)
-      assert.doesNotMatch(standard.text, /lean4human-pr-paper|paper\/note\.tex|solution-paper-|Zenodo/)
+      assert.doesNotMatch(standard.text, /lean4human-pr-paper|lean4human-paper-archive|paper\/note\.tex|solution-paper-|Zenodo/)
       if (mode === 'research') {
         assert.deepEqual(selected, standard)
         continue
@@ -66,8 +68,12 @@ test('a single proof can include a paper without enrolling the research loop or 
       assert.match(selected.text, /paper\/note\.tex/)
       assert.match(selected.text, /本地.*升级|local.*upgrade/i)
       assert.doesNotMatch(selected.text, /PR 的正文里|公开在正文中|public description|Only Lean files/i)
-      assert.match(selected.text, /lean4human\/blob\/dev\/\.agents\/skills\/lean4human-pr-paper\/SKILL\.md/)
       assert.match(selected.source, /lean4human-agent-skills\/blob\/[0-9a-f]{40}\/skills\/lean4human-prove\/SKILL\.md#submit-a-topic-paper$/)
+      const directory = new URL('../', selected.source).href
+      for (const name of ['lean4human-pr-paper', 'lean4human-paper-archive']) {
+        assert.ok(selected.text.includes(directory + name + '/SKILL.md'))
+      }
+      assert.doesNotMatch(selected.text, /\.agents\/skills\//)
       assert.ok(selected.text.endsWith(selected.source))
       assert.ok(!selected.text.includes(copy.agentUpdates))
       assert.equal(selected.cmaHref, undefined)
