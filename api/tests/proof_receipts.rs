@@ -1058,6 +1058,126 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
 }
 
 #[test]
+fn staging_doi_binds_the_original_proof_and_the_exact_supplement() {
+    let repo = format!("lean4human-staging/{STAGING_PROBLEM}");
+    let mut origin = PaperOrigin {
+        repository: &repo,
+        id: 1511405431,
+        target: STAGING_TARGET,
+        proof: HEAD,
+        commit: LATER_HEAD,
+        tex: DIGEST,
+    };
+    let work = origin.work().unwrap();
+    assert_eq!(
+        work,
+        "lean4human-448bbb5351456686b6ae65f1a7f9e12ee70bc0554e34630aaace7623806c8bb8"
+    );
+    origin.id += 1;
+    assert_eq!(origin.work(), None);
+    origin.id -= 1;
+    origin.target = DIGEST;
+    assert_eq!(origin.work(), None);
+    origin.target = STAGING_TARGET;
+    origin.repository = "lean4human-staging/L4H-Another";
+    assert_eq!(origin.work(), None);
+    let production = format!("lean4human/{STAGING_PROBLEM}");
+    origin.repository = &production;
+    assert_ne!(origin.work().unwrap(), work);
+    origin.repository = &repo;
+    let pdf = hash(b"pdf");
+    let source = hash(b"zip");
+    let doi = "10.5281/zenodo.51";
+    let mut record = json!({
+        "id":work, "revision":"1", "kind":"note", "license":"CC-BY-4.0",
+        "published_on":"2026-12-25T00:00:00Z",
+        "staging":{"repository_id":"1511405431","paper_commit":LATER_HEAD,"tex_sha256":DIGEST},
+        "problems":[{"name":STAGING_PROBLEM,"source":{"kind":"url",
+            "locator":format!("https://just-for-staging.lean4human.org/api/v1/problems/{STAGING_PROBLEM}")}}],
+        "lean":{"url":format!("https://github.com/{repo}/blob/{HEAD}/lean/proofs/proposition/Solution.lean"),"revision":HEAD},
+        "pdf":{"sha256":pdf},"source":{"sha256":source},
+        "authors":[{"name":"Alex Example"}],
+        "authorship":{"authors_approved":true,"platform":"Lean4Human","project":"The Omega Institute",
+            "company":"ChronoAI Pte. Ltd.","track":"individual","archive_doi":doi,
+            "contributions":["Checked the proof."],"corresponding_author":0,"ai_use":"Lean verification"},
+        "archive":{"doi":doi,"concept_doi":"10.5281/zenodo.50"}
+    });
+    let read = |r: &Value| archived_note(r, &work, &pdf, &source, Some(&origin)).map(str::to_owned);
+    assert_eq!(read(&record).as_deref(), Some(doi));
+    for (field, value) in [
+        ("/staging/repository_id", json!("42")),
+        ("/staging/paper_commit", json!(HEAD)),
+        ("/staging/tex_sha256", json!(pdf)),
+        ("/lean/revision", json!(LATER_HEAD)),
+        (
+            "/lean/url",
+            json!(format!(
+                "https://github.com/{production}/blob/{HEAD}/lean/proofs/proposition/Solution.lean"
+            )),
+        ),
+        (
+            "/problems/0/source/locator",
+            json!(format!(
+                "https://lean4human.org/api/v1/problems/{STAGING_PROBLEM}"
+            )),
+        ),
+        ("/archive/concept_doi", json!(doi)),
+        ("/authorship/authors_approved", json!(false)),
+        ("/authors", json!([])),
+        ("/authors/0/name", json!("The Omega Institute")),
+        ("/authorship/contributions", json!([])),
+        ("/authorship/corresponding_author", json!(1)),
+    ] {
+        let mut wrong = record.clone();
+        *wrong.pointer_mut(field).unwrap() = value;
+        assert_eq!(read(&wrong), None, "{field}");
+    }
+    let mut extra = record.clone();
+    extra["staging"]["host"] = json!("example.org");
+    assert_eq!(read(&extra), None);
+    record["authorship"]
+        .as_object_mut()
+        .unwrap()
+        .remove("archive_doi");
+    record["authorship"]["track"] = json!("joint");
+    record["authorship"]["company_approval"] = json!(BASE);
+    record["resolution_archive"] = json!({"marker":"lean4human-staging-zenodo-v1",
+        "version":1,"authorized_at":record["published_on"],"pdf_sha256":pdf,"source_sha256":source});
+    assert_eq!(read(&record), None);
+    record["authors"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"The Omega Institute",
+        "affiliation":"A project of ChronoAI Pte. Ltd., Singapore"}));
+    record["authorship"]["contributions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Derived the bound."));
+    assert_eq!(read(&record).as_deref(), Some(doi));
+    for (field, value) in [
+        ("/authors/1/affiliation", json!("Another organization")),
+        ("/authorship/corresponding_author", json!(1)),
+        (
+            "/authors/1",
+            json!({"name":"The Omega Institute",
+            "affiliation":"A project of ChronoAI Pte. Ltd., Singapore","orcid":"0000-0002-1825-0097"}),
+        ),
+    ] {
+        let mut wrong = record.clone();
+        *wrong.pointer_mut(field).unwrap() = value;
+        assert_eq!(read(&wrong), None, "{field}");
+    }
+    let mut pending = record.clone();
+    pending.as_object_mut().unwrap().remove("archive");
+    assert_eq!(read(&pending), None);
+    let mut legacy = record.clone();
+    legacy.as_object_mut().unwrap().remove("authorship");
+    assert_eq!(read(&legacy), None);
+    record["resolution_archive"]["marker"] = json!("lean4human-zenodo-v1");
+    assert_eq!(read(&record), None);
+}
+
+#[test]
 fn only_show_the_verified_mathesis_version_of_this_release() {
     let work = "lean4human-53aeabca04060aed8341b5e6c2580b012472435f6d4f5eba6bd7ae13b3646ea0";
     let pdf = hash(b"verified PDF");
@@ -1071,7 +1191,7 @@ fn only_show_the_verified_mathesis_version_of_this_release() {
         "resolution_archive":{"marker":"lean4human-zenodo-v1", "version":1,
             "authorized_at":"2026-12-22T08:18:52Z","pdf_sha256":pdf,"source_sha256":source}
     });
-    assert_eq!(archived_note(&record, work, &pdf, &source), Some(doi));
+    assert_eq!(archived_note(&record, work, &pdf, &source, None), Some(doi));
     let mut individual = record.clone();
     individual
         .as_object_mut()
@@ -1083,7 +1203,10 @@ fn only_show_the_verified_mathesis_version_of_this_release() {
         "contributions":["Designed the study and reviewed the final proof."],
         "corresponding_author":0, "ai_use":"Agent selected a problem and wrote the first draft."
     });
-    assert_eq!(archived_note(&individual, work, &pdf, &source), Some(doi));
+    assert_eq!(
+        archived_note(&individual, work, &pdf, &source, None),
+        Some(doi)
+    );
     let mut joint = record.clone();
     joint["authorship"] = individual["authorship"].clone();
     joint["authorship"]
@@ -1096,7 +1219,11 @@ fn only_show_the_verified_mathesis_version_of_this_release() {
         "Designed the study and reviewed the final proof.",
         "Team developed the reduction."
     ]);
-    assert_eq!(archived_note(&joint, work, &pdf, &source), Some(doi));
+    assert_eq!(archived_note(&joint, work, &pdf, &source, None), Some(doi));
+    let mut mixed = joint.clone();
+    mixed["staging"] =
+        json!({"repository_id":"1511405431","paper_commit":HEAD,"tex_sha256":DIGEST});
+    assert_eq!(archived_note(&mixed, work, &pdf, &source, None), None);
     for (valid, field, replacement) in [
         (&individual, "track", json!("joint")),
         (&individual, "archive_doi", json!("10.5281/zenodo.777")),
@@ -1108,7 +1235,11 @@ fn only_show_the_verified_mathesis_version_of_this_release() {
     ] {
         let mut wrong = valid.clone();
         wrong["authorship"][field] = replacement;
-        assert_eq!(archived_note(&wrong, work, &pdf, &source), None, "{field}");
+        assert_eq!(
+            archived_note(&wrong, work, &pdf, &source, None),
+            None,
+            "{field}"
+        );
     }
     for valid in [&individual, &joint] {
         for pointer in [
@@ -1123,14 +1254,14 @@ fn only_show_the_verified_mathesis_version_of_this_release() {
             let mut wrong = valid.clone();
             *wrong.pointer_mut(pointer).unwrap() = Value::Null;
             assert_eq!(
-                archived_note(&wrong, work, &pdf, &source),
+                archived_note(&wrong, work, &pdf, &source, None),
                 None,
                 "{pointer}"
             );
         }
     }
     individual["resolution_archive"] = record["resolution_archive"].clone();
-    assert_eq!(archived_note(&individual, work, &pdf, &source), None);
+    assert_eq!(archived_note(&individual, work, &pdf, &source, None), None);
     for (field, replacement) in [
         ("/id", json!("another")),
         ("/kind", json!("article")),
@@ -1150,7 +1281,11 @@ fn only_show_the_verified_mathesis_version_of_this_release() {
     ] {
         let mut wrong = record.clone();
         *wrong.pointer_mut(field).unwrap() = replacement;
-        assert_eq!(archived_note(&wrong, work, &pdf, &source), None, "{field}");
+        assert_eq!(
+            archived_note(&wrong, work, &pdf, &source, None),
+            None,
+            "{field}"
+        );
     }
 }
 

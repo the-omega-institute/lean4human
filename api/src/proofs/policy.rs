@@ -5,6 +5,30 @@
 #[cfg(verus_keep_ghost)]
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
+/// A development topic cannot claim the production identity of the same name.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (repository && id && target)
+))]
+pub fn staging_paper(repository: bool, id: bool, target: bool) -> bool {
+    repository && id && target
+}
+
+/// Require the exact trusted edition and its original proof for the one
+/// staging import. Legacy receipts are confined to production.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (staging == tagged && (!staging || (binding && source && proof && authorship)))
+))]
+pub fn paper_origin(
+    staging: bool,
+    tagged: bool,
+    binding: bool,
+    source: bool,
+    proof: bool,
+    authorship: bool,
+) -> bool {
+    staging == tagged && (!staging || (binding && source && proof && authorship))
+}
+
 /// The Catalog certifies authorship to Mathesis. For old editions, retain the
 /// original archive marker. An author's own deposit must have no such marker.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures

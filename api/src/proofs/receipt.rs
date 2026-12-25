@@ -2824,20 +2824,94 @@ fn download_host(url: &url::Url) -> bool {
     )
 }
 
-/// Mathesis independently checks the published Zenodo record before adding
-/// archive.doi. Its absence never blocks delivery of a verified GitHub release.
-// verus-boundary 1ef6c4057b748279e7c9ab3bf5f5ea8974411d7eebeb19b99396c939c8563e61 Reads bounded public Mathesis metadata under the SHA-256 of the registered production topic ID.
+const STAGING_PROBLEM: &str = "L4H-20261225-132545-3D3F-MinimumWeightedDegreeProfileIsSubadditive";
+const STAGING_TARGET: &str = "144ff25d2286e13d6e96ef58d553db5511f3171b251d626a888f1c2d49f06739";
+
+pub(crate) struct PaperOrigin<'a> {
+    pub repository: &'a str,
+    pub id: u64,
+    pub target: &'a str,
+    pub proof: &'a str,
+    pub commit: &'a str,
+    pub tex: &'a str,
+}
+
+impl PaperOrigin<'_> {
+    // verus-boundary b742fc2f7616817bdeea6a384d092082183940fe0ca84471c3c02372cc255dd3 Project the saved GitHub and Lean identifiers to staging_paper before deriving the Catalog key.
+    fn work(&self) -> Option<String> {
+        let key = match self.repository.strip_prefix("lean4human/") {
+            Some(problem) => problem,
+            None if policy::staging_paper(
+                self.repository.strip_prefix("lean4human-staging/") == Some(STAGING_PROBLEM),
+                self.id == 1511405431,
+                self.target == STAGING_TARGET,
+            ) =>
+            {
+                self.repository
+            }
+            None => return None,
+        };
+        Some(format!("lean4human-{}", hash(key.as_bytes())))
+    }
+}
+
+// verus-boundary 323df10e0e2812a4edd507a51b817bd5f22a11798398b4cd6d07d6badec9c31d Check the public byline shape for paper_origin. Catalog verifies contributor identities, contributions and permissions.
+fn staging_byline(record: &Value) -> bool {
+    let credit = &record["authorship"];
+    let (Some(authors), Some(contributions), Some(contact)) = (
+        record["authors"].as_array(),
+        credit["contributions"].as_array(),
+        credit["corresponding_author"].as_u64(),
+    ) else {
+        return false;
+    };
+    let people = match credit["track"].as_str() {
+        Some("joint") => {
+            let Some((team, people)) = authors.split_last() else {
+                return false;
+            };
+            if team
+                != &json!({"name":"The Omega Institute",
+                "affiliation":"A project of ChronoAI Pte. Ltd., Singapore"})
+            {
+                return false;
+            }
+            people
+        }
+        Some("individual") => authors.as_slice(),
+        _ => return false,
+    };
+    let present = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+    contact < people.len() as u64
+        && contributions.len() == authors.len()
+        && contributions.iter().all(present)
+        && present(&credit["ai_use"])
+        && people.iter().all(|p| {
+            p["name"].as_str().is_some_and(|s| {
+                let name = s.trim();
+                !name.is_empty()
+                    && !["Lean4Human", "The Omega Institute", "ChronoAI Pte. Ltd."]
+                        .iter()
+                        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+            })
+        })
+}
+
+/// The portal never requests a deposit. The fixed Mathesis origin is trusted
+/// for publication, authorization and verification of the Zenodo files.
+// verus-boundary 20cabb40f58913b19138becf6b8d4ffe6ba3746bc195aeab6017ea4607d62c57 Read bounded, anonymous Mathesis metadata only for an eligible work and delegate verification to archived_note.
 pub(crate) async fn solution_doi(
     http: &reqwest::Client,
-    repository: &str,
+    origin: PaperOrigin<'_>,
     pdf: &str,
     source: &str,
 ) -> Option<String> {
-    let problem = repository.strip_prefix("lean4human/")?;
-    let work = format!("lean4human-{}", hash(problem.as_bytes()));
+    let work = origin.work()?;
+    let staging = origin.repository.starts_with("lean4human-staging/");
+    let query = if staging { "?version=1" } else { "" };
     let response = http
         .get(format!(
-            "https://mathesis-omega-research.apps.chrono-ai.fun/api/v1/collected-papers/{work}"
+            "https://mathesis-omega-research.apps.chrono-ai.fun/api/v1/collected-papers/{work}{query}"
         ))
         .timeout(std::time::Duration::from_secs(2))
         .send()
@@ -2848,14 +2922,60 @@ pub(crate) async fn solution_doi(
     }
     let bytes = read_bounded(response, MAX_JSON).await.ok()?;
     let record: Value = serde_json::from_slice(&bytes).ok()?;
-    archived_note(&record, &work, pdf, source).map(str::to_owned)
+    archived_note(&record, &work, pdf, source, staging.then_some(&origin)).map(str::to_owned)
 }
 
-// verus-boundary 19b2810800cd88543ff9e2cafd76a1f2acfdfb9c944aec5f3d9de9da8bab0ed0 Projects trusted Mathesis edition, archive and authorship fields to archive_route and published_note for both verified asset hashes.
-fn archived_note<'a>(record: &'a Value, work: &str, pdf: &str, source: &str) -> Option<&'a str> {
+// verus-boundary 1d2cb9a476f7058d44388b0825f0ac5e3846070dc6b6a6b79bd60da9221ea53c Project the Mathesis edition, original proof and publication fields to paper_origin, archive_route and published_note.
+fn archived_note<'a>(
+    record: &'a Value,
+    work: &str,
+    pdf: &str,
+    source: &str,
+    staging: Option<&PaperOrigin<'_>>,
+) -> Option<&'a str> {
     let authorization = &record["resolution_archive"];
     let doi = record["archive"]["doi"].as_str()?;
     let authorship = &record["authorship"];
+    let marker = if staging.is_some() {
+        "lean4human-staging-zenodo-v1"
+    } else {
+        "lean4human-zenodo-v1"
+    };
+    let binding = staging.is_some_and(|s| {
+        record["staging"]
+            == json!({
+                "repository_id": s.id.to_string(), "paper_commit": s.commit, "tex_sha256": s.tex
+            })
+    });
+    let original = staging.is_some()
+        && record["problems"].as_array().is_some_and(|problems| {
+            let [problem] = problems.as_slice() else {
+                return false;
+            };
+            let url = format!(
+                "https://just-for-staging.lean4human.org/api/v1/problems/{STAGING_PROBLEM}"
+            );
+            problem["name"] == STAGING_PROBLEM
+                && problem["source"]["kind"] == "url"
+                && problem["source"]["locator"] == url
+        });
+    let proof = staging.is_some_and(|s| {
+        let url = format!(
+            "https://github.com/{}/blob/{}/lean/proofs/proposition/Solution.lean",
+            s.repository, s.proof
+        );
+        record["lean"]["revision"] == s.proof && record["lean"]["url"] == url
+    });
+    if !policy::paper_origin(
+        staging.is_some(),
+        record.get("staging").is_some(),
+        binding,
+        original,
+        proof,
+        staging.is_some() && staging_byline(record),
+    ) {
+        return None;
+    }
     let route = policy::archive_route(
         record.get("authorship").is_none(),
         authorship["authors_approved"] == true
@@ -2871,7 +2991,7 @@ fn archived_note<'a>(record: &'a Value, work: &str, pdf: &str, source: &str) -> 
             && authorship["company_approval"]
                 .as_str()
                 .is_some_and(|id| id.len() == 40 && sha(id)),
-        authorization["marker"] == "lean4human-zenodo-v1"
+        authorization["marker"] == marker
             && authorization["version"] == 1
             && record["published_on"] == authorization["authorized_at"]
             && authorization["pdf_sha256"] == pdf
