@@ -47,17 +47,19 @@ test('each home goal names the skill, scopes the work and checks stable releases
   }
 })
 
-test('a single proof can include a paper without enrolling the research loop or changing its target mode', () => {
+test('home paper settings follow actual proofs while preserving continuous and single-task scope', () => {
   for (const copy of [en, zh]) {
     for (const mode of agentPromptModes) {
       const standard = buildGoalPrompt(buildAgentParticipationPrompt(mode, { mode: 'lean' }), copy)
       const selected = buildGoalPrompt(buildAgentParticipationPrompt(mode, undefined, 'https://staging.example'), copy)
       assert.doesNotMatch(standard.text, /lean4human-pr-paper|lean4human-paper-archive|paper\/note\.tex|solution-paper-|Zenodo/)
       if (mode === 'research') {
-        assert.deepEqual(selected, standard)
-        continue
-      }
-      assert.ok(selected.text.includes('mode=' + mode))
+        assert.equal(selected.text.split('\n')[0], standard.text.split('\n')[0])
+        assert.match(selected.text, /每道.*核验.*清单|each problem.*review.*inventor/i)
+        assert.ok(selected.text.includes(copy.agentProblemSearch))
+        assert.ok(selected.text.includes(copy.agentTaskTerms))
+        assert.equal(selected.cmaHref, standard.cmaHref)
+      } else assert.ok(selected.text.includes('mode=' + mode))
       assert.match(selected.text, /lean4human-paper-archive/)
       assert.match(selected.text, /mode=preview/)
       assert.doesNotMatch(selected.text, /mode=submit/)
@@ -68,15 +70,17 @@ test('a single proof can include a paper without enrolling the research loop or 
       assert.match(selected.text, /paper\/note\.tex/)
       assert.match(selected.text, /本地.*升级|local.*upgrade/i)
       assert.doesNotMatch(selected.text, /PR 的正文里|公开在正文中|public description|Only Lean files/i)
-      assert.match(selected.source, /lean4human-agent-skills\/blob\/[0-9a-f]{40}\/skills\/lean4human-prove\/SKILL\.md#submit-a-topic-paper$/)
+      assert.match(selected.source, /lean4human-agent-skills\/blob\/[0-9a-f]{40}\/skills\/lean4human-(?:prove\/SKILL\.md#submit-a-topic-paper|auto\/SKILL\.md)$/)
       const directory = new URL('../', selected.source).href
+      assert.ok(selected.text.includes(directory + 'lean4human-prove/SKILL.md#submit-a-topic-paper'))
+      assert.equal(selected.source.endsWith('lean4human-auto/SKILL.md'), mode === 'research')
       for (const name of ['lean4human-pr-paper', 'lean4human-paper-archive']) {
         assert.ok(selected.text.includes(directory + name + '/SKILL.md'))
       }
       assert.doesNotMatch(selected.text, /\.agents\/skills\//)
       assert.ok(selected.text.endsWith(selected.source))
       assert.ok(!selected.text.includes(copy.agentUpdates))
-      assert.equal(selected.cmaHref, undefined)
+      if (mode !== 'research') assert.equal(selected.cmaHref, undefined)
     }
   }
 })
@@ -105,7 +109,13 @@ test('single-problem writing names a proposed first author and selects one expli
         assert.match(text, /第一作者|first author/i)
         assert.match(text, /The Omega Institute/)
         assert.match(text, /ChronoAI Pte\. Ltd\./)
-        assert.match(text, /仅在工具实际选题时|only if the tool selected/i)
+        assert.match(text, /工具实际选题|tool selected/i)
+        assert.ok(text.includes(copy.agentTaskTerms))
+        assert.match(text, /不重复询问|without asking again/i)
+        assert.match(text, /AI 算力|AI compute/i)
+        assert.match(text, /仅记录.*讨论|only record.*discussion/i)
+        assert.match(text, /全自动|fully automated/i)
+        assert.match(text, /docs\/layer-mathesis\/manuscript\/note\.tex/)
         assert.doesNotMatch(text, /委托|commissioning|user chose this problem|用户自己选定了本题/i)
         assert.doesNotMatch(text, /mode=submit|compute_support/)
         if (authorship === 'individual') assert.match(text, /个人账号|personal account/i)
@@ -116,6 +126,7 @@ test('single-problem writing names a proposed first author and selects one expli
     for (const goal of ['research', 'auto'] as const) {
       const plain = buildGoalPrompt(buildAgentParticipationPrompt(goal, { mode: 'lean' }), copy)
       assert.doesNotMatch(plain.text, /authorship=|The Omega Institute|ChronoAI Pte/)
+      assert.ok(!plain.text.includes(copy.agentTaskTerms))
     }
   }
 })
@@ -129,13 +140,19 @@ test('personal task preferences never transfer account data or change who may pu
       for (const mode of ['lean', 'paper', 'doi'] as const) {
         const options = { ...preferences, mode }
         const { text } = buildGoalPrompt(buildAgentParticipationPrompt('open', options), copy)
-        const loop = buildGoalPrompt(buildAgentParticipationPrompt('research', options), copy).text
-        for (const plain of mode === 'lean' ? [text, loop] : [loop]) {
+        const loop = buildGoalPrompt(buildAgentParticipationPrompt('research', options), copy)
+        const bare = buildGoalPrompt({ skill: 'lean4human-auto', goal: 'research' }, copy)
+        assert.equal(loop.cmaHref, bare.cmaHref)
+        assert.doesNotMatch(loop.text, /private-key|9746/)
+        for (const plain of mode === 'lean' ? [text, loop.text, bare.text] : [bare.text]) {
           assert.doesNotMatch(plain, /León|1825-0097|authorName|lean4human-paper-archive|paper\/note\.tex/)
         }
         assert.doesNotMatch(text, /private-key|9746/)
         if (mode === 'lean') continue
-        assert.ok(text.split('\n').includes(JSON.stringify({ authorName, orcidSource, orcid })))
+        for (const prompt of [text, loop.text]) {
+          assert.ok(prompt.split('\n').includes(JSON.stringify({ authorName, orcidSource, orcid })))
+          assert.equal(prompt.includes('mode=preview'), mode === 'doi')
+        }
         assert.match(text, /ORCID/)
         if (mode === 'paper') assert.doesNotMatch(text, /mode=preview|mode=submit|lean4human-paper-archive/)
         else {

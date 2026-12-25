@@ -7,7 +7,7 @@ import type { Locale } from './locale'
 import { messages } from './messages'
 import { allProblems, catalogHref } from './problems'
 import { readResearchPresence, type ResearchPresence } from './researchPresence'
-import { SkillInvocation, TopicInvocation } from './SkillInvocation'
+import { TopicInvocation } from './SkillInvocation'
 import type { BrowserAccount } from './useBrowserAccount'
 import { usePaperRefresh } from './usePaperRefresh'
 
@@ -94,10 +94,8 @@ export function AgentQuickstart({ locale, account }: { locale: Locale; account: 
         </button>)}
       </div>
       <p id="agent-mode-hint" className="agent-command-hint">{copy[hint]}</p>
-      {mode === 'research'
-        ? <SkillInvocation locale={locale} prompt={buildAgentParticipationPrompt(mode)} label={copy[label]} />
-        : <TopicInvocation locale={locale} account={account} label={copy[label]} scope={mode}
-            task={choice => buildAgentParticipationPrompt(mode, choice, location.origin)} />}
+      <TopicInvocation locale={locale} account={account} label={copy[label]} scope={mode}
+        task={choice => buildAgentParticipationPrompt(mode, choice, location.origin)} />
     </div>
     <ResearchSessions locale={locale} copy={copy} />
   </section>
