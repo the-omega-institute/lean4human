@@ -3,7 +3,7 @@ import { BookOpenText, FileText, Link2 } from 'lucide-react'
 import { WorkProblem } from './ProblemsPage'
 import type { Locale } from './locale'
 import { problemHref } from './problems'
-import { fragments, readingFragment, readingTarget, type Reading, type ReadingLocation } from './paperLocations'
+import { textReading, readingFragment, readingTarget, type Reading, type ReadingLocation } from './paperLocations'
 import { MathText } from './MathText'
 import { PaperPdf } from './PaperPdf'
 import './paperReading.css'
@@ -25,10 +25,8 @@ export function PaperReading({ data, text, copy, locale, chapterLink, chapter }:
   const [compact,setCompact] = useState(false)
   const numbers = new Map(data.locations.map((row,i) => [row.id, i+1]))
   const problems = new Map(data.problems.map(p => [p.problemId, p]))
-  const parts = useMemo(() => {
-    try { return fragments(text ?? '', data.locations) } catch { return null }
-  }, [text, data.locations])
-  const visible = pdfMode ? data.locations.filter(row => row.pdf?.some(p => p.page === page)) : data.locations.filter(row => row.text)
+  const { parts, notes } = useMemo(() => textReading(text ?? '', data.locations), [text, data.locations])
+  const visible = pdfMode ? data.locations.filter(row => row.pdf?.some(p => p.page === page)) : notes
 
   function select(row: ReadingLocation) {
     setActive(row.id)
@@ -56,7 +54,7 @@ export function PaperReading({ data, text, copy, locale, chapterLink, chapter }:
         const target = anchor ? anchor.getBoundingClientRect().top - top : 0
         const start = Math.max(bottom, target)
         const margin = start - bottom
-        bottom = start + el.offsetHeight
+        bottom = start + el.getBoundingClientRect().height
         return {el, margin}
       })
       for (const {el,margin} of offsets) el.style.marginTop = margin + 'px'
@@ -66,7 +64,7 @@ export function PaperReading({ data, text, copy, locale, chapterLink, chapter }:
     observer.observe(root)
     for (const node of root.querySelectorAll('.reading-note,.reading-source,.reading-sheet')) observer.observe(node)
     return () => observer.disconnect()
-  }, [data, pdfMode, page, compact])
+  }, [data, parts, pdfMode, page, compact])
   useLayoutEffect(() => {
     if (active) marker(active)?.scrollIntoView({block: 'nearest'})
   }, [active, pdfMode, page])
@@ -76,7 +74,9 @@ export function PaperReading({ data, text, copy, locale, chapterLink, chapter }:
     const code = p.problemId.match(/^L4H-\d{8}-\d{6}-([A-Za-z0-9]+)-/)?.[1]
     return <div className="reading-note" key={row.id} data-id={row.id} id={prefix.slice(1) + row.id}
       data-active={active === row.id || undefined}>
-      <button className="reading-marker" title={copy.readingSource} onClick={() => select(row)}>{numbers.get(row.id)}</button>
+      <button className="reading-marker" title={copy.readingSource}
+        aria-label={`${numbers.get(row.id)} ${copy.readingSource} ${p.title}`}
+        onClick={() => select(row)}>{numbers.get(row.id)}</button>
       <div>
         <WorkProblem id={p.problemId} title={p.title} locale={locale} />
         <div className="reading-status">
@@ -108,10 +108,11 @@ export function PaperReading({ data, text, copy, locale, chapterLink, chapter }:
         positions={visible} active={active} numbers={numbers} select={id => select(data.locations.find(row => row.id === id)!)} />
         : parts ? <div className="reading-source">{parts.map(part => <span key={part.start}
           className={part.markers.length && /^(?:\$\$[\s\S]*\$\$|\\\[[\s\S]*\\\])$/.test(part.body.trim()) ? 'reading-equation' : undefined}>
-          <span data-cited={part.ids.length > 0 || undefined} data-active={part.ids.includes(active) || undefined}>
+          <span data-active={part.ids.includes(active) || undefined}>
             <MathText text={part.body} inline />
           </span>
           {part.markers.map(row => <button key={row.id} id={'source-' + row.id} className="reading-marker"
+            aria-label={`${numbers.get(row.id)} ${problems.get(row.problemId)!.title}`}
             aria-pressed={active === row.id} title={problems.get(row.problemId)!.title}
             onClick={() => select(row)}>{numbers.get(row.id)}</button>)}
           {compact && part.markers.length > 0 && <div className="reading-inline">{part.markers.map(note)}</div>}

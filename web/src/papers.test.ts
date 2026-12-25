@@ -226,7 +226,7 @@ test('historical PDFs bind to the public work and exact edition, never infer mis
   assert.equal(catalogUrl('https://evil.example/',work),undefined)
 })
 import { progressChanged, reviewActivity, submissionGroup, treePage } from './papers.ts'
-import { byteRange, excerpt, fragments, privateLocations, reading, rotateRect, type ReadingLocation, type Rect } from './paperLocations.ts'
+import { byteRange, excerpt, textReading, privateLocations, reading, rotateRect, type ReadingLocation, type Rect } from './paperLocations.ts'
 
 test('PDF publishing requires explicit server support while text editing remains available', () => {
   const data = { treeId:'t', revision:1, node:'root', locationRevision:0, locations:[] }
@@ -251,13 +251,33 @@ test('overlapping references split into complete pieces, keep all markers and re
   const location = (id: string, start: number, end: number): ReadingLocation =>
     ({id, text: { start, end }, problemId:'p', locator:'§1'})
   const locations = [location('1', 1, 4), location('2', 2, 5), location('3', 2, 5)]
-  const pieces = fragments(text, locations)
+  const {parts: pieces, notes} = textReading(text, locations)
+  assert.ok(pieces)
+  assert.deepEqual(notes, locations)
   assert.equal(pieces.map(p => p.body).join(''), text)
   assert.deepEqual(pieces.map(p => p.markers.map(m => m.id)).flat(), ['1','2','3'])
   assert.deepEqual(pieces.find(p => p.body === 'cd')?.ids, ['1','2','3'])
   const data = {locationRevision: 1, locations, problems: [{problemId:'p', title:'A', status:'unproved'}]}
   assert.equal(reading.safeParse(data).success, true)
   assert.equal(reading.safeParse({...data, problems:[]}).success, false)
+})
+
+test('sidebar follows nested and adjacent markers without renumbering or changing the chapter', () => {
+  const text = '甲abc乙'
+  const outer = {id:'table', problemId:'count', locator:'§1', text:{start:0, end:6}}
+  const inner = {id:'sum', problemId:'open', locator:'§2', text:{start:3, end:5}}
+  const sameEnd = {...inner, id:'other', text:{start:4, end:5}}
+  const adjacent = {...outer, id:'example', text:{start:6, end:9}}
+  const pdfOnly = {id:'page', problemId:'count', locator:'p1', pdf:[{page:1, rects:[]}]}
+  const locations = [outer, inner, sameEnd, adjacent, pdfOnly]
+  const {parts, notes} = textReading(text, locations)
+  assert.ok(parts)
+  assert.equal(parts.map(p => p.body).join(''), text)
+  assert.deepEqual(notes, [inner, sameEnd, outer, adjacent])
+  assert.deepEqual(notes, parts.flatMap(p => p.markers))
+  assert.deepEqual(notes.map(row => locations.indexOf(row) + 1), [2,3,1,4])
+  assert.deepEqual(textReading(text, [pdfOnly]).notes, [])
+  assert.deepEqual(textReading('', locations), {parts:null, notes:[outer, inner, sameEnd, adjacent]})
 })
 
 test('PDF links accept only application files or the public paper bucket', () => {
