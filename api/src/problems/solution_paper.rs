@@ -556,21 +556,22 @@ impl Reader<'_> {
     }
 }
 
-// verus-boundary 7dafb01ed69fddc3cf8d28b5b25e4de411abd993770dc3ef76f60148148634b2 Obtain the scoped read-only proof access and pass the topic to the release reader.
-async fn verified(app: &App, problem: &str, requested: Option<&str>) -> Result<Paper> {
+// verus-boundary f611d3ef0fa9acddcd079d8501adbed859b596f0c7e2a86dfbdc6f156efcf975 Obtain the scoped read-only proof access and pass the topic to the release reader.
+async fn verified(app: &App, problem: &str, requested: Option<&str>) -> Result<(Topic, Paper)> {
     let topic = Topic::read(app, problem).await?;
     let access = app
         .problem_provisioner
         .proof_access(&topic.installation, topic.id)
         .await
         .map_err(provider_error)?;
-    Reader {
+    let paper = Reader {
         access: &access,
         http: &app.http,
         topic: &topic,
     }
     .load(&app.public_problems.paper_cache, requested)
-    .await
+    .await?;
+    Ok((topic, paper))
 }
 
 /// Read the currently verified solution paper and its version-bound download URLs.
@@ -578,15 +579,23 @@ async fn verified(app: &App, problem: &str, requested: Option<&str>) -> Result<P
     params(("problemId"=String,Path)),responses(
         (status=200,description="Verified paper metadata and download URLs for the latest published merge.",body=PaperMetadata),
         (status=404,description="No verified paper"),(status=503,description="Provider unavailable")))]
-// verus-boundary c9900a516b8e16ed63056893083d6d92e3631202e32b762508e22fbfbba3fe47 Serialize verified version metadata with the optional Mathesis DOI looked up by both artifact hashes.
+// verus-boundary 5d35462afa785dd193417f355850eb978c9849adbdf684e4af3c4ec0d52fd6a7 Serialize verified version metadata with the optional Mathesis DOI looked up by both artifact hashes.
 pub(super) async fn metadata(
     State(app): State<App>,
     Path(problem): Path<String>,
 ) -> Result<Json<PaperMetadata>> {
-    let mut paper = verified(&app, &problem, None).await?.metadata;
+    let (topic, verified) = verified(&app, &problem, None).await?;
+    let mut paper = verified.metadata;
     paper.doi = proofs::solution_doi(
         &app.http,
-        &paper.repository,
+        proofs::PaperOrigin {
+            repository: &paper.repository,
+            id: topic.id,
+            target: &paper.target_digest,
+            proof: &topic.proof,
+            commit: &paper.commit,
+            tex: &paper.tex_sha256,
+        },
         &paper.pdf_sha256,
         &paper.source_sha256,
     )
@@ -599,12 +608,12 @@ pub(super) async fn metadata(
     params(("problemId"=String,Path),("commit"=String,Path)),responses(
         (status=200,description="The verified paper.pdf from the requested release.",content_type="application/pdf"),
         (status=404,description="No matching paper"),(status=503,description="Provider unavailable")))]
-// verus-boundary 3dd94976fb3f5829aa9bdcf1b9e48de91dcc8249a6f51aed3fa7da2430aa0f2e Serve the verified version's original bytes as a PDF attachment.
+// verus-boundary ed64ca9868dc46b1d78d6f6fc01a14ac382b599cc2af46a71eb0f33e2e99f12e Serve the verified version's original bytes as a PDF attachment.
 pub(super) async fn pdf(
     State(app): State<App>,
     Path((problem, commit)): Path<(String, String)>,
 ) -> Result<Response> {
-    let paper = verified(&app, &problem, Some(&commit)).await?;
+    let (_, paper) = verified(&app, &problem, Some(&commit)).await?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/pdf"),
@@ -623,12 +632,12 @@ pub(super) async fn pdf(
     params(("problemId"=String,Path),("commit"=String,Path)),responses(
         (status=200,description="The verified source.zip containing one root note.tex.",content_type="application/zip"),
         (status=404,description="No matching paper"),(status=503,description="Provider unavailable")))]
-// verus-boundary 8f2f17e84f63c60678dd35f09a345b36af4a51c3509c4030cc6849930fbf435b Serve the verified version's original ZIP attachment.
+// verus-boundary 350b6970691f36fbb4bcc0ca07f99d7c89796aa641f390c18fc5464365062b38 Serve the verified version's original ZIP attachment.
 pub(super) async fn source(
     State(app): State<App>,
     Path((problem, commit)): Path<(String, String)>,
 ) -> Result<Response> {
-    let paper = verified(&app, &problem, Some(&commit)).await?;
+    let (_, paper) = verified(&app, &problem, Some(&commit)).await?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/zip"),
