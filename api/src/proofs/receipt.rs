@@ -2824,8 +2824,9 @@ fn download_host(url: &url::Url) -> bool {
     )
 }
 
-const STAGING_PROBLEM: &str = "L4H-20261225-132545-3D3F-MinimumWeightedDegreeProfileIsSubadditive";
-const STAGING_TARGET: &str = "144ff25d2286e13d6e96ef58d553db5511f3171b251d626a888f1c2d49f06739";
+const STAGING_PROBLEM: &str =
+    "L4H-20261225-171855-A02A-CoveredGraphWithTwoEssentialSingletonSeidelSwitches";
+const STAGING_TARGET: &str = "72fd5d692b2c95bda18b7c8f8bf707b749bd6ac1e93a42bc59282a558ca62e3e";
 
 pub(crate) struct PaperOrigin<'a> {
     pub repository: &'a str,
@@ -2837,13 +2838,13 @@ pub(crate) struct PaperOrigin<'a> {
 }
 
 impl PaperOrigin<'_> {
-    // verus-boundary b742fc2f7616817bdeea6a384d092082183940fe0ca84471c3c02372cc255dd3 Project the saved GitHub and Lean identifiers to staging_paper before deriving the Catalog key.
+    // verus-boundary 61929f3f7183145bd02b5a59d3602a945bcae25c3c1a304d955d5772aa1af4dd Project the saved GitHub and Lean identifiers to staging_paper before deriving the Catalog key.
     fn work(&self) -> Option<String> {
         let key = match self.repository.strip_prefix("lean4human/") {
             Some(problem) => problem,
             None if policy::staging_paper(
                 self.repository.strip_prefix("lean4human-staging/") == Some(STAGING_PROBLEM),
-                self.id == 1511405431,
+                self.id == 1511626118,
                 self.target == STAGING_TARGET,
             ) =>
             {

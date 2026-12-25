@@ -1062,16 +1062,24 @@ fn staging_doi_binds_the_original_proof_and_the_exact_supplement() {
     let repo = format!("lean4human-staging/{STAGING_PROBLEM}");
     let mut origin = PaperOrigin {
         repository: &repo,
-        id: 1511405431,
+        id: 1511626118,
         target: STAGING_TARGET,
         proof: HEAD,
         commit: LATER_HEAD,
         tex: DIGEST,
     };
+    let withdrawn = PaperOrigin {
+        repository:
+            "lean4human-staging/L4H-20261225-132545-3D3F-MinimumWeightedDegreeProfileIsSubadditive",
+        id: 1511405431,
+        target: "144ff25d2286e13d6e96ef58d553db5511f3171b251d626a888f1c2d49f06739",
+        ..origin
+    };
+    assert_eq!(withdrawn.work(), None);
     let work = origin.work().unwrap();
     assert_eq!(
         work,
-        "lean4human-448bbb5351456686b6ae65f1a7f9e12ee70bc0554e34630aaace7623806c8bb8"
+        "lean4human-9c1489c482bcaa3e9dd0734fc53f3ba680e60bf749aaa1166cc7aeb8351ac312"
     );
     origin.id += 1;
     assert_eq!(origin.work(), None);
@@ -1091,7 +1099,7 @@ fn staging_doi_binds_the_original_proof_and_the_exact_supplement() {
     let mut record = json!({
         "id":work, "revision":"1", "kind":"note", "license":"CC-BY-4.0",
         "published_on":"2026-12-25T00:00:00Z",
-        "staging":{"repository_id":"1511405431","paper_commit":LATER_HEAD,"tex_sha256":DIGEST},
+        "staging":{"repository_id":"1511626118","paper_commit":LATER_HEAD,"tex_sha256":DIGEST},
         "problems":[{"name":STAGING_PROBLEM,"source":{"kind":"url",
             "locator":format!("https://just-for-staging.lean4human.org/api/v1/problems/{STAGING_PROBLEM}")}}],
         "lean":{"url":format!("https://github.com/{repo}/blob/{HEAD}/lean/proofs/proposition/Solution.lean"),"revision":HEAD},
@@ -1222,7 +1230,7 @@ fn only_show_the_verified_mathesis_version_of_this_release() {
     assert_eq!(archived_note(&joint, work, &pdf, &source, None), Some(doi));
     let mut mixed = joint.clone();
     mixed["staging"] =
-        json!({"repository_id":"1511405431","paper_commit":HEAD,"tex_sha256":DIGEST});
+        json!({"repository_id":"1511626118","paper_commit":HEAD,"tex_sha256":DIGEST});
     assert_eq!(archived_note(&mixed, work, &pdf, &source, None), None);
     for (valid, field, replacement) in [
         (&individual, "track", json!("joint")),

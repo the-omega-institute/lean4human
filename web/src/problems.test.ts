@@ -41,8 +41,8 @@ test('a solution paper belongs to the requested repository, target, commit and s
 })
 
 test('only the designated staging repository and frozen target keep a verified version DOI', async () => {
-  const id = 'L4H-20261225-132545-3D3F-MinimumWeightedDegreeProfileIsSubadditive'
-  const digest = '144ff25d2286e13d6e96ef58d553db5511f3171b251d626a888f1c2d49f06739'
+  const id = 'L4H-20261225-171855-A02A-CoveredGraphWithTwoEssentialSingletonSeidelSwitches'
+  const digest = '72fd5d692b2c95bda18b7c8f8bf707b749bd6ac1e93a42bc59282a558ca62e3e'
   const commit = 'c'.repeat(40)
   const doi = '10.5281/zenodo.123'
   const read = async (problem: string, targetDigest: string, value: unknown) => {
@@ -59,9 +59,12 @@ test('only the designated staging repository and frozen target keep a verified v
     assert.equal(paper?.sourceUrl, edition.sourceUrl)
     return paper?.doi
   }
+  const withdrawn = 'L4H-20261225-132545-3D3F-MinimumWeightedDegreeProfileIsSubadditive'
+  const oldDigest = '144ff25d2286e13d6e96ef58d553db5511f3171b251d626a888f1c2d49f06739'
+  assert.equal(await read(withdrawn, oldDigest, doi), undefined)
   assert.equal(await read(id, digest, doi), doi)
   assert.equal(await read(id, 'a'.repeat(64), doi), undefined)
-  assert.equal(await read(id.replace('3D3F', '3D40'), digest, doi), undefined)
+  assert.equal(await read(id.replace('A02A', 'A02B'), digest, doi), undefined)
   for (const invalid of [undefined, null, [doi], doi + '/file', doi + '?x', '10.5281/zenodo.0']) {
     assert.equal(await read(id, digest, invalid), undefined)
   }
