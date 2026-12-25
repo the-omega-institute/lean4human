@@ -4,12 +4,13 @@ import type { PaperPreferences } from './account.ts'
 export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
 const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
-// Keep the selected byline and scope when Prove hands off to the writing skill.
-const topicPaperProve = agentSkillsRepository + '/blob/c760dd331200f2e7f1d1be10b76fce4f7a78f671/skills/lean4human-prove/SKILL.md#submit-a-topic-paper'
+// All steps of a copied paper task must use the same installed skill revision.
+const topicSkills = agentSkillsRepository + '/blob/eda20ef308217a9032981f1e761978a9d7e78459/skills/'
+const topicPaperProve = topicSkills + 'lean4human-prove/SKILL.md#submit-a-topic-paper'
+const paperSkillSource = topicSkills + 'lean4human-pr-paper/SKILL.md'
+const archiveSkillSource = topicSkills + 'lean4human-paper-archive/SKILL.md'
 const cmaResearchUrl = 'https://cma.nyxid.ai/api/v1/triggers/public/pub_e9ed71612d334cf58b839cd4cc8e2856/open/plc_bd19ee4ba13244999f0657e618a68e84'
 const accountSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/chrono-app-participate/SKILL.md'
-const paperSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/lean4human-pr-paper/SKILL.md'
-const archiveSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/lean4human-paper-archive/SKILL.md'
 export const canonicalSiteOrigin = 'https://lean4human.org'
 
 function siteOrigin(value: string): string {

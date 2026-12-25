@@ -83,7 +83,7 @@ function TopicOptions({ locale, label, accepted, task, choice }: TopicProps & { 
       <a href={pageHref(locale, 'account') + '#paper-preferences'}>{copy.agentPreferences}</a>
     </div>
     <SkillInvocation locale={locale} label={writeup ? problem.writeOnly : label}
-      skillLabel={writeup ? problem.paperGuide : undefined} prompt={prompt} />
+      skillLabel={prompt.paper ? problem.paperGuide : undefined} prompt={prompt} />
   </>
 }
 

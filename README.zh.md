@@ -10,11 +10,13 @@ Lean4Human 致力于**发现未知命题、共同构建由 Lean 内核验真的�
 
 **题库拒收无法明确验证的题目。** 发布前必须把原问完整固定为一个 Lean 命题，证明或否证该命题就能回答原问。命题的真假可以未知。原文只问“是否存在最大值”时，可以收录存在性命题。原文问“最大值是多少”时，仅能验证最大值存在就拒收。要求分类或构造时，若还需解答者自行定义判据或补充验收条件，也拒收。
 
-单题任务默认只解题。在首页或题目贡献页勾选「随解答提交 TeX 论文」再复制目标。[写作技能](.agents/skills/lean4human-pr-paper/SKILL.md)会把单个自足的 UTF-8 文件 `paper/note.tex`（最多 256 KiB）和 Lean 解答放在同一 PR。首解合入后，首解作者或有题仓写权限的人可选择「另开 PR 补交 TeX 论文」，向同一题仓的 `main` 提交只改 `paper/note.tex` 的 PR。证明和首解署名不变。旧模板不支持时，Agent 保留本地稿并说明升级缺口。
+**预发布站的单题任务默认写论文，并在符合条件时申请 DOI。** 复制任务后，请使用任务指定的[同版技能包](https://github.com/the-omega-institute/lean4human-agent-skills/blob/eda20ef308217a9032981f1e761978a9d7e78459/README.zh-CN.md)。你可以在用户中心将默认范围改为只写论文或只解题，也可以仅对本次任务取消相应选项。署名姓名和 ORCID 均可单填或组合填写。可选择已绑定的 iD，也可手填。手填不会绑定账号，保存偏好不会授权公开或归档。
 
-合入后，克隆题仓即可取得源码。隔离编译成功后，题仓在 `solution-paper-<完整小写40位合入SHA>` 下发布 `paper.pdf`、`source.zip` 和 `manifest.json`。使用实际带入稿件的那次合入提交。站点核对版本和文件摘要后提供 PDF。Zenodo 归档须对本版另行授权，交稿不会自动申请 DOI。
+你自己选定题目并求解，拟列第一作者。Agent 的实际辅助另列。默认拟与 The Omega Institute 联署，只有团队实质参与研究、共同承担责任且公司授权代表批准本版时才列末位。选择个人稿时，平台贡献另列。缺少[署名与公开确认](docs/solution-paper-authorship.zh.md)时只留私稿。
 
-题目页的「让 Agent 检查 DOI 归档条件」只预演本版交接。[归档技能](.agents/skills/lean4human-paper-archive/SKILL.md)说明如何在正式站取得作者授权后通过 Mathesis Catalog 交付首版，以及如何核对版本 DOI。只有已归档的 PDF 和源码包均与题仓版本一致时，页面才显示 DOI。
+[交稿技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/eda20ef308217a9032981f1e761978a9d7e78459/skills/lean4human-pr-paper/SKILL.md)把单个自足的 UTF-8 文件 `paper/note.tex`（最多 256 KiB）和 Lean 解答放在同一 PR。首解合入后，首解作者或有题仓写权限的人可以向同一题仓的 `main` 另开 PR，只改 `paper/note.tex`。证明和首解署名不变。旧模板不支持时保留本地稿并说明升级要求。
+
+隔离编译成功后，题仓在 `solution-paper-<含稿合入提交的完整小写 40 位 SHA>` 下发布 `paper.pdf`、`source.zip` 和 `manifest.json`。题目页核对版本和文件摘要后提供下载。选择「让 Agent 检查 DOI 归档条件」可调用[归档预演技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/eda20ef308217a9032981f1e761978a9d7e78459/skills/lean4human-paper-archive/SKILL.md)。Zenodo 永久归档须另获本版授权。开发与预发布只读预演，不投稿或注册 DOI。题目页只展示与同版 PDF 和源码包都匹配的版本 DOI。
 
 录入者可在本仓调用 `$import-open-problems`，按原论文批量录题，查找已有条目，并在题仓 PR 中引用既有形式化结果。[批量录题技能](.agents/skills/import-open-problems/SKILL.md)
 
