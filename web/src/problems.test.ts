@@ -40,6 +40,33 @@ test('a solution paper belongs to the requested repository, target, commit and s
   assert.equal((await archived('10.5281/zenodo.123?x'))?.doi, undefined)
 })
 
+test('only the designated staging repository and frozen target keep a verified version DOI', async () => {
+  const id = 'L4H-20261225-132545-3D3F-MinimumWeightedDegreeProfileIsSubadditive'
+  const digest = '144ff25d2286e13d6e96ef58d553db5511f3171b251d626a888f1c2d49f06739'
+  const commit = 'c'.repeat(40)
+  const doi = '10.5281/zenodo.123'
+  const read = async (problem: string, targetDigest: string, value: unknown) => {
+    const repository = 'lean4human-staging/' + problem
+    const base = '/api/v1/problems/' + problem + '/solution-paper/' + commit
+    const edition = {
+      repository, commit, tag: 'solution-paper-' + commit, targetDigest,
+      pdfSha256: 'd'.repeat(64), sourceSha256: 'e'.repeat(64), texSha256: 'f'.repeat(64),
+      pdfUrl: base + '/paper.pdf', sourceUrl: base + '/source.zip',
+    }
+    const paper = await readSolutionPaper(problem, 'https://github.com/' + repository, targetDigest,
+      new AbortController().signal, async () => Response.json({ ...edition, doi: value }))
+    assert.equal(paper?.pdfUrl, edition.pdfUrl)
+    assert.equal(paper?.sourceUrl, edition.sourceUrl)
+    return paper?.doi
+  }
+  assert.equal(await read(id, digest, doi), doi)
+  assert.equal(await read(id, 'a'.repeat(64), doi), undefined)
+  assert.equal(await read(id.replace('3D3F', '3D40'), digest, doi), undefined)
+  for (const invalid of [undefined, null, [doi], doi + '/file', doi + '?x', '10.5281/zenodo.0']) {
+    assert.equal(await read(id, digest, invalid), undefined)
+  }
+})
+
 test('charted works keep valid upstream paper coordinates and drop malformed ones', () => {
   const work = { workId: 'arxiv.2401.01234', title: 'A classification theorem', locator: 'Thm 2', sourceUrl: 'https://arxiv.org/abs/2401.01234', confirmed: true }
   const pending = { workId: 'doi-10_1000-xyz', title: '待确认的作品', confirmed: false }
