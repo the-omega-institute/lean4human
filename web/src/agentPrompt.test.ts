@@ -112,7 +112,7 @@ test('single-problem writing names a proposed first author and selects one expli
         assert.match(text, /工具实际选题|tool selected/i)
         assert.ok(text.includes(copy.agentTaskTerms))
         assert.match(text, /不重复询问|without asking again/i)
-        assert.match(text, /AI 算力|AI compute/i)
+        assert.match(text, /用户使用 Agent|user used agents/i)
         assert.match(text, /仅记录.*讨论|only record.*discussion/i)
         assert.match(text, /全自动|fully automated/i)
         assert.match(text, /docs\/layer-mathesis\/manuscript\/note\.tex/)
@@ -131,12 +131,12 @@ test('single-problem writing names a proposed first author and selects one expli
   }
 })
 
-test('Auto keeps the research contribution separate from resources and the AI method', () => {
+test('Auto credits the researcher for work using agents and identifies the automated steps', () => {
   for (const copy of [en, zh]) {
     const { text } = buildGoalPrompt(buildAgentParticipationPrompt('research'), copy)
-    assert.match(text, /作者贡献.*发起.*方法.*AI 算力|author contributions.*initiated.*methods.*AI compute/i)
+    assert.match(text, /作者贡献.*用户使用 Agent.*方法.*全自动|author contributions.*user used agents.*methods.*fully automated/i)
     assert.match(text, /不得虚构.*指导.*审阅|never invent.*supervision.*review/i)
-    assert.doesNotMatch(text, /提供 AI 算力等贡献|contributions such as .*providing AI compute/i)
+    assert.doesNotMatch(text, /算力|计算资源|AI compute|comput(?:ing|ational) resources/i)
   }
 })
 

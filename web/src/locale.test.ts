@@ -563,7 +563,8 @@ test('the default paper and DOI stay bound to one solution, including a disproof
       for (const prompt of [together, render(written, true), note]) {
         assert.doesNotMatch(prompt, /用户自己选定本题并求解|user who chose this problem and worked out the solution/i)
         assert.match(prompt, /选题和求解分开|selection and solving separately/i)
-        assert.match(prompt, /AI 算力|AI compute/i)
+        assert.match(prompt, /用户使用 Agent|user used agents/i)
+        assert.doesNotMatch(prompt, /算力|计算资源|AI compute|comput(?:ing|ational) resources/i)
         assert.match(prompt, /不重复询问|without asking again/i)
         assert.match(prompt, /docs\/layer-mathesis\/manuscript\/note\.tex/)
         assert.ok(prompt.includes(home.agentTaskTerms))
