@@ -182,8 +182,8 @@ impl Browser {
             serde_json::to_vec(&(&self.origin, &self.client, &self.discovery, purpose)).unwrap(),
         )
     }
-    // verus-boundary 8b11ea3f66bd24d3837448d15e78899f4fd23e1a5c00e56b7a418656403b08fe Serializes expiry and payload, draws a nonce from the OS, and calls ring's authenticated encryption before base64 encoding.
-    fn seal<T: Serialize>(&self, purpose: &str, data: T, expires: u64) -> String {
+    // verus-boundary c7a01ca285a2ce21d551040cb46ffb6cdd8a019410f5da352778d07a51f6f619 Serializes expiry and payload, draws a nonce from the OS, and calls ring's authenticated encryption before base64 encoding.
+    pub(crate) fn seal<T: Serialize>(&self, purpose: &str, data: T, expires: u64) -> String {
         let nonce = random::<12>();
         let mut bytes = serde_json::to_vec(&(expires, data)).unwrap();
         self.key
@@ -195,8 +195,12 @@ impl Browser {
             .unwrap();
         B64.encode([nonce.as_slice(), &bytes].concat())
     }
-    // verus-boundary f18f51148f4f5a3005107349915ebc8c4ba6a651517c1c33eb47a6061612c8e3 Passes decoded length to sealed_cookie, opens authenticated ciphertext with ring and admits deserialized data using unexpired and the live clock.
-    fn open<T: serde::de::DeserializeOwned>(&self, purpose: &str, value: &str) -> Option<T> {
+    // verus-boundary dc8fdc69227c1cb4add06bbcb9114014569b664b3967560a6ef14f9ddb967f74 Passes decoded length to sealed_cookie, opens authenticated ciphertext with ring and admits deserialized data using unexpired and the live clock.
+    pub(crate) fn open<T: serde::de::DeserializeOwned>(
+        &self,
+        purpose: &str,
+        value: &str,
+    ) -> Option<T> {
         let mut bytes = B64.decode(value).ok()?;
         if !policy::sealed_cookie(bytes.len()) {
             return None;
