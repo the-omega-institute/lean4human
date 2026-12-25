@@ -71,6 +71,10 @@
 }
 .agent-paper-option input { flex: none; margin: .2em 0 0; width: 16px; height: 16px; accent-color: var(--accent); }
 .agent-paper-option small { display: block; color: var(--muted); font-size: .8125rem; font-weight: 400; }
+.agent-byline, .agent-settings-warning { color: var(--muted); font-size: .8125rem; line-height: 1.6; }
+.agent-byline { display: flex; flex-wrap: wrap; gap: 4px 14px; overflow-wrap: anywhere; }
+.agent-byline a, .agent-settings-warning button { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
+.agent-settings-warning button { background: none; border: 0; padding: 0; }
 .agent-workspace .skill-invocation { margin-top: 8px; }
 .agent-workspace .skill-invocation pre { font-size: .8125rem; }
 .agent-workspace .skill-invocation-actions { margin-top: 10px; }

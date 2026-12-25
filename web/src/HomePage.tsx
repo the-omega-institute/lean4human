@@ -317,7 +317,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
       </div>
     </header>
     <LedgerTelemetry locale={locale} />
-    <AgentQuickstart locale={locale} />
+    <AgentQuickstart locale={locale} account={account} />
     <DiscoveryJourney locale={locale} />
     <div className="home-directory">
       <LatestResults key={locale} locale={locale} />

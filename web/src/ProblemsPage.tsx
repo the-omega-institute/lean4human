@@ -8,7 +8,7 @@ import {
 import { contributionTermsHref, paperHref } from './paperRoutes'
 import { MathText } from './MathText'
 import { LeanCode } from './LeanCode'
-import { PaperOption, SkillInvocation } from './SkillInvocation'
+import { SkillInvocation, TopicInvocation } from './SkillInvocation'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
@@ -319,7 +319,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
     </main>
   }
   const problem = result.data
-  if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} />
+  if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} account={account} />
   const formula = problemFormula(problem, problemFormulas)
   const action = problemAction(problem.status !== 'unproved', problem.status === 'disproved')
   const disproof = action === 'disproofs'
@@ -485,11 +485,8 @@ function contributionTitle(problem: ProblemDetail, t: Record<string, string>) {
   return canWritePaper(problem, location.origin) ? t.updateOrWrite : t.updateSolution
 }
 
-function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
+function ProofContribution({ locale, problem, account }: { locale: Locale; problem: ProblemDetail; account: BrowserAccount }) {
   const t = messages(locale, 'problems')
-  const [paper, setPaper] = useState(false)
-  const prompt = contributionPrompt(problem, t, paper, location.origin)
-  const writingOnly = prompt.goal === 'writeup'
   const cloneCommands = [
     'git clone YOUR_FORK_URL lean4human-proof',
     'cd lean4human-proof',
@@ -523,10 +520,11 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <section className="contribution-panel" aria-labelledby="agent-heading">
         <h2 id="agent-heading">{t.agentHeading}</h2>
         <p>{t.agentDescription}</p>
-        {canWritePaper(problem, location.origin) && <PaperOption locale={locale} checked={paper} onChange={setPaper}
-          accepted={Boolean(problem.acceptedSolution)} />}
-        <SkillInvocation locale={locale} label={writingOnly ? t.writeOnly : t.agentHeading}
-          skillLabel={writingOnly ? t.paperGuide : undefined} prompt={prompt} />
+        {canWritePaper(problem, location.origin)
+          ? <TopicInvocation locale={locale} label={t.agentHeading} account={account} scope={problem.problemId}
+              accepted={Boolean(problem.acceptedSolution)} task={choice => contributionPrompt(problem, t, choice, location.origin)} />
+          : <SkillInvocation locale={locale} label={t.agentHeading}
+              prompt={contributionPrompt(problem, t, { mode: 'lean' }, location.origin)} />}
       </section>
       <section className="contribution-panel" aria-labelledby="local-heading">
         <h2 id="local-heading">{t.localHeading}</h2>

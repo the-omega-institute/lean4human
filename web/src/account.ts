@@ -109,6 +109,82 @@ export function readOrcidAccount(subject: string, signal: AbortSignal, request: 
   return readAccountSample('/api/v1/account/orcid', orcidAccount, subject, signal, request)
 }
 
+const preferencesPath = '/api/v1/account/paper-preferences'
+
+function bylineName(raw: string) {
+  if (/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(raw)) return null
+  const name = raw.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+  return [...name].length <= 100 ? name : null
+}
+
+function bylineOrcid(raw: string) {
+  const id = raw.trim().replace(/^https:\/\/orcid\.org\//, '')
+  if (!/^(?:\d{15}|(?:\d{4}-){3}\d{3})[\dXx]$/.test(id)) return null
+  const digits = id.replaceAll('-', '').toUpperCase()
+  // ORCID uses ISO 7064 MOD 11-2, with X representing a check digit of ten.
+  let state = 0
+  for (const digit of digits.slice(0, 15)) state = ((state + Number(digit)) * 2) % 11
+  if (digits[15] !== '0123456789X'[(12 - state) % 11]) return null
+  return digits.replace(/(.{4})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4')
+}
+
+// A saved linked preference can outlive the binding. Keep the other fields editable.
+const paperPreferences = z.strictObject({
+  revision: z.int().nonnegative(),
+  mode: z.enum(['lean', 'paper', 'doi']),
+  authorName: z.string().refine(name => bylineName(name) === name),
+  orcidSource: z.enum(['none', 'linked', 'manual']),
+  orcid: z.string().refine(id => bylineOrcid(id) === id).nullable(),
+}).refine(({ orcidSource, orcid }) => orcidSource === 'linked' || (orcidSource === 'none') === (orcid === null))
+export type PaperPreferences = z.infer<typeof paperPreferences>
+
+export async function readPaperPreferences(
+  subject: string, signal: AbortSignal, request: typeof fetch = fetch,
+): Promise<PaperPreferences> {
+  const value = await readAccountSample(preferencesPath, paperPreferences, subject, signal, request)
+  signal.throwIfAborted()
+  return value
+}
+
+export async function savePaperPreferences(
+  subject: string, draft: PaperPreferences, signal: AbortSignal, request: typeof fetch = fetch,
+): Promise<PaperPreferences> {
+  const { mode, revision, orcidSource } = draft
+  const authorName = bylineName(draft.authorName)
+  if (authorName === null) throw new Error('invalidName')
+  const orcid = orcidSource === 'none' ? null : bylineOrcid(draft.orcid ?? '')
+  if (orcidSource === 'manual' && !orcid) throw new Error('invalidOrcid')
+  if (orcidSource === 'linked' && !orcid) throw new Error('orcidNotLinked')
+  const value = paperPreferences.parse({ mode, revision, authorName, orcidSource, orcid })
+  const response = await request(preferencesPath, {
+    method: 'PUT', signal, credentials: 'same-origin', mode: 'same-origin', cache: 'no-store',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...expectedSubjectHeader(subject) },
+    // A linked iD must come from the browser account's binding, never from the client.
+    body: JSON.stringify({ ...value, orcid: orcidSource === 'manual' ? orcid : null }),
+  })
+  if (!response.ok) {
+    if (response.status === 401) throw new Error('signedOut')
+    if (response.status === 403) throw new Error('denied')
+    if (response.status === 409) {
+      const reason = (await response.json().catch(() => null))?.error
+      throw new Error(reason === 'paper_preferences_revision_conflict' ? 'conflict' : 'accountChanged')
+    }
+    if (response.status === 400 || response.status === 422) {
+      const reason = (await response.json().catch(() => null))?.error
+      if (reason === 'orcid_not_linked') throw new Error('orcidNotLinked')
+      if (reason === 'invalid_author_name') throw new Error('invalidName')
+      if (reason === 'invalid_orcid') throw new Error('invalidOrcid')
+      throw new Error('invalidPreferences')
+    }
+    throw new Error('unavailable')
+  }
+  const receipt = paperPreferences.parse(await response.json())
+  signal.throwIfAborted()
+  if (receipt.revision !== revision + 1 || receipt.mode !== mode || receipt.authorName !== authorName ||
+      receipt.orcidSource !== orcidSource || receipt.orcid !== orcid) throw new Error('unconfirmed')
+  return receipt
+}
+
 function orcidNotice(marker: string | null) {
   switch (marker) {
     case 'linked': return 'orcidUnconfirmed'

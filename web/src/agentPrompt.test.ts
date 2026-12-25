@@ -24,7 +24,7 @@ test('the archive action only previews the selected release on the originating s
 test('each home goal names the skill, scopes the work and checks stable releases', () => {
   for (const copy of [en, zh]) {
     for (const mode of agentPromptModes) {
-      const { text, source } = buildGoalPrompt(buildAgentParticipationPrompt(mode), copy)
+      const { text, source } = buildGoalPrompt(buildAgentParticipationPrompt(mode, { mode: 'lean' }), copy)
       assert.equal(source, 'https://github.com/the-omega-institute/lean4human-agent-skills')
       assert.ok(text.includes(source))
       assert.match(text, copy === zh ? /^\/goal 使用 / : /^\/goal Use /)
@@ -48,14 +48,17 @@ test('each home goal names the skill, scopes the work and checks stable releases
 test('a single proof can include a paper without enrolling the research loop or changing its target mode', () => {
   for (const copy of [en, zh]) {
     for (const mode of agentPromptModes) {
-      const standard = buildGoalPrompt(buildAgentParticipationPrompt(mode), copy)
-      const selected = buildGoalPrompt(buildAgentParticipationPrompt(mode, true, 'https://staging.example'), copy)
+      const standard = buildGoalPrompt(buildAgentParticipationPrompt(mode, { mode: 'lean' }), copy)
+      const selected = buildGoalPrompt(buildAgentParticipationPrompt(mode, undefined, 'https://staging.example'), copy)
       assert.doesNotMatch(standard.text, /lean4human-pr-paper|paper\/note\.tex|solution-paper-|Zenodo/)
       if (mode === 'research') {
         assert.deepEqual(selected, standard)
         continue
       }
       assert.ok(selected.text.includes('mode=' + mode))
+      assert.match(selected.text, /lean4human-paper-archive/)
+      assert.match(selected.text, /mode=preview/)
+      assert.doesNotMatch(selected.text, /mode=submit/)
       assert.equal(selected.text.split('\n')[1], 'https://staging.example/api/v1/problems')
       assert.match(selected.text, /https:\/\/github\.com\/lean4human-staging\//)
       assert.doesNotMatch(selected.text, /https:\/\/github\.com\/lean4human\//)
@@ -74,12 +77,38 @@ test('a single proof can include a paper without enrolling the research loop or 
 
 test('a production paper goal selects the production organization and keeps release and archive separate', () => {
   for (const copy of [en, zh]) {
-    const { text } = buildGoalPrompt(buildAgentParticipationPrompt('auto', true), copy)
+    const { text } = buildGoalPrompt(buildAgentParticipationPrompt('auto'), copy)
     assert.match(text, /https:\/\/lean4human\.org\/api\/v1\/problems/)
     assert.match(text, /https:\/\/github\.com\/lean4human\//)
     assert.doesNotMatch(text, /lean4human-staging/)
     for (const file of ['solution-paper-', 'paper.pdf', 'source.zip', 'manifest.json']) assert.ok(text.includes(file))
     assert.match(text, /Zenodo.*另行授权|Zenodo.*separate authorization/i)
+    assert.match(text, /mode=submit/)
+    assert.match(text, /CC BY 4.0/)
+  }
+})
+
+test('personal task preferences never transfer account data or change who may publish', () => {
+  for (const copy of [en, zh]) {
+    for (const orcidSource of ['manual', 'linked', 'none'] as const) {
+      const orcid = orcidSource === 'none' ? null : '0000-0002-1825-0097'
+      const authorName = orcidSource === 'manual' ? '' : '王 "Ada" León'
+      const preferences = { authorName, orcidSource, orcid, revision: 9746, subject: 'private-key' }
+      for (const mode of ['lean', 'paper', 'doi'] as const) {
+        const options = { ...preferences, mode }
+        const { text } = buildGoalPrompt(buildAgentParticipationPrompt('open', options), copy)
+        const loop = buildGoalPrompt(buildAgentParticipationPrompt('research', options), copy).text
+        for (const plain of mode === 'lean' ? [text, loop] : [loop]) {
+          assert.doesNotMatch(plain, /León|1825-0097|authorName|lean4human-paper-archive|paper\/note\.tex/)
+        }
+        assert.doesNotMatch(text, /private-key|9746/)
+        if (mode === 'lean') continue
+        assert.ok(text.split('\n').includes(JSON.stringify({ authorName, orcidSource, orcid })))
+        assert.match(text, /ORCID/)
+        if (mode === 'paper') assert.doesNotMatch(text, /mode=preview|mode=submit|lean4human-paper-archive/)
+        else assert.match(text, /mode=preview.*mode=submit/s)
+      }
+    }
   }
 })
 

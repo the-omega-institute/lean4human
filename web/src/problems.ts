@@ -1,5 +1,5 @@
 import { watchPublicSnapshot, type OpenSocket, type SnapshotState } from './liveSnapshots.ts'
-import { canonicalSiteOrigin, canonicalSiteUrl, type ResearchTask } from './agentPrompt.ts'
+import { canonicalSiteOrigin, canonicalSiteUrl, defaultPaperChoice, type ResearchTask } from './agentPrompt.ts'
 import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
 import { isProductionSite, pageHref, type Locale } from './locale.ts'
 
@@ -538,9 +538,9 @@ export function canWritePaper(problem: ProblemDetail, origin = canonicalSiteOrig
     && (!problem.acceptedSolution || problem.status !== 'unproved')
 }
 
-export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>, paper = false, origin?: string): ResearchTask {
+export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>, choice = defaultPaperChoice, origin = canonicalSiteOrigin): ResearchTask {
   const { problemId, repository, target } = problem
-  const includePaper = paper && canWritePaper(problem, origin)
+  const includePaper = choice.mode !== 'lean' && canWritePaper(problem, origin)
   const values: Record<string, string> = {
     problemId, repository: repository.url, targetId: target.id, baselineSha: target.baselineSha,
     sourceUrl: repository.sourceUrl, sourcePath: target.sourcePath, proofPath: target.proofPath,
@@ -555,6 +555,7 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
   if (includePaper && accepted) {
     return {
       skill: 'lean4human-pr-paper', goal: 'writeup', argument: 'problem=' + problemId,
+      paper: choice, site: origin,
       details: [fields, evidence, update, accepted.pullRequestUrl].join('\n'),
     }
   }
@@ -564,7 +565,7 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
     skill: 'lean4human-prove', goal: accepted ? 'update' : 'target',
     argument: accepted ? 'mode=update' : formalize ? 'mode=formalize' : 'mode=auto',
     details: [fields, evidence, update].filter(Boolean).join('\n\n'),
-    includePaper,
+    paper: includePaper ? choice : undefined, site: origin,
   }
 }
 

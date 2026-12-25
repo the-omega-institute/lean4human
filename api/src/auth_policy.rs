@@ -817,3 +817,68 @@ pub fn personal_token(
 ) -> bool {
     audience && !service_account && live_delegation && timely
 }
+
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Deserialize, serde::Serialize, utoipa::ToSchema)
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "lowercase"))]
+pub(crate) enum OrcidSource {
+    None,
+    Linked,
+    Manual,
+}
+
+/// Only a manual byline can supply an identifier. A linked iD always comes
+/// from the signed-in account's immutable binding, never the submitted JSON.
+#[cfg_attr(verus_keep_ghost, verus_spec(plan => ensures
+    plan.is_some() == (if source is Manual { supplied && valid } else { !supplied }),
+    (plan == Some(true)) == (source is Linked && !supplied),
+))]
+pub(crate) fn paper_orcid_lookup(source: OrcidSource, supplied: bool, valid: bool) -> Option<bool> {
+    match source {
+        OrcidSource::Manual if supplied && valid => Some(false),
+        OrcidSource::None if !supplied => Some(false),
+        OrcidSource::Linked if !supplied => Some(true),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (length <= 100 && !forbidden),
+))]
+pub(crate) fn paper_author_name(length: usize, forbidden: bool) -> bool {
+    length <= 100 && !forbidden
+}
+
+/// Revision zero is the absent document. Only that revision may insert.
+/// Reserve one exact JSON integer for the successful write receipt.
+#[cfg_attr(verus_keep_ghost, verus_spec(plan => ensures
+    plan.is_some() == (0 <= expected < 9_007_199_254_740_991int),
+    plan matches Some((next, insert)) ==> next == expected + 1 && (insert == (expected == 0)),
+))]
+pub(crate) fn paper_preference_write(expected: i64) -> Option<(i64, bool)> {
+    if !(0..9_007_199_254_740_991).contains(&expected) {
+        return None;
+    }
+    Some((expected + 1, expected == 0))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (if initial { inserted && matched == 0 } else { !inserted && matched == 1 }),
+))]
+pub(crate) fn paper_preference_saved(initial: bool, inserted: bool, matched: u64) -> bool {
+    if initial {
+        inserted && matched == 0
+    } else {
+        !inserted && matched == 1
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (1 <= revision <= 9_007_199_254_740_991int),
+))]
+pub(crate) fn stored_paper_revision(revision: i64) -> bool {
+    (1..=9_007_199_254_740_991).contains(&revision)
+}

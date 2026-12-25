@@ -113,8 +113,8 @@ struct Profile {
     version: i64,
 }
 
-// verus-boundary cb6a374affec1f3959e0ddbcb9ee45bd647609c60915e9efa01e70abe0cd9750 Classify Unicode controls and direction overrides in external text.
-fn unsafe_character(ch: char) -> bool {
+// verus-boundary 8a7f43443437700c12712d5b31ad85fdcdd66fcae6d02c6a84a8efbb53126c36 Classify Unicode controls and direction overrides in external text.
+pub(crate) fn unsafe_character(ch: char) -> bool {
     ch.is_control()
         || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
