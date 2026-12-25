@@ -98,16 +98,15 @@ The same-origin form sends the current subject to `POST /api/auth/orcid/start?lo
 
 The orcidBindings document is the credit receipt. Both the Paper account key and canonical iD are unique. A new receipt stores the grant amount at binding. Later changes affect new bindings only. Receipts without a reward field count as 100 credits once. After an interruption, refresh the account page and authorize again only if the link is missing. Disabling the client preserves existing credits. Restore this collection with the account data without issuing additional credits.
 
-## Authorize one Zenodo submission
+## Platform publication on Zenodo
 
-Configure a separate `ZENODO_CLIENT_ID` and `ZENODO_CLIENT_SECRET` in each API service's secret store. Both sites use production Zenodo. Register the corresponding callback on each client.
+Use a separate Confidential application per site. Inject only `ZENODO_CLIENT_ID` and `ZENODO_CLIENT_SECRET` from that API service's secret store. Both sites target production Zenodo. No personal token, browser grant or callback is used. The backend requests `client_credentials` with `deposit:write deposit:actions`, checks the owner against the approved uploader and verifies expiry. MongoDB serializes exchanges per client and stores a sealed grant. Uncertain exchanges, ownership conflicts and authorization failures pause work. An expired grant may be replaced only after confirmed expiry.
 
-- Staging uses `https://just-for-staging.lean4human.org/api/auth/zenodo/callback`
-- Production uses `https://lean4human.org/api/auth/zenodo/callback`
+Configure `ZENODO_REPRESENTATIVES` only for independently appointed company representatives. Use space-separated account keys, each the unpadded base64url SHA-256 of the UTF-8 compact JSON array `[issuer,subject]` of a verified NyxID person. An empty list disables new approvals. This role cannot approve its own submission. The application owner's account operates the deposit. Authorship comes from the approved manuscript.
 
-The server fixes the site, account, approved uploader and edition digests for the original submission. The same-origin browser form sends only the current `subject` and original `batch` to `POST /api/auth/zenodo/start?locale=en`. All files and papers in the submission share one callback. Later work stays outside it. Missing configuration or a missing batch prevents authorization.
-
-MongoDB stores a ten-minute, single-use state digest on the original `zenodoSubmissions` record. Only the initiating session and client can claim it. The backend exchanges the code once, checks `user.id`, expiry and both `deposit:write deposit:actions` scopes, and encrypts the access token for this site, client and batch. It discards refresh tokens. Denial, missing permission, an identity change or an uncertain exchange stops the handoff. A duplicate callback cannot exchange the code again. The `authorized` redirect confirms the grant only. Verify [publication and version DOI](https://github.com/the-omega-institute/lean4human/issues/2019) separately for each paper.
+1. The representative checks publication rights, contributions, priority, prior deposits and the version-specific mandate. Send the approval to `POST /api/v1/account/zenodo-editions`. Bind the submitter account, decimal uploader, SHA-256 of the private evidence and frozen work described in the [publication contract](oauth.zh.md). Keep the evidence private. The submitter or representative may stop subsequent writes via `POST /api/v1/account/zenodo-editions/withdraw` with the edition digest.
+2. Use the original NyxID account to POST one ordered list of approved edition digests to `/api/v1/account/zenodo-submissions`. Include the standard top-level `agentDisclosure` on every agent write. The returned `batch` identifies the submission. GET the same path for account-scoped status. Only recovery uses POST to the same path with `/resume` appended and the original `batch`. HTTP 202 acknowledges recovery.
+3. Each edition gets one durable work record. An unknown write stays pending. Recover a lost publication response by reading the original record. Expose the version DOI only after matching the public record, DataCite and both release files. Preserve existing [publication receipts](https://github.com/the-omega-institute/lean4human/issues/2019).
 
 ## Link a GitHub account
 

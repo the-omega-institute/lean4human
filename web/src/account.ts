@@ -109,6 +109,31 @@ export function readOrcidAccount(subject: string, signal: AbortSignal, request: 
   return readAccountSample('/api/v1/account/orcid', orcidAccount, subject, signal, request)
 }
 
+const zenodoItem = z.object({
+  problem: proofProblemId,
+  commit: z.string().regex(/^[0-9a-f]{40}$/),
+  title: z.string(),
+  state: z.enum(['pending', 'publishing', 'blocked', 'duplicate', 'uncertain', 'checking', 'verified']),
+  doi: z.string().regex(/^10\.5281\/zenodo\.[1-9]\d{0,19}$/).optional().catch(undefined),
+})
+const zenodoBatch = z.object({
+  batch: z.string().min(1),
+  phase: z.enum(['submitted', 'paused', 'completed']),
+  items: z.array(zenodoItem),
+})
+const zenodoProgress = z.strictObject({ batches: z.array(zenodoBatch) })
+export type ZenodoBatch = z.infer<typeof zenodoBatch>
+
+export async function readZenodoSubmissions(subject: string, signal: AbortSignal, request: typeof fetch = fetch) {
+  const { batches } = await readAccountSample('/api/v1/account/zenodo-submissions', zenodoProgress, subject, signal, async (url, init) => {
+    const response = await request(url, { ...init, mode: 'same-origin', redirect: 'error' })
+    if (response.ok && response.status !== 200) throw new Error('unavailable')
+    return response
+  })
+  signal.throwIfAborted()
+  return batches.filter(batch => batch.items.length > 0)
+}
+
 const preferencesPath = '/api/v1/account/paper-preferences'
 
 function bylineName(raw: string) {

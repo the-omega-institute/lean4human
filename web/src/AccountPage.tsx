@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChartNoAxesColumnIncreasing, Activity, ArrowLeft, ArrowUpRight, ArrowRight, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
-import { authNotice, cliServicePrompt, githubNotice, signInHref, type GitHubAccountStatus } from './account'
+import { ChartNoAxesColumnIncreasing, Activity, BookOpen, ArrowLeft, ArrowUpRight, ArrowRight, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
+import { authNotice, cliServicePrompt, githubNotice, readZenodoSubmissions, signInHref, type GitHubAccountStatus, type ZenodoBatch } from './account'
 import { SkillInvocation } from './SkillInvocation'
 import { AccountHonors } from './AccountHonors'
 import { GitHubAccount } from './GitHubAccount'
@@ -11,7 +11,46 @@ import type { BrowserAccount } from './useBrowserAccount'
 
 import { messages, oauthSetupHref } from './messages'
 import { pageHref } from './locale'
+import { problemHref } from './problems'
 import type { Locale } from './locale'
+
+function ZenodoSubmissions({ subject, locale }: { subject: string; locale: Locale }) {
+  const [batches, setBatches] = useState<ZenodoBatch[]>([])
+  useEffect(() => {
+    const controller = new AbortController()
+    void readZenodoSubmissions(subject, controller.signal).then(setBatches, () => {
+      // Show this optional section only after the account has confirmed a nonempty list.
+      if (!controller.signal.aborted) setBatches([])
+    })
+    return () => controller.abort()
+  }, [subject])
+  return <ZenodoSubmissionList locale={locale} batches={batches} />
+}
+
+export function ZenodoSubmissionList({ locale, batches }: { locale: Locale; batches: ZenodoBatch[] }) {
+  if (!batches.length) return null
+  const copy = messages(locale, 'account')
+  return <section className="account-card" aria-labelledby="zenodo-heading">
+    <h2 id="zenodo-heading"><BookOpen aria-hidden="true" />{copy.zenodoTitle}</h2>
+    <div className="account-body">
+      {batches.map(batch => <div key={batch.batch}>
+        <p>{copy['zenodo-' + batch.phase]}</p>
+        <ul className="account-contribution-list">
+          {batch.items.map(item => <li key={item.problem + ':' + item.commit}>
+            <a className="account-proof-link" href={problemHref(locale, item.problem)}>
+              <strong><bdi>{item.title}</bdi></strong>
+              <code>{item.problem}</code>
+            </a>
+            <div className="account-contribution-links">
+              <p>{copy['zenodo-' + item.state]}</p>
+              {item.state === 'verified' && item.doi && <a href={'https://doi.org/' + item.doi} rel="noreferrer">DOI {item.doi}</a>}
+            </div>
+          </li>)}
+        </ul>
+      </div>)}
+    </div>
+  </section>
+}
 
 export function Account({ config, locale, account, serviceChat, changeChat }: {
   config: AppConfig | null; locale: Locale; account: BrowserAccount; serviceChat: boolean; changeChat: () => void
@@ -147,6 +186,8 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
         <span><strong>{messages(locale, 'permissions').title}</strong><small>{copy.permissionsHint}</small></span>
         <ArrowRight size={17} aria-hidden="true" />
       </a>}
+      {account.confirmedSubject && <ZenodoSubmissions key={'zenodo-' + account.confirmedSubject}
+        subject={account.confirmedSubject} locale={locale} />}
       {account.confirmedSubject && <GitHubAccount key={account.confirmedSubject} locale={locale}
         subject={account.confirmedSubject} onIdentity={githubChanged} refreshSession={account.refresh} />}
       {!affiliationFirst && affiliation}

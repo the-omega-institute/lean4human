@@ -24,7 +24,7 @@ use utoipa::ToSchema;
 pub(crate) mod overview_view;
 #[path = "problems/public_evidence.rs"]
 pub(crate) mod public_evidence;
-mod solution_paper;
+pub(crate) mod solution_paper;
 
 const INVALID_QUERY: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_catalog_query");
 const INVALID_LIMIT: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_catalog_limit");

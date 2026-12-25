@@ -895,3 +895,77 @@ pub(crate) fn paper_preference_saved(initial: bool, inserted: bool, matched: u64
 pub(crate) fn stored_paper_revision(revision: i64) -> bool {
     (1..=9_007_199_254_740_991).contains(&revision)
 }
+
+/// Draft ownership is mandatory. A public GET can redact the owner.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (uploader > 0 && ((published && !disclosed) || (disclosed && owner == uploader))),
+))]
+pub fn zenodo_owner(uploader: u64, owner: u64, disclosed: bool, published: bool) -> bool {
+    uploader != 0
+        && if disclosed {
+            owner == uploader
+        } else {
+            published
+        }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (cc_by && uncited && joint && approved && company && no_personal_doi),
+))]
+pub fn zenodo_eligible(
+    cc_by: bool,
+    uncited: bool,
+    joint: bool,
+    approved: bool,
+    company: bool,
+    no_personal_doi: bool,
+) -> bool {
+    cc_by && uncited && joint && approved && company && no_personal_doi
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (n > 0 && n <= 31457280 && valid_digest),
+))]
+pub fn zenodo_descriptor(n: u64, valid_digest: bool) -> bool {
+    n != 0 && n <= 30 * 1024 * 1024 && valid_digest
+}
+
+/// Every earlier step must already be confirmed. An outstanding write
+/// blocks every subsequent write, including a second publish.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (cursor < 7 && !uncertain &&
+        ((prepared && !prior) || (rejected && prior && same_request))),
+))]
+pub fn zenodo_may_write(
+    cursor: usize,
+    uncertain: bool,
+    prepared: bool,
+    rejected: bool,
+    prior: bool,
+    same_request: bool,
+) -> bool {
+    cursor < 7 && !uncertain && ((prepared && !prior) || (rejected && prior && same_request))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (status == 400 || status == 401 || status == 403 || status == 413 ||
+           status == 415 || status == 422 || status == 429),
+))]
+pub fn zenodo_rejected(status: u16) -> bool {
+    matches!(status, 400 | 401 | 403 | 413 | 415 | 422 | 429)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (appointed && distinct && account && evidence && publication && deposit && byline),
+))]
+pub fn zenodo_representative(
+    appointed: bool,
+    distinct: bool,
+    account: bool,
+    evidence: bool,
+    publication: bool,
+    deposit: bool,
+    byline: bool,
+) -> bool {
+    appointed && distinct && account && evidence && publication && deposit && byline
+}

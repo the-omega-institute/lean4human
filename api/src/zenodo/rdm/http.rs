@@ -1,0 +1,113 @@
+use super::*;
+use reqwest::{blocking, header, redirect::Policy, Method};
+#[cfg(not(test))]
+use std::io::Read;
+use std::time::Duration;
+
+const BASE: &str = "https://zenodo.org/api/records";
+pub(super) const RDM: &str = "application/vnd.inveniordm.v1+json";
+pub(super) struct Client {
+    http: blocking::Client,
+    bearer: header::HeaderValue,
+}
+impl Client {
+    // verus-boundary 17ab259ec37754961b86eb7399119e06bee5e1f2e86ed19f18c88118fdd9565f Construct a sensitive bearer header and blocking HTTPS-only client without proxies, redirects or automatic retries.
+    pub(super) fn new(token: &str) -> Result<Self> {
+        ensure(
+            !token.is_empty()
+                && token.len() <= 4096
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b)),
+            "invalid OAuth access token",
+        )?;
+        let mut bearer = header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| Error::Invalid("invalid bearer"))?;
+        bearer.set_sensitive(true);
+        let http = blocking::Client::builder()
+            .no_proxy()
+            .https_only(true)
+            .redirect(Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(120))
+            .user_agent("Lean4Human-Zenodo/1.0")
+            .build()
+            .map_err(|_| Error::Dependency("HTTP setup"))?;
+        Ok(Self { http, bearer })
+    }
+    // verus-boundary 6c279efdc3d9bffc69399a0d089f325f553ab602edbcc907583ec0a948763a89 Build a fixed-origin RDM request with content-specific media types and no token in the URL.
+    pub(super) fn build(&self, method: &str, path: &str, body: &[u8]) -> Result<blocking::Request> {
+        // The private caller constructs paths from numeric IDs and fixed file names only.
+        ensure(
+            path.is_empty()
+                || (path.starts_with('/')
+                    && !path.contains("..")
+                    && path
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/.-".contains(&b))),
+            "invalid RDM path",
+        )?;
+        let method = Method::from_bytes(method.as_bytes())
+            .map_err(|_| Error::Invalid("invalid RDM method"))?;
+        let accept = if path.ends_with("/content") && method == Method::GET {
+            "*/*"
+        } else if path.contains("/files") {
+            "application/json"
+        } else {
+            RDM
+        };
+        let mut req = self
+            .http
+            .request(method.clone(), format!("{BASE}{path}"))
+            .header(header::AUTHORIZATION, self.bearer.clone())
+            .header(header::ACCEPT, accept);
+        if !body.is_empty() {
+            req = req
+                .header(
+                    header::CONTENT_TYPE,
+                    if method == Method::PUT {
+                        "application/octet-stream"
+                    } else {
+                        "application/json"
+                    },
+                )
+                .body(body.to_vec());
+        }
+        req.build()
+            .map_err(|_| Error::Invalid("invalid RDM request"))
+    }
+}
+impl Transport for Client {
+    #[cfg(test)]
+    fn request(&mut self, method: &str, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>> {
+        tests::intercept(self.build(method, path, body)?, limit)
+    }
+    #[cfg(not(test))]
+    // verus-boundary 1250bbd8070580c9acd06a77e725b47b2e2e3fe10704ed61f323033f650df845 Execute one blocking RDM request, classify explicit write rejections with rejected and limit response bytes.
+    fn request(&mut self, method: &str, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>> {
+        let request = self.build(method, path, body)?;
+        let response = self
+            .http
+            .execute(request)
+            .map_err(|_| Error::Retryable("RDM transport failed"))?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(if matches!(status, 401 | 403) {
+                Error::Rejected(status)
+            } else if method == "GET" {
+                Error::Retryable("RDM read unsuccessful")
+            } else if policy::zenodo_rejected(status) {
+                Error::Rejected(status)
+            } else {
+                Error::Uncertain("RDM write not confirmed")
+            });
+        }
+        let mut out = vec![];
+        response
+            .take(limit as u64 + 1)
+            .read_to_end(&mut out)
+            .map_err(|_| Error::Retryable("interrupted RDM response"))?;
+        ensure(out.len() <= limit, "oversized RDM response")?;
+        Ok(out)
+    }
+}

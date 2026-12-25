@@ -597,6 +597,36 @@ async fn public_downloads_require_the_original_receipt_and_preserve_its_attribut
         .unwrap()
         .unwrap();
     assert_eq!(row.get_document("acceptedSolution").unwrap(), &accepted);
+    let mut work = json!({"problem":NAME,"first_github_id":"456","repository_id":"42","target_sha256":TARGET,"first_merge":MERGE,"proof_sha":LATER});
+    let owner = crate::auth::account_key("https://issuer.test", "ada");
+    let other = crate::auth::account_key("https://issuer.test", "eve");
+    db.collection::<Document>("githubIdentities")
+        .insert_one(doc! {"githubId":"456","issuer":"https://issuer.test","subject":"ada"})
+        .await
+        .unwrap();
+    assert!(current(&app, &work, &owner).await.is_err());
+    problems
+        .update_one(
+            doc! {"problemId":NAME},
+            doc! {"$set":{"tags":[{"category":"form","key":"open-question"}]}},
+        )
+        .await
+        .unwrap();
+    current(&app, &work, &owner).await.unwrap();
+    assert!(current(&app, &work, &other).await.is_err());
+    work["first_github_id"] = json!("457");
+    assert!(current(&app, &work, &owner).await.is_err());
+    work["first_github_id"] = json!("456");
+    for role in ["prior-solution", "written-proof"] {
+        problems
+            .update_one(
+                doc! {"problemId":NAME},
+                doc! {"$set":{"references":[{"role":role}]}},
+            )
+            .await
+            .unwrap();
+        assert!(current(&app, &work, &owner).await.is_err());
+    }
     records
         .update_one(
             doc! {"_id":receipt},

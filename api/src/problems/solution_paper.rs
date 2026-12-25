@@ -574,33 +574,129 @@ async fn verified(app: &App, problem: &str, requested: Option<&str>) -> Result<(
     Ok((topic, paper))
 }
 
+// verus-boundary e7141c54b52ada0a2f4decb0bb2cf2c8dad6f13d65bad35d882d0d7d58e92ec0 Match the accepted solution, source form and literature roles in the same registered problem before any deposit.
+pub(crate) async fn current(app: &App, work: &Value, account: &str) -> Result<()> {
+    use crate::catalog_policy::portal::{excluded_solution_roles, SourceForm, SourceFormSelection};
+    let problem = work["problem"].as_str().ok_or(MISSING)?;
+    let mut filter = published_evidence();
+    filter.extend(problem_identifier_filter(problem).ok_or(MISSING)?);
+    let (proof, solution) = excluded_solution_roles(true).ok_or(MISSING)?;
+    filter.extend(doc! {
+        "references.role":{"$nin":[proof,solution]}, "tagMigrationError":{"$exists":false},
+        "repository.id":work["repository_id"].as_str().ok_or(MISSING)?,
+        "target.digest":work["target_sha256"].as_str().ok_or(MISSING)?,
+        "acceptedSolution.mergeSha":work["first_merge"].as_str().ok_or(MISSING)?,
+    });
+    let row = app.public_problems.evidence_collection(&app.store).await?
+        .aggregate([doc! {"$match":filter}, proofs::with_accepted_solution(),
+            doc! {"$match":{"acceptedSolutionReceipt.proofSha":work["proof_sha"].as_str().ok_or(MISSING)?}},
+            doc! {"$project":{"tags":1,"author":{"$arrayElemAt":["$acceptedSolutionReceipt.author.githubId",0]}}}])
+        .collation(catalog_collation()).max_time(MAX_TIME).await?.try_next().await?.ok_or(MISSING)?;
+    let tags = row.get_array("tags").map_err(|_| MISSING)?;
+    let forms = tags
+        .iter()
+        .filter_map(|t| t.as_document())
+        .filter(|d| d.get_str("category").ok() == Some("form"))
+        .map(|d| d.get_str("key").unwrap_or(""));
+    if !matches!(
+        crate::tags::source_forms(forms),
+        SourceFormSelection::One(SourceForm::Conjecture | SourceForm::OpenQuestion)
+    ) {
+        return Err(MISSING);
+    }
+    let author = row.get_str("author").map_err(|_| MISSING)?;
+    if !github::valid_id(author) || work["first_github_id"] != author {
+        return Err(MISSING);
+    }
+    {
+        let binding = app
+            .store
+            .durable_collection("githubIdentities")
+            .find_one(doc! {"githubId":author})
+            .projection(doc! {"issuer":1,"subject":1})
+            .await?
+            .ok_or(MISSING)?;
+        if crate::auth::account_key(
+            binding.get_str("issuer").map_err(|_| MISSING)?,
+            binding.get_str("subject").map_err(|_| MISSING)?,
+        ) != account
+        {
+            return Err(MISSING);
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary dfb0066904c7ded355bc463e7052dfa5ce3084069cd7a3031ca0718f7d894de0 Compare the complete approved provenance and both descriptors to the scoped GitHub Release, then return the verified bytes.
+pub(crate) async fn originals(app: &App, work: &Value, account: &str) -> Result<(Bytes, Bytes)> {
+    current(app, work, account).await?;
+    let problem = work["problem"].as_str().ok_or(MISSING)?;
+    let (topic, paper) =
+        verified(app, problem, Some(work["commit"].as_str().ok_or(MISSING)?)).await?;
+    let m = &paper.metadata;
+    let origin = proofs::PaperOrigin {
+        problem,
+        repository: &m.repository,
+        id: topic.id,
+        target: &topic.target,
+        proof: &topic.proof,
+        commit: &m.commit,
+        tex: &m.tex_sha256,
+    };
+    if work["work"] != origin.work().ok_or(MISSING)?
+        || work["repository"] != topic.repository
+        || !topic.repository.ends_with(&format!("/{problem}"))
+        || work["repository_id"].as_str() != Some(topic.id.to_string().as_str())
+        || work["target_sha256"] != topic.target
+        || work["proof_sha"] != topic.proof
+        || work["first_merge"] != topic.first
+        || work["tex_sha256"] != m.tex_sha256
+        || work["pdf"]["sha256"] != m.pdf_sha256
+        || work["pdf"]["bytes"] != paper.pdf.len()
+        || work["source"]["sha256"] != m.source_sha256
+        || work["source"]["bytes"] != paper.source.len()
+    {
+        return Err(MISSING);
+    }
+    Ok((paper.pdf, paper.source))
+}
+
 /// Read the currently verified solution paper and its version-bound download URLs.
 #[utoipa::path(get,path="/api/v1/problems/{problemId}/solution-paper",operation_id="getSolutionPaper",
     params(("problemId"=String,Path)),responses(
         (status=200,description="Verified paper metadata and download URLs for the latest published merge.",body=PaperMetadata),
         (status=404,description="No verified paper"),(status=503,description="Provider unavailable")))]
-// verus-boundary bcd668557c44356c0e54eefff5d387bea2402302111a1c9c90ee608ebac32711 Serialize verified version metadata with the optional Mathesis DOI looked up by both artifact hashes.
+// verus-boundary f1cd0a57739baf02e06e14f11339b7abb020d12109233cbad90ccb6fc8044da6 Serialize verified version metadata with the optional Mathesis DOI looked up by both artifact hashes.
 pub(super) async fn metadata(
     State(app): State<App>,
     Path(problem): Path<String>,
 ) -> Result<Json<PaperMetadata>> {
     let (topic, verified) = verified(&app, &problem, None).await?;
     let mut paper = verified.metadata;
-    paper.doi = proofs::solution_doi(
-        &app.http,
-        proofs::PaperOrigin {
-            problem: &topic.problem,
-            repository: &paper.repository,
-            id: topic.id,
-            target: &paper.target_digest,
-            proof: &topic.proof,
-            commit: &paper.commit,
-            tex: &paper.tex_sha256,
-        },
+    let origin = proofs::PaperOrigin {
+        problem: &topic.problem,
+        repository: &paper.repository,
+        id: topic.id,
+        target: &paper.target_digest,
+        proof: &topic.proof,
+        commit: &paper.commit,
+        tex: &paper.tex_sha256,
+    };
+    paper.doi = match crate::zenodo::readback(
+        &app,
+        &origin,
+        &topic.first,
         &paper.pdf_sha256,
         &paper.source_sha256,
     )
-    .await;
+    .await
+    {
+        Ok(Some(doi)) => Some(doi),
+        Ok(None) => {
+            proofs::solution_doi(&app.http, origin, &paper.pdf_sha256, &paper.source_sha256).await
+        }
+        Err(_) => None,
+    };
     Ok(Json(paper))
 }
 

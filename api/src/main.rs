@@ -181,6 +181,9 @@ pub struct Application {
     github: github::GitHub,
     orcid: orcid::Orcid,
     zenodo: Option<zenodo::OAuth>,
+    zenodo_representatives: Vec<String>,
+    zenodo_wakeup: tokio::sync::Notify,
+    zenodo_indexes: tokio::sync::OnceCell<()>,
     org_base: url::Url,
     organization_id: Option<String>,
     actions: &'static [&'static permissions::Action],
@@ -199,7 +202,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary b6a64492bf65506d53b841adfd9fdf4dcbe33a0e94979590c516181468abdd05 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
+    // verus-boundary 2697f0b18804cfdcd17e1cf02c2987f4d9f6da39b6766d19a82660fa1959c7a0 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -309,6 +312,15 @@ impl Application {
             github,
             orcid,
             zenodo,
+            zenodo_wakeup: tokio::sync::Notify::new(),
+            zenodo_indexes: Default::default(),
+            zenodo_representatives: env
+                .get("ZENODO_REPRESENTATIVES")
+                .into_iter()
+                .flat_map(|v| v.split_ascii_whitespace())
+                .filter(|v| auth::valid_state(v))
+                .map(String::from)
+                .collect(),
             org_base,
             organization_id,
             actions: permissions::ACTIONS,
@@ -575,7 +587,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 0d6034451f9a6cffe3bd617107da877b40baebb6467e890dcef700bb08627d4c Starts the existing server and background workers, including the independent Paper search index preparation, and handles shutdown.
+// verus-boundary 9dee6010022f721e488ea9fdf91651292c412d806deb83a66928d31cfc38d1e3 Starts the existing server and background workers, including the independent Paper search index preparation, and handles shutdown.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -685,6 +697,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         _ = &mut publisher => unreachable!(),
         _ = provisioning::ProblemProvisioner::run_pending_publishers(&app) => unreachable!(),
         _ = proofs::run_pending(&app) => unreachable!(),
+        _ = zenodo::run_pending(&app) => unreachable!(),
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
     indexes.abort();
