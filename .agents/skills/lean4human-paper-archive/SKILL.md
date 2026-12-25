@@ -108,13 +108,18 @@ fi
 | `authors_approved` | 仅所有作者确认贡献、定稿与共同责任后为 true |
 | `archive_doi` | 仅个人稿必填，严禁联署稿提供 |
 
-新稿、首解者代投许可及 Catalog 回执三处均要求 `authorize_publication=true`。`individual` 三处均为 `authorize_zenodo=false`，`joint` 三处均为 `authorize_zenodo=true`。后者专指授权受控发布者代办。以下命令只在本地检查输入一致性，不产生投稿文件，也不证明事实或授权。
+个人作者缺少单位或 iD 时省略相应字段，不写 null。核实作者身份，注意异体字、姓名倒排和机构名变体。新稿、首解者代投许可及 Catalog 回执三处均要求 `authorize_publication=true`。`individual` 三处均为 `authorize_zenodo=false`，`joint` 三处均为 `authorize_zenodo=true`。后者专指授权受控发布者代办。以下命令只在本地检查输入一致性，不产生投稿文件，也不证明事实或授权。
 
 ```sh
 [ "$MODE" = preview ] && [ -n "$S" ] || exit 2
 jq -e --arg track "$AUTHORSHIP" --slurpfile d problem.json --slurpfile e edition.json '
   .paper as $m | $d[0] as $p |
   def text_ok($n): type=="string" and test("\\S") and (test("\\p{Cc}")|not) and utf8bytelength<=$n;
+  def orcid_ok:
+    type=="string" and length==19 and test("^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$")
+    and (gsub("-";"") as $id |
+      (reduce ($id[:15]|explode[]) as $digit (0; ((. + $digit - 48) * 2) % 11)) as $sum |
+      ((12 - $sum) % 11) as $check | $id[-1:]=="0123456789X"[$check:($check+1)]);
   select(.version==1 and .edition==$e[0] and ($m|type=="object")) |
   $m.authorship as $a | $m.authors as $authors |
   select(($a|type=="object") and ($authors|type=="array" and length<=100)) |
@@ -132,9 +137,10 @@ jq -e --arg track "$AUTHORSHIP" --slurpfile d problem.json --slurpfile e edition
     and ($m.title|text_ok(1000)) and ($m.abstract|text_ok(20000)) and ($m.agent|text_ok(80))
     and all($people[]; type=="object" and (keys-["name","affiliation","orcid"])==[]
       and (.name|text_ok(160))
-      and (.affiliation==null or (.affiliation|text_ok(400)))
-      and (.orcid==null or (.orcid|type=="string" and test("^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$")))
-      and (.name|test("^\\s*(Lean4Human|The Omega Institute|ChronoAI Pte\\. Ltd\\.)\\s*$";"i")|not))
+      and ((has("affiliation")|not) or (.affiliation|text_ok(400)))
+      and ((has("orcid")|not) or (.orcid|orcid_ok))
+      and (.name|sub("^(?<last>[^,]*),(?<first>.*)$";"\(.first)\(.last)")|gsub("[\\s.]";"")
+        |test("^(lean4human|theomegainstitute|chronoaipteltd)$";"i")|not))
     and ([$people[].orcid|select(.!=null)] | length==(unique|length))
     and ($a|keys)==(["track","platform","project","company","contributions",
       "corresponding_author","ai_use","authors_approved"] + (if $joint then [] else ["archive_doi"] end) | sort)
