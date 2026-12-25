@@ -560,7 +560,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary f5dd1f4774a6d714341307421487a7e74b47737aa3f90b884d8849bce2450053 Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
+    // verus-boundary 5eb2e4b178625645b815f65ab0f7aac00e35cca1bc68df6fb0eaca4c48393cac Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -660,9 +660,25 @@ impl Attempt<'_> {
         let number = evidence.identity.pull_request;
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let (topic, created_at) = if run.topic_workflow() {
-            let (topic, canonical) = self
+            let (mut topic, canonical) = self
                 .check_topic(access, run, pull, &evidence.identity, &upload)
                 .await?;
+            // The v1 contributor is the PR writer. Only the verified checker
+            // and the immutable base/head diff can distinguish a recheck.
+            let identity = &evidence.identity;
+            if migration_checker(&identity.harness_revision) == policy::Checker::SolutionPaper
+                && identity.base != self.registration.baseline_sha
+            {
+                let comparison: Value = json(access.request(
+                    Method::GET,
+                    &format!(
+                        "repos/{}/compare/{}...{}?per_page=1",
+                        self.slug, identity.base, identity.head
+                    ),
+                ))
+                .await?;
+                topic.paper_only = paper_only_change(&comparison, &identity.base)?;
+            }
             (Some(topic), canonical.pull.created_at)
         } else if let Some(original) = pull {
             (None, original.created_at.clone())
@@ -709,7 +725,7 @@ impl Attempt<'_> {
         Ok((citation, bytes))
     }
 
-    // verus-boundary 4f51242455147a3f3e771bb7619c9718c2a2d5d647e2626f6e79374d478194cb Reads the canonical pull and protected workflow and returns the same provider response for permission checks.
+    // verus-boundary 7a203b12dddfdb4e3b599901701e39ed69c0daef437024e6b949fbb1953d9cc3 Reads the canonical pull and protected workflow and returns the same provider response for permission checks.
     async fn check_topic(
         &self,
         access: &ProofAccess<'_>,
@@ -732,23 +748,26 @@ impl Attempt<'_> {
                 head_branch: canonical.pull.head.branch.clone(),
                 author_id: canonical.user.id.to_string(),
                 base_sha: Some(identity.base.clone()),
+                paper_only: false,
             },
             canonical,
         ))
     }
 
-    // verus-boundary 9680afaf9269e8b60971be36c3153b0dd17ded0cd0dcb837ff6a31f9d8c37c21 Rechecks the current contributor and GitHub write access for recovery and the stored first solution for ordinary updates.
+    // verus-boundary de0200b5b451ff9bef69986752093b969171413b196e26df3ad0e6b8988fa8ec Rechecks the current contributor and GitHub write access for recovery and the stored first solution for ordinary updates.
     async fn check_proof_author(
         &self,
         app: &App,
         access: &ProofAccess<'_>,
-        base: &str,
+        evidence: &MergeEvidence,
         policy_upgrade: bool,
-        recovery: bool,
         current: &CanonicalPull,
     ) -> Verification<()> {
+        let base = evidence.base.as_str();
+        let recovery = evidence.recovery;
+        let paper_only = evidence.topic.paper_only;
         let template = policy_upgrade && requested_template(&current.pull.head.branch).is_some();
-        if !template && !recovery && base == self.registration.baseline_sha {
+        if !template && !recovery && !paper_only && base == self.registration.baseline_sha {
             return Ok(());
         }
         let inbox = app
@@ -773,7 +792,7 @@ impl Attempt<'_> {
             if !current.user.can_update(access, self.slug, &owner).await? {
                 return Err("proof_author_or_write_access_required");
             }
-        } else if template {
+        } else if template || paper_only {
             return Err("accepted_solution_required");
         }
         Ok(())
@@ -1149,7 +1168,7 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary cc440820c1c9bbb94971c8d20ba119f90b8abe7d9bce53bc04f55bd9b46c91b4 Checks the GitHub candidate and head commits, recovery tree, protected base, pull and contributor permission.
+    // verus-boundary 11e93e34f70e2dae6211766d78dae44d7119998f13f6dd83412a31d40a504202 Checks the GitHub candidate and head commits, recovery tree, protected base, pull and contributor permission.
     pub(super) async fn current_merge_candidate(
         &self,
         app: &App,
@@ -1206,7 +1225,7 @@ impl Attempt<'_> {
             return Err("topic_main_mismatch");
         }
         topic.check(&current, self, number, base, head)?;
-        self.check_proof_author(app, access, base, policy_upgrade, *recovery, &current)
+        self.check_proof_author(app, access, evidence, policy_upgrade, &current)
             .await?;
         if current.test_merge_sha()? != merge {
             return Err("merge_candidate_pending");
@@ -1570,7 +1589,7 @@ impl Registration {
             .map(|solution| solution.owner))
     }
 
-    // verus-boundary 4a260cf43fc2d231b540ece949e00dbd299fa2ad8708bf64649af8d5da02bb59 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
+    // verus-boundary 2fbee81524d5bb78e6970c7f8a52a95bccc273e89a4cd024d9a0386ea2eaa353 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
     pub(super) async fn first_solution(
         &self,
         access: &ProofAccess<'_>,
@@ -1633,6 +1652,7 @@ impl Registration {
             proof.extend(doc! {
                 "problemId": &self.problem_id,
                 "verifiedReceipt.citation.proofSha": &head,
+                "verifiedReceipt.citation.topicProof.paperOnly": {"$ne":true},
                 "verifiedReceipt.citation.receiptEvidence.workflowKind": TOPIC_SOURCE,
                 "verifiedReceipt.citation.receiptEvidence.workflowRevision": &previous,
                 "verifiedReceipt.citation.verdict": {"$in": ["proved", "disproved", POLICY_UPGRADE, TITLE_ERRATUM]},
@@ -2201,6 +2221,31 @@ struct TopicProof {
     author_id: String,
     #[serde(default)]
     base_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    paper_only: bool,
+}
+
+// verus-boundary 6d1227a7a8684749a27837996c7375c7c77b7f911b735a1b59a6f002752a7c7c Projects the pinned GitHub comparison and its file names and statuses into paper_supplement.
+fn paper_only_change(comparison: &Value, base: &str) -> Verification<bool> {
+    let files = comparison["files"]
+        .as_array()
+        .ok_or("paper_change_unverified")?;
+    let single = match files.as_slice() {
+        [file] => Some(file),
+        _ => None,
+    };
+    policy::paper_supplement(
+        comparison["base_commit"]["sha"] == base && comparison["merge_base_commit"]["sha"] == base,
+        !files.is_empty()
+            && files.iter().all(|file| {
+                file["filename"]
+                    .as_str()
+                    .is_some_and(|name| !name.is_empty())
+            }),
+        single.is_some_and(|file| file["filename"] == "paper/note.tex"),
+        single.is_some_and(|file| matches!(file["status"].as_str(), Some("added" | "modified"))),
+    )
+    .ok_or("paper_change_unverified")
 }
 
 impl TopicProof {
@@ -3565,7 +3610,7 @@ fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     Ok((plan, receipt, hash(&log)))
 }
 
-// verus-boundary 49620d57df560b840ae489ec27481bd2a0d7b7a1bb92437ca19ae478613cd335 Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
+// verus-boundary 791f21d31bd2c2ced006912ae7bd039c1ef366b6766c726222f5f10c56f5c6ad Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
 fn check_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -3639,7 +3684,9 @@ fn check_archive(
     let comparison = &receipt.comparison;
     let compiler_only = matches!(
         migration_checker(&identity.harness_revision),
-        policy::Checker::Compiler | policy::Checker::SerializedPublisher
+        policy::Checker::Compiler
+            | policy::Checker::SerializedPublisher
+            | policy::Checker::SolutionPaper
     );
     if receipt.schema != SCHEMA
         || !policy::kernel_evidence(policy::KernelReceipt {
@@ -3913,6 +3960,10 @@ mod availability_tests {
             );
             assert_eq!(
                 check(&compiled, crate::provisioning::SERIALIZED_PUBLISHER),
+                Ok(())
+            );
+            assert_eq!(
+                check(&compiled, crate::provisioning::SOLUTION_PAPER_CHECKER),
                 Ok(())
             );
             assert_eq!(check(&jobs, CHECKER), Err(UPLOAD_UNAVAILABLE));
