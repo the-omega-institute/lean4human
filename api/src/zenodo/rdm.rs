@@ -260,7 +260,7 @@ fn published(
     Ok(doi.to_owned())
 }
 
-// verus-boundary 97823dc2d0989cfbe9eed7f8fe741bd486292c80e4f7299638484bd1a9874d69 Decode durable checkpoints, apply may_write, recheck authorization and save intent before each RDM mutation.
+// verus-boundary ee5c52b2e7f3ef0b555f8792323c993fce802249975a4a20616826e5130ac832 Decode durable checkpoints, apply may_write, recheck authorization and save intent before each RDM mutation.
 fn run(
     uploader: &str,
     work: &Value,
@@ -322,7 +322,12 @@ fn run(
     )?;
     let unresolved = job["phase"] == "uncertain";
     if unresolved && cursor + 1 != plan.len() {
-        return Err(Error::Uncertain("original draft operation is unresolved"));
+        let step = plan[cursor];
+        if !matches!(step, "put_pdf" | "put_source")
+            || !hex(text(&job["steps"][step]["response_sha256"]), 64)
+        {
+            return Err(Error::Uncertain("original draft operation is unresolved"));
+        }
     }
     let mut id = if cursor == 0 {
         ensure(job.get("deposit_id").is_none(), "unexpected draft id")?;
@@ -363,7 +368,7 @@ fn run(
             }
         }
         if step == "publish" {
-            if unresolved {
+            if unresolved && i == cursor {
                 break;
             }
             let list = read(http, &format!("{draft}/files"))?;
@@ -411,6 +416,22 @@ fn run(
         };
         let request = digest(&json!([method, path, sha(body)]));
         let prior = job["steps"].get(step);
+        // A prior worker received a successful JSON response but could not
+        // interpret the upload status. Reconcile that PUT by reading the
+        // exact bytes from the owner-checked draft. Never repeat the PUT.
+        if unresolved && i == cursor {
+            if method != "PUT"
+                || job["steps"][step]["request_sha256"] != request
+                || http.request("GET", &path, &[], body.len())? != body
+            {
+                return Err(Error::Uncertain("draft upload not confirmed"));
+            }
+            job["steps"][step]["status"] = json!("confirmed");
+            job["phase"] = json!("prepared");
+            job["cursor"] = json!(i + 1);
+            ledger.save(&job)?;
+            continue;
+        }
         ensure(
             policy::zenodo_may_write(
                 i,
@@ -473,12 +494,13 @@ fn run(
             1 => files_match(&r, "pending", &files),
             _ => {
                 let (name, bytes) = files[(file_step - 2) / 2];
-                r["key"] == name
-                    && if file_step % 2 == 0 {
-                        r["status"] == "pending"
-                    } else {
-                        r["status"] == "completed" && r["size"].as_f64() == Some(bytes.len() as f64)
-                    }
+                policy::zenodo_file_receipt(
+                    r["key"] == name,
+                    file_step % 2 == 0,
+                    r["status"] == "pending",
+                    r["status"] == "completed",
+                    r["size"].as_f64() == Some(bytes.len() as f64),
+                )
             }
         };
         if !valid {

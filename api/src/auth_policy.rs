@@ -930,6 +930,20 @@ pub fn zenodo_descriptor(n: u64, valid_digest: bool) -> bool {
     n != 0 && n <= 30 * 1024 * 1024 && valid_digest
 }
 
+/// A direct transfer can already be readable before its commit.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (same_file && ((upload && pending) || (completed && exact_size))),
+))]
+pub fn zenodo_file_receipt(
+    same_file: bool,
+    upload: bool,
+    pending: bool,
+    completed: bool,
+    exact_size: bool,
+) -> bool {
+    same_file && ((upload && pending) || (completed && exact_size))
+}
+
 /// Every earlier step must already be confirmed. An outstanding write
 /// blocks every subsequent write, including a second publish.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
