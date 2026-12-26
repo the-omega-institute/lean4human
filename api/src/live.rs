@@ -307,7 +307,7 @@ impl Research {
     }
 }
 
-// verus-boundary 41c82c43ccf5fa3da7dc4f502b5c598291528f5989cb55ae51d81c13f2171f6e Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page and ledger::proof_limit.
+// verus-boundary fc5017b0f283db4d9ea61cc50456df7981ccbaa16c5a15a0bdbc406bf381b22a Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page and ledger::proof_limit.
 pub(crate) async fn research_snapshot(
     app: &App,
 ) -> super::Result<(serde_json::Value, Vec<(i64, i32)>)> {
@@ -352,14 +352,17 @@ pub(crate) async fn research_snapshot(
     // even if the most recent submission was returned for changes.
     let mut visible = crate::papers::PUBLIC_STATES.to_vec();
     visible.push("changes-requested");
+    let confirmed = doc! {"$size":{"$filter":{"input":{"$ifNull":["$findings",[]]},
+    "as":"f","cond":{"$eq":["$$f.status","confirmed"]}}}};
     let mut cursor = rounds
         .aggregate([
             doc! {"$match":{"treeScope":{"$exists":false},"decisionSlot":{"$type":"string"},"sourceSha256":{"$type":"string"},
             "status":{"$in":visible}}},
-            doc! {"$group":{"_id":"$sourceSha256","latest":{"$max":"$_id"},
+            doc! {"$group":{"_id":"$sourceSha256",
+            "latest":{"$top":{"sortBy":{"_id":-1},"output":{"id":"$_id","confirmed":confirmed}}},
             "busy":{"$max":{"$ne":["$status","changes-requested"]}}}},
             doc! {"$match":{"busy":false}},
-            doc! {"$project":{"_id":"$latest"}},
+            doc! {"$project":{"_id":"$latest.id","confirmed":"$latest.confirmed"}},
             doc! {"$sort":{"_id":-1}},
             doc! {"$limit":4097},
         ])
@@ -371,7 +374,9 @@ pub(crate) async fn research_snapshot(
             return Err(unavailable);
         }
         let id = row.get_object_id("_id").map_err(|_| unavailable)?;
-        revisions.push(json!({"id":id.to_hex(),"status":"changes-requested"}));
+        let confirmed = row.get_i32("confirmed").map_err(|_| unavailable)?;
+        revisions
+            .push(json!({"id":id.to_hex(),"status":"changes-requested","confirmed":confirmed}));
     }
     let mut filter = crate::problems::published_evidence();
     filter.insert("publicEvidence.status", "unproved");

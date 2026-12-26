@@ -7,7 +7,7 @@ use super::{
 use futures_util::{stream::SplitSink, StreamExt};
 use kameo::prelude::{Actor, ActorRef, Context, Spawn};
 use serde_json::Value;
-use std::convert::Infallible;
+use std::{collections::HashMap, convert::Infallible};
 
 type Writer = SplitSink<WebSocket, Message>;
 
@@ -91,18 +91,19 @@ fn parse(text: &str) -> Result<Command, &'static str> {
 
 type Outcome<T> = Result<T, &'static str>;
 
-// verus-boundary 90c41b5bef05c28f3fe4722275041357257955bdf7d28ce8cb78ee2b5818f420 Map the MongoDB review hints and shared JSON rows to per-account event identifiers for the ledger.
+// verus-boundary adb5f73d0ca213bd80a72518834c83cf60c1ef27cc327137e2a90005e3ff820b Map the MongoDB review hints and shared JSON rows to per-account event identifiers for the ledger.
 async fn choices(
     app: &App,
     account: &str,
     tasks: &[String],
     snapshot: &Value,
     trees: bool,
-) -> Outcome<Vec<Candidate>> {
+) -> Outcome<(Vec<Candidate>, HashMap<String, i32>)> {
     if snapshot["type"] != "research" {
         return Err("unavailable");
     }
     let mut items = Vec::new();
+    let mut confirmed = HashMap::new();
     for task in tasks {
         match task.as_str() {
             "review" if snapshot["papers"].as_array().is_some_and(|r| !r.is_empty()) => {
@@ -125,6 +126,11 @@ async fn choices(
                 };
                 for row in snapshot[key].as_array().ok_or("unavailable")? {
                     let id = row[field].as_str().ok_or("unavailable")?.to_string();
+                    if task == "revision" {
+                        let count = row["confirmed"].as_u64().ok_or("unavailable")?;
+                        confirmed
+                            .insert(id.clone(), i32::try_from(count).map_err(|_| "unavailable")?);
+                    }
                     items.push(Candidate {
                         task: task.clone(),
                         event_id: format!("{task}:{id}"),
@@ -146,7 +152,7 @@ async fn choices(
             _ => (),
         }
     }
-    Ok(items)
+    Ok((items, confirmed))
 }
 
 struct Session {
@@ -169,10 +175,10 @@ impl Session {
             .await;
     }
 
-    // verus-boundary ccad3b322666e34469c6ad9f72464b41c9a5206b4e8ea142dc4484f53c8e7536 Forward current filtered candidates and verified binding to the durable offer coordinator.
+    // verus-boundary 2e3e2d321889116a77fb11d294c38ae8aa94d3d0034e651c30c5256f27d10658 Forward current filtered candidates and verified binding to the durable offer coordinator.
     async fn next(&mut self) -> Outcome<Option<Delivery>> {
         let account = &self.identity.account;
-        let items = if let Some(frame) = &self.snapshot {
+        let (items, confirmed) = if let Some(frame) = &self.snapshot {
             choices(
                 &self.app,
                 account,
@@ -198,7 +204,7 @@ impl Session {
         } else {
             "unknown"
         };
-        coordinator::offer(&self.app, &self.route, items)
+        coordinator::offer(&self.app, &self.route, items, confirmed)
             .await
             .map_err(|_| "unavailable")
     }
@@ -633,6 +639,81 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
+    async fn revision_snapshot_reopens_only_for_new_confirmed_evidence_or_a_new_round() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (env, db) = mongo_fixture().await;
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let rounds = db.collection::<mongodb::bson::Document>("papers");
+        let id = ObjectId::new();
+        let mut paper = doc! {"_id":id, "status":"changes-requested","sourceSha256":"edition",
+        "decisionSlot":"edition","findings":[{"status":"confirmed"}]};
+        rounds.insert_one(&paper).await.unwrap();
+        let route = ledger::test_route("reader");
+        ledger::register(&app, &route, async || Ok(900_000))
+            .await
+            .unwrap();
+        let next = async || {
+            let (frame, _) = research_snapshot(&app).await.unwrap();
+            let (items, counts) =
+                choices(&app, &route.account, &["revision".into()], &frame, false)
+                    .await
+                    .unwrap();
+            coordinator::offer(&app, &route, items, counts)
+                .await
+                .unwrap()
+        };
+        let finish = async |delivery: &Delivery| {
+            for action in ["received", "accept", "complete"] {
+                ledger::apply(
+                    &app,
+                    &route,
+                    &format!("{action}-{}", delivery.delivery_id),
+                    &delivery.delivery_id,
+                    action,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            }
+        };
+        let first = next().await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&first.candidate).unwrap(),
+            json!({"id":id.to_hex(),"task":"revision","event_id":format!("revision:{id}")})
+        );
+        finish(&first).await;
+        rounds
+            .update_one(
+                doc! {"_id":id},
+                doc! {"$push":{"findings":{"$each":[
+                {"status":"dismissed"},{"status":"pending"}]}}},
+            )
+            .await
+            .unwrap();
+        assert!(next().await.is_none());
+        rounds
+            .update_one(
+                doc! {"_id":id},
+                doc! {"$set":{"findings.2.status":"confirmed"}},
+            )
+            .await
+            .unwrap();
+        let changed = next().await.unwrap();
+        assert_eq!(changed.candidate, first.candidate);
+        assert_ne!(changed.delivery_id, first.delivery_id);
+        finish(&changed).await;
+        assert!(next().await.is_none());
+        let newer = ObjectId::new();
+        paper.insert("_id", newer);
+        rounds.insert_one(paper).await.unwrap();
+        assert_eq!(next().await.unwrap().candidate.id, newer.to_hex());
+        app.research_coordinator.shutdown().await.unwrap();
+        app.actor_network.shutdown().await;
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
     async fn tree_review_candidates_respect_client_scope_and_pause() {
         use crate::auth::tests::{defaults, mongo_fixture};
         use mongodb::bson::doc;
@@ -664,6 +745,7 @@ mod tests {
                 choices(&app, reviewer, &tasks, &frame, trees)
                     .await
                     .unwrap()
+                    .0
                     .len(),
                 expected
             );
@@ -683,7 +765,7 @@ mod tests {
         eprintln!("13 rounds, 8 concurrent hint readers: {elapsed:?}");
         assert!(elapsed < Duration::from_secs(5));
         for (i, result) in results.into_iter().enumerate() {
-            assert_eq!(result.unwrap().len(), if i % 2 == 0 { 13 } else { 1 });
+            assert_eq!(result.unwrap().0.len(), if i % 2 == 0 { 13 } else { 1 });
         }
         assert_eq!(
             rounds
@@ -700,6 +782,7 @@ mod tests {
             choices(&paused, "new", &tasks, &frame, true)
                 .await
                 .unwrap()
+                .0
                 .len(),
             1
         );
@@ -737,7 +820,7 @@ mod tests {
         let route = ledger::test_route("reader");
         let tasks = ["proof".to_owned()];
         let (frame, _) = crate::live::research_snapshot(&app).await.unwrap();
-        let pool = choices(&app, &route.account, &tasks, &frame, false)
+        let (pool, _) = choices(&app, &route.account, &tasks, &frame, false)
             .await
             .unwrap();
         for i in (1..=51).rev() {
@@ -768,7 +851,7 @@ mod tests {
             .await
             .unwrap();
         let (frame, _) = crate::live::research_snapshot(&app).await.unwrap();
-        let pool = choices(&app, &route.account, &tasks, &frame, false)
+        let (pool, _) = choices(&app, &route.account, &tasks, &frame, false)
             .await
             .unwrap();
         assert_eq!(pool.len(), 128);

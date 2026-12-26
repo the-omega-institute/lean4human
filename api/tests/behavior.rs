@@ -1292,7 +1292,7 @@ async fn research_snapshot_filters_candidates_and_recovers_current_state() {
             doc! {"status":"completed","sourceSha256":"done","decisionSlot":"done"},
             doc! {"status":"changes-requested","sourceSha256":"legacy"},
             doc! {"_id":ObjectId::from_bytes([0;12]),"status":"changes-requested",
-            "sourceSha256":"edition","decisionSlot":"edition"},
+            "sourceSha256":"edition","decisionSlot":"edition","findings":[{"status":"confirmed"}]},
             doc! {"_id":latest,"status":"changes-requested","sourceSha256":"edition",
             "decisionSlot":"edition","owner":"private","votes":["secret"]},
             doc! {"owner":"other", "status":"withdrawn"},
@@ -1307,7 +1307,7 @@ async fn research_snapshot_filters_candidates_and_recovers_current_state() {
     prepare_research_fixture(&app).await;
     let mut expected = json!({"type":"research", "papers":[{"id":id.to_hex(), "status":"pending"}],
         "discoveryDay":crate::identity::now() / 86_400,
-        "revisions":[{"id":latest.to_hex(),"status":"changes-requested"}],
+        "revisions":[{"id":latest.to_hex(),"status":"changes-requested","confirmed":0}],
         "problems":[{"problemId":proof,"status":"unproved"}]});
     assert_eq!(research_snapshot(&app).await.unwrap().0, expected);
     papers
@@ -1322,8 +1322,8 @@ async fn research_snapshot_filters_candidates_and_recovers_current_state() {
         .unwrap();
     expected["papers"] = json!([]);
     expected["revisions"] = json!([
-        {"id":ObjectId::from_bytes([255;12]).to_hex(),"status":"changes-requested"},
-        {"id":latest.to_hex(),"status":"changes-requested"}
+        {"id":ObjectId::from_bytes([255;12]).to_hex(),"status":"changes-requested","confirmed":0},
+        {"id":latest.to_hex(),"status":"changes-requested","confirmed":0}
     ]);
     assert_eq!(research_snapshot(&app).await.unwrap().0, expected);
     // A malformed ID must not be forwarded or turn a read error into an empty list.
