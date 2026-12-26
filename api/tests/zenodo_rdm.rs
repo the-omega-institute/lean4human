@@ -41,6 +41,7 @@ struct Mock {
     writes: usize,
     timeout: usize,
     reject: usize,
+    readable_on_put: bool,
     corrupt: bool,
     changed: bool,
     hide: bool,
@@ -111,10 +112,16 @@ impl Transport for Mock {
             }
             ("PUT", "/42/draft/files/paper.pdf/content") => {
                 assert_eq!(b, b"pdf");
+                if self.readable_on_put {
+                    return Ok(list("completed")["entries"][0].to_string().into_bytes());
+                }
                 json!({"key":"paper.pdf","status":"pending"})
             }
             ("PUT", "/42/draft/files/source.zip/content") => {
                 assert_eq!(b, b"zip");
+                if self.readable_on_put {
+                    return Ok(list("completed")["entries"][1].to_string().into_bytes());
+                }
                 json!({"key":"source.zip","status":"pending"})
             }
             ("POST", "/42/draft/files/paper.pdf/commit") => list("completed")["entries"][0].clone(),
@@ -124,7 +131,7 @@ impl Transport for Mock {
             ("GET", "/42/draft/files") => list("completed"),
             ("GET", "/42/draft/files/paper.pdf/content") => {
                 assert_eq!(limit, 3);
-                return Ok(b"pdf".to_vec());
+                return Ok(if self.corrupt { b"bad" } else { b"pdf" }.to_vec());
             }
             ("GET", "/42/draft/files/source.zip/content") => {
                 assert_eq!(limit, 3);
@@ -158,6 +165,67 @@ impl Transport for Mock {
 }
 fn attempt(w: &Value, l: &mut Memory, h: &mut Mock) -> Result<String> {
     run("77", w, b"pdf", b"zip", l, &|_| Ok(()), h)
+}
+
+#[test]
+fn readable_put_uses_normal_file_commit_and_exactly_one_publish() {
+    let mut h = Mock {
+        readable_on_put: true,
+        ..Default::default()
+    };
+    let mut ledger = Memory::default();
+    assert_eq!(
+        attempt(&work(1), &mut ledger, &mut h).unwrap(),
+        "10.5281/zenodo.42"
+    );
+    assert_eq!(h.writes, 7);
+}
+
+#[test]
+fn acknowledged_put_recovers_only_the_original_readable_bytes() {
+    for (step, write, index) in [("put_pdf", 3, 0), ("put_source", 5, 1)] {
+        let w = work(1);
+        let mut h = Mock {
+            timeout: write,
+            ..Default::default()
+        };
+        let mut ledger = Memory::default();
+        assert!(attempt(&w, &mut ledger, &mut h).is_err());
+        let mut original = ledger.0.unwrap();
+        original["steps"][step]["response_sha256"] = json!(sha(list("completed")["entries"]
+            [index]
+            .to_string()
+            .as_bytes()));
+        for fail in ["request", "bytes", "owner", "receipt", ""] {
+            let mut l = Memory(Some(original.clone()));
+            let mut server = Mock {
+                draft: h.draft.clone(),
+                ..Default::default()
+            };
+            if fail == "request" {
+                l.0.as_mut().unwrap()["steps"][step]["request_sha256"] = json!("0".repeat(64));
+            }
+            if fail == "receipt" {
+                l.0.as_mut().unwrap()["steps"][step]["response_sha256"] = Value::Null;
+            }
+            if fail == "owner" {
+                server.final_owner = Some(json!(78));
+            }
+            if fail == "bytes" {
+                server.corrupt = true;
+            }
+            let result = attempt(&w, &mut l, &mut server);
+            if fail.is_empty() {
+                assert_eq!(result.unwrap(), "10.5281/zenodo.42");
+                assert_eq!(server.writes, 7 - write);
+                assert!(attempt(&w, &mut l, &mut server).is_ok());
+                assert_eq!(server.writes, 7 - write);
+            } else {
+                assert!(result.is_err(), "{fail}");
+                assert_eq!(server.writes, 0, "{fail}");
+            }
+        }
+    }
 }
 #[test]
 fn two_independent_editions_do_not_repeat_publication() {
