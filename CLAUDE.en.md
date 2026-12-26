@@ -233,6 +233,8 @@ Clean promptly and preserve work. Use the host’s registered lifecycle entry to
 
 Use Simplified Chinese by default for development discussions, collaboration documents, and issue and pull request descriptions. Agents working in this repository default to Simplified Chinese for progress updates, questions, and final replies.
 
+When merging into this repository's `dev`, follow the [merge permission guide](.chrono-harness/USAGE.md#dev-merge) if GitHub reports `REVIEW_REQUIRED` or `BLOCKED`. If the merging account is `loning`, the PR-only review exemption still applies, all required checks passed on the exact head and all other requirements are met, merge through the PR without waiting for another approval. Keep branch protections and checks intact.
+
 Each participating agent must confirm its actual model from its current runtime. If any participant cannot confirm its model, stop participating and submitting. For a Lean4Human business API write, attach each agent’s tool, actual model and work in the original JSON body at `agentDisclosure.agents`. For GitHub issues, PRs, reviews and comments, use the existing chrono-harness work event above for the tool and confirmed model. Briefly describe each participant’s work in the body. Keep private or anonymous work within its original access controls. [API fields and examples (Chinese)](docs/PRD-agent-disclosure.zh.md)
 
 Treat the `ChronoAIProject/NyxID` repository as read-only for every task in this repository. Do not make or delegate changes to its code, documentation, branches, issues, or pull requests. Address integration issues here or in the responsible Lean4Human skills repository. Normal NyxID sign-in and service calls are allowed.
