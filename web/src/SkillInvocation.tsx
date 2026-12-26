@@ -59,7 +59,7 @@ function TopicOptions({ locale, label, accepted, task, choice }: TopicProps & { 
     <label className="agent-paper-option">
       <input type="checkbox" checked={paper} onChange={event => setPaper(event.currentTarget.checked)} />
       <span>{accepted ? problem.writeOnly : copy.agentPaper}
-        <small>{accepted ? problem.writeOnlyHint : prompt.goal === 'research' ? copy.agentResearchPaperHint : copy.agentPaperHint}</small>
+        <small>{accepted ? problem.writeOnlyHint : copy.agentPaperHint}</small>
       </span>
     </label>
     {paper && <label className="agent-paper-option">
@@ -85,7 +85,7 @@ function TopicOptions({ locale, label, accepted, task, choice }: TopicProps & { 
       <a href={pageHref(locale, 'account') + '#paper-preferences'}>{copy.agentPreferences}</a>
     </div>
     <SkillInvocation locale={locale} label={writeup ? problem.writeOnly : label}
-      skillLabel={prompt.paper ? prompt.goal === 'research' ? copy.agentAutoGuide : problem.paperGuide : undefined} prompt={prompt} />
+      skillLabel={prompt.paper ? problem.paperGuide : undefined} prompt={prompt} />
   </>
 }
 
@@ -123,7 +123,7 @@ export function SkillInvocation({ locale, prompt: task, label, skillLabel }: {
       </button>
       {cmaHref && <a className="secondary-button" href={cmaHref} rel="noreferrer">
         <img src="/cma-pixel.svg" width="20" height="20" alt="" />
-        {task.skill === 'lean4human-auto' && task.paper ? copy.agentCmaPlain : copy.agentCma}
+        {copy.agentCma}
       </a>}
       <a href={source}>{skillLabel ?? copy.agentInstall}</a>
       <span role="status">{result === 'copied' ? copy.agentCopied : result === 'selected' ? copy.agentSelected : ''}</span>

@@ -81,7 +81,7 @@
 .agent-byline a, .agent-settings-warning button { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
 .agent-settings-warning button { background: none; border: 0; padding: 0; }
 .agent-workspace .skill-invocation { margin-top: 8px; }
-.agent-workspace .skill-invocation pre { max-height: 16rem; overflow-y: auto; font-size: .8125rem; }
+.agent-workspace .skill-invocation pre { font-size: .8125rem; }
 .agent-authorship a { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
 .agent-workspace .skill-invocation-actions { margin-top: 10px; }
 .research-sessions {
