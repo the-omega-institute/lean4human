@@ -1006,6 +1006,19 @@ pub fn zenodo_bearer_rejected(status: u16) -> bool {
     status == 401
 }
 
+/// Only the archived delivery in #2107 is evidence of a pre-upgrade HTTP 403.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (same_site && same_release && run == 52005823765 && attempt == 1),
+))]
+pub fn zenodo_refused_delivery(
+    same_site: bool,
+    same_release: bool,
+    run: u64,
+    attempt: i64,
+) -> bool {
+    same_site && same_release && run == 52005823765 && attempt == 1
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (if historical { appointed && distinct && !standing } else { standing }),
 ))]
