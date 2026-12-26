@@ -15,7 +15,7 @@ import { ContributorPage } from './ContributorPage'
 import { HomePage } from './HomePage'
 import { StoryPage } from './StoryPage'
 import { AboutPage, liveHref } from './AboutPage'
-import { BrandMark } from './BrandMark'
+import { BrandMark, DiscordMark, XMark } from './BrandMark'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { useAccountShell } from './useAccountShell'
 import { requestSession } from './account'
@@ -145,12 +145,12 @@ function Application() {
   const contacts = <nav className="contact-links" aria-label={t.contact}>
     <a className={page === 'about' ? 'primary-button' : undefined}
       href="https://discord.gg/az8cgXh7SX" target="_blank" rel="noreferrer" aria-describedby="new-tab">
-      {t.joinDiscord} <ArrowUpRight size={15} aria-hidden="true" />
+      <DiscordMark />{t.joinDiscord}
     </a>
     <a href="https://x.com/lean4human" target="_blank" rel="noreferrer" aria-describedby="new-tab">
-      {t.followX} <ArrowUpRight size={15} aria-hidden="true" />
+      <XMark /><span className="visually-hidden">{t.followX} </span><span translate="no">@lean4human</span>
     </a>
-    <a href={'mailto:' + contactEmail} translate="no"><Mail size={16} aria-hidden="true" />{contactEmail}</a>
+    <a href={'mailto:' + contactEmail} translate="no"><Mail size={18} aria-hidden="true" />{contactEmail}</a>
   </nav>
 
   return <div className="site" onClick={event => {

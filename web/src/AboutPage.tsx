@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { ArrowUpRight, BookOpen, GitBranch, Network, Orbit, Radio } from 'lucide-react'
+import { ArrowUpRight, BookOpen, GalleryHorizontalEnd, GitBranch, Network, Orbit, Radio } from 'lucide-react'
 import type { Locale } from './locale'
 import { MathObservatory3D } from './MathObservatory3D'
 import { messages } from './messages'
@@ -11,6 +11,7 @@ const projects = [
   { key: 'atlas', href: 'https://www.trureturing.org/', icon: Network },
   { key: 'books', href: 'https://books.trureturing.org/', icon: BookOpen },
   { key: 'live', href: liveHref, icon: Radio },
+  { key: 'omegart', href: 'https://omeg.art/', icon: GalleryHorizontalEnd },
   { key: 'chrono', href: 'https://chrono-ai.fun/', icon: Orbit },
   { key: 'github', href: 'https://github.com/the-omega-institute/', icon: GitBranch },
 ]

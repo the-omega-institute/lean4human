@@ -12,10 +12,10 @@
   text-wrap: balance;
 }
 .about-introduction p { margin-top: 16px; font-size: 1.1875rem; line-height: 1.6; text-wrap: pretty; }
-.about-introduction p + p { color: var(--muted); font-size: 1rem; line-height: 1.75; }
+.about-introduction p + p { color: var(--muted); font-size: 1rem; line-height: 1.75; text-wrap: balance; }
 .about-introduction .contact-links { margin-top: 24px; gap: 4px 22px; }
 .about-introduction .contact-links a { min-height: 44px; }
-.about-introduction .primary-button { padding-inline: 18px; }
+.about-introduction .primary-button { padding-inline: 14px; color: #000; }
 .about-page h2 { font-size: 1.375rem; }
 .about-links { list-style: none; margin: 16px 0 0; padding: 0; border-top: 1px solid var(--gold-border); }
 .about-links li { border-bottom: 1px solid var(--line); }

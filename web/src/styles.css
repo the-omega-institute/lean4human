@@ -175,9 +175,9 @@ button, a { touch-action: manipulation; }
 .footer-links > div:first-child, .contact-links { color: var(--fg); font-weight: 550; }
 .footer-links a, .contact-links a, .back-link { display: inline-flex; align-items: center; gap: 5px; }
 .footer-links a, .contact-links a { min-height: 32px; scroll-margin-block-end: 5rem; }
+.contact-links a { gap: 8px; overflow-wrap: anywhere; }
 .contact-links svg { flex: none; }
-.contact-links a:not(.primary-button) svg { color: var(--text-accent); }
-.contact-links a[translate="no"] { overflow-wrap: anywhere; }
+.contact-links a:not(.primary-button) svg { color: #fff; }
 .footer-links a:hover, .contact-links a:not(.primary-button):hover, .back-link:hover {
   color: var(--text-accent); text-decoration: underline; text-underline-offset: .2em;
 }
