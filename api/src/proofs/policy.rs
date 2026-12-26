@@ -1437,6 +1437,67 @@ pub fn maintenance_source(registered: bool, migration: bool, requested: bool) ->
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (!pending && matching_checker && !maintenance),
+))]
+pub fn solution_after_maintenance(
+    pending: bool,
+    matching_checker: bool,
+    maintenance: bool,
+) -> bool {
+    !pending && matching_checker && !maintenance
+}
+
+/// A portal request must originate from the installation on this exact topic.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (app && same_repository && matching_base && single_parent),
+))]
+pub fn portal_commit(
+    app: bool,
+    same_repository: bool,
+    matching_base: bool,
+    single_parent: bool,
+) -> bool {
+    app && same_repository && matching_base && single_parent
+}
+
+/// Called only for a request found by topic, base, official revision and head.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (!solved || requester_can_update),
+))]
+pub fn portal_maintenance(solved: bool, requester_can_update: bool) -> bool {
+    !solved || requester_can_update
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (next == Checker::SolutionPaper),
+))]
+pub fn portal_checker(next: Checker) -> bool {
+    matches!(next, Checker::SolutionPaper)
+}
+
+/// The portal can install the solution-and-paper checker on a registered topic,
+/// including an engineering refresh which leaves that checker unchanged.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (registered && prior_matches && next == Checker::SolutionPaper
+        && bound_topic && bound_revision && exclusive),
+))]
+pub fn portal_history(
+    registered: bool,
+    prior_matches: bool,
+    next: Checker,
+    bound_topic: bool,
+    bound_revision: bool,
+    exclusive: bool,
+) -> bool {
+    registered
+        && prior_matches
+        && portal_checker(next)
+        && bound_topic
+        && bound_revision
+        && exclusive
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == ((checker == Checker::OriginalEvent || checker == Checker::Publication || checker == Checker::SixHourProof
         || checker == Checker::Compiler || checker == Checker::SerializedPublisher || checker == Checker::SolutionPaper)
         && release_valid && next_matches && prior_matches)
@@ -1690,4 +1751,95 @@ pub(crate) fn pending_receipt(reason: &'static str) -> ReceiptStatus {
         reason: Some(reason),
         merge_pending: false,
     }
+}
+
+/// An open PR is never proof of a successful maintenance merge.
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, utoipa::ToSchema, Debug, PartialEq)
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "lowercase"))]
+pub enum TemplateStatus {
+    Pending,
+    Current,
+    Merged,
+    Closed,
+    Stale,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(status => ensures
+    (status is Merged) == (merged && verified),
+    (status is Closed) == (!merged && closed),
+    (status is Stale) == (!merged && !closed && !same),
+    (status is Current) == (!merged && !closed && same && current),
+    (status is Pending) == ((merged && !verified) || (!merged && !closed && same && !current)),
+))]
+pub fn template_status(
+    merged: bool,
+    verified: bool,
+    closed: bool,
+    same: bool,
+    current: bool,
+) -> TemplateStatus {
+    if merged {
+        if verified {
+            TemplateStatus::Merged
+        } else {
+            TemplateStatus::Pending
+        }
+    } else if closed {
+        TemplateStatus::Closed
+    } else if !same {
+        TemplateStatus::Stale
+    } else if current {
+        TemplateStatus::Current
+    } else {
+        TemplateStatus::Pending
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures
+    valid == (bot && same_topic && same_head && main && matches_ref && number > 0),
+))]
+pub fn template_pull(
+    bot: bool,
+    same_topic: bool,
+    same_head: bool,
+    main: bool,
+    matches_ref: bool,
+    number: u64,
+) -> bool {
+    bot && same_topic && same_head && main && matches_ref && number > 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (post && !pending_receipt && !landed && (!same || (!current && !has_pull))),
+))]
+pub fn prepare_template(
+    post: bool,
+    same: bool,
+    current: bool,
+    has_pull: bool,
+    pending_receipt: bool,
+    landed: bool,
+) -> bool {
+    post && !pending_receipt && !landed && (!same || (!current && !has_pull))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (ready && digest_matches && next is SolutionPaper),
+))]
+pub fn template_target(ready: bool, digest_matches: bool, next: Checker) -> bool {
+    ready && digest_matches && portal_checker(next)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(transient => ensures
+    transient == (reason.spec_bytes() == "template_write_unavailable".spec_bytes()
+        || reason.spec_bytes() == "topic_workflow_unavailable".spec_bytes()
+        || reason.spec_bytes() == "github_temporarily_unavailable".spec_bytes()),
+))]
+pub fn template_unavailable(reason: &str) -> bool {
+    same_text(reason, "template_write_unavailable")
+        || same_text(reason, "topic_workflow_unavailable")
+        || same_text(reason, "github_temporarily_unavailable")
 }

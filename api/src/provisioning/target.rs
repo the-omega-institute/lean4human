@@ -1662,8 +1662,12 @@ pub(super) fn ready_target(registry: &Value) -> Result<Option<(&str, &Value)>, F
     }
 }
 
-// verus-boundary 02c20191c849939c5cdb10179b0a10ade624143230c48d15199899ba4cfab24f Decodes the pinned JSON registry against the release-specific repository, branch and environment schema.
-fn workspace_registry(bytes: &[u8], repository: &str, branch: &str) -> Result<Value, Failure> {
+// verus-boundary 497c65f3a5e0b2857201c42de884d241b86b0445255b2f997ae6ed88e16e1412 Decodes the pinned JSON registry against the release-specific repository, branch and environment schema.
+pub(crate) fn workspace_registry(
+    bytes: &[u8],
+    repository: &str,
+    branch: &str,
+) -> Result<Value, Failure> {
     let registry: Value = serde_json::from_slice(bytes).map_err(|_| WORKSPACE)?;
     let keys = registry.as_object().ok_or(WORKSPACE)?.keys();
     let policy = registry["harness_revision"]
@@ -2265,8 +2269,8 @@ async fn read_pinned(
     }
 }
 
-// verus-boundary 9b98f52c63af8f6e724906b4f8c26e927fb0eb314e0796961f747117f7331eac Hashes the Git blob header and raw bytes with the provider object format.
-pub(super) fn git_blob_oid(bytes: &[u8]) -> String {
+// verus-boundary e7802467eaaccf3c11a074e463f7575e8e145300551068d95dccd6b5744df328 Hashes the Git blob header and raw bytes with the provider object format.
+pub(crate) fn git_blob_oid(bytes: &[u8]) -> String {
     let mut digest = DigestContext::new(&SHA1_FOR_LEGACY_USE_ONLY);
     digest.update(format!("blob {}\0", bytes.len()).as_bytes());
     digest.update(bytes);

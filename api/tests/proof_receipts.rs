@@ -1391,7 +1391,7 @@ fn latest_official_registry_keeps_historical_binding_and_approved_checker() {
     candidate["harness_revision"] = json!(pin);
     let map = b"lean/proofs/proposition/Solution.lean";
     let installed = b"lean/proofs/add-zero/Solution.lean";
-    let check = |current: &Value, updated: &Value, mapped: &[u8]| {
+    let check = |current: &Value, updated: &Value, mapped: &[u8], checker: Option<&str>| {
         book_template::latest_registry(
             slug,
             &serde_json::to_vec(&official).unwrap(),
@@ -1399,10 +1399,24 @@ fn latest_official_registry_keeps_historical_binding_and_approved_checker() {
             &serde_json::to_vec(updated).unwrap(),
             map,
             mapped,
+            checker,
         )
     };
-    assert_eq!(check(&original, &candidate, installed), Ok(pin));
-    assert!(check(&original, &candidate, map).is_err());
+    assert_eq!(check(&original, &candidate, installed, None), Ok(pin));
+    assert_eq!(
+        check(
+            &original,
+            &candidate,
+            installed,
+            Some(SIX_HOUR_PROOF_CHECKER)
+        ),
+        Ok(pin)
+    );
+    assert!(
+        check(&original, &candidate, installed, Some(pin)).is_err(),
+        "receipt must identify the installed checker"
+    );
+    assert!(check(&original, &candidate, map, None).is_err());
     for key in [
         "targets",
         "repository",
@@ -1416,10 +1430,13 @@ fn latest_official_registry_keeps_historical_binding_and_approved_checker() {
     ] {
         let mut altered = candidate.clone();
         altered[key] = json!("replacement");
-        assert!(check(&original, &altered, installed).is_err(), "{key}");
+        assert!(
+            check(&original, &altered, installed, None).is_err(),
+            "{key}"
+        );
     }
     original["harness_revision"] = json!("unsupported");
-    assert!(check(&original, &candidate, installed).is_err());
+    assert!(check(&original, &candidate, installed, None).is_err());
 }
 
 #[test]

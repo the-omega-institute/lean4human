@@ -1,4 +1,40 @@
 {
+  "/api/v1/problems/{problemId}/template-upgrade": {
+    "parameters": [
+      { "in": "path", "name": "problemId", "required": true, "description": "Canonical identifier of the admitted topic.", "schema": { "type": "string", "minLength": 1, "maxLength": 100 } }
+    ],
+    "post": {
+      "operationId": "requestTemplateUpgrade",
+      "summary": "Request the current official template for one topic",
+      "description": "Send only agentDisclosure with a fresh signed NyxID person identity. For a solved topic, link the first author's GitHub account or a current topic writer. The portal pins the official version, preserves the admitted target and opens a protected maintenance PR when needed. Keep local work until current or merged. Read the same path with GET after an uncertain response.",
+      "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }],
+      "responses": {
+        "200": { "description": "Current, merged or stopped. Check status before continuing.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TemplateUpgrade" } } } },
+        "202": { "description": "The maintenance request is pending. Keep the original files.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TemplateUpgrade" } } } },
+        "400": { "description": "Invalid identifier, disclosure, query or extra input." },
+        "401": { "description": "A signed person identity with live credentials is required." },
+        "403": { "description": "The caller cannot maintain this topic." },
+        "404": { "description": "No ready topic." },
+        "409": { "description": "Incompatible template, changed registration, rights or revision." },
+        "503": { "description": "Upstream or storage unavailable. Read the original result before retrying." }
+      }
+    },
+    "get": {
+      "operationId": "getTemplateUpgrade",
+      "summary": "Read the last official template request for this topic",
+      "description": "No body or query. Reconciles the registered request with GitHub and the protected merge receipt. A pending, closed or stale response does not authorize a combined submission.",
+      "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }],
+      "responses": {
+        "200": { "description": "Latest recorded request for this topic.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TemplateUpgrade" } } } },
+        "400": { "description": "Invalid identifier, body or query." },
+        "401": { "description": "A signed person identity with live credentials is required." },
+        "403": { "description": "Person authorization failed." },
+        "404": { "description": "template_upgrade_not_requested means a ready topic has no request. not_found means there is no ready topic." },
+        "409": { "description": "Repository or PR identity mismatch." },
+        "503": { "description": "template_upgrade_interrupted means no published PR could be confirmed and no active writer remains. Other errors leave the outcome unknown." }
+      }
+    }
+  },
   "/api/v1/problems/overview": {
     "get": {
       "operationId": "getProofCatalogOverview",

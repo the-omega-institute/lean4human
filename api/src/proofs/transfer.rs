@@ -1,7 +1,19 @@
-//! Relay an authorized fork request to the topic's same-repository maintenance CI.
+//! Bind a portal upgrade or a relayed fork request to the topic's maintenance CI.
 use super::*;
 
 const PREFIX: &str = "chore/template-";
+
+// verus-boundary 8dbf1444c3043b45ab0c1b55c598f4561c24fc6a2085e098fcbaddc90dfc75a0 Encodes the immutable official revision and protected topic base in a GitHub ref.
+pub(super) fn portal_branch(revision: &str, base: &str) -> String {
+    format!("{PREFIX}{revision}-portal-{base}")
+}
+
+// verus-boundary caf48f08bbc9422ec41b8e2f51485549038a957c647fde3082534cfcd9e35d0f Decodes the two lowercase GitHub commit IDs from a portal maintenance ref.
+pub(super) fn portal_template(branch: &str) -> Option<(&str, &str)> {
+    let (revision, base) = branch.strip_prefix(PREFIX)?.split_once("-portal-")?;
+    (revision.len() == 40 && sha(revision) && base.len() == 40 && sha(base))
+        .then_some((revision, base))
+}
 
 // verus-boundary 51e81eec4f6305767a7219c9c056ca5ec82b5f9adc61ccbd5ca5e02671bdb145 Decodes the explicit template ref using the Git digest and numeric GitHub ID validators.
 fn parse(branch: &str) -> Option<(&str, Option<(u64, &str)>)> {
@@ -19,9 +31,11 @@ fn parse(branch: &str) -> Option<(&str, Option<(u64, &str)>)> {
     (revision.len() == 40 && sha(revision)).then_some((revision, source))
 }
 
-// verus-boundary 65ec4e5e0496da836e38f15d77d36061b10d958ab323136758b0b84ed44ca46f Extracts the GitHub template revision for book_template::latest.
+// verus-boundary c8821f359f8bc00293fd99799135341f035481450a1f2031b3872e57dd9fdfb4 Extracts the GitHub template revision for book_template::latest.
 pub(super) fn requested_template(branch: &str) -> Option<&str> {
-    parse(branch).map(|(revision, _)| revision)
+    portal_template(branch)
+        .map(|(revision, _)| revision)
+        .or_else(|| parse(branch).map(|(revision, _)| revision))
 }
 
 // verus-boundary fc2e66e14847accbbe44893f84dc288f25fd40d4db70ed506c56c9df4c8eb14e Recognizes the fork request ref distinct from a generated topic ref.
@@ -29,14 +43,22 @@ pub(super) fn fork_request(branch: &str) -> bool {
     matches!(parse(branch), Some((_, None)))
 }
 
-// verus-boundary 96825cecee5c75740df502255ccb1da66ad4008dc8076b21d75891e782aefe95 Compares the authenticated GitHub author with the bot of the configured topic installation.
+// verus-boundary c4d3c97675f3c0c9d72a5f3643e7252b6e980cb10c2b82ec55f1eaecd1831848 Compares the authenticated GitHub author with the bot of the configured topic installation.
 pub(super) fn app_pull(author: &PullAuthor, branch: &str) -> bool {
-    matches!(parse(branch), Some((_, Some(_))))
-        && author.id > 0
-        && author
-            .login
-            .as_deref()
-            .is_some_and(|login| login.strip_suffix("[bot]") == Some(github::repository_owner()))
+    let owner = github::repository_owner();
+    let login = author
+        .login
+        .as_deref()
+        .is_some_and(|login| login.strip_suffix("[bot]") == Some(owner));
+    if portal_template(branch).is_some() {
+        return crate::repository_policy::problem_input_author(
+            author.id,
+            author.kind.as_deref() == Some("Bot"),
+            login && matches!(owner, "lean4human" | "lean4human-staging"),
+            owner == "lean4human-staging",
+        );
+    }
+    matches!(parse(branch), Some((_, Some(_)))) && author.id > 0 && login
 }
 
 // verus-boundary eb7b35108737ce57b5b3829df5435e864637acebfb47bc855269bfb76057f6e2 Re-reads the original GitHub fork and checks the exact pull, base, head and live contributor rights before merge.
@@ -85,7 +107,7 @@ pub(super) async fn check_transfer(
     Ok(true)
 }
 
-// verus-boundary d7aca6fc63caef5fa7fb78469168da4d79e7d1e006ff71454d0bdea790a9893b Reads the exact GitHub commit and official template trees, then passes only a single verified commit to the installation writer.
+// verus-boundary 3429d6c2c64690d3c24aaa68a6644469378fee329a6552ccbdd67a4899bb1fdb Reads the exact GitHub commit and official template trees, then passes only a single verified commit to the installation writer.
 pub(super) async fn forward(
     registration: &Registration,
     access: &ProofAccess<'_>,
@@ -108,7 +130,7 @@ pub(super) async fn forward(
     {
         return Err(INVALID_UPGRADE);
     }
-    book_template::latest(access, slug, base, sha_head, revision).await?;
+    book_template::latest(access, slug, base, sha_head, revision, None).await?;
     if protected_main(access, slug, repository).await? != base {
         return Err("topic_main_mismatch");
     }
@@ -207,6 +229,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn portal_template_ref_is_distinct_from_fork_and_transfer() {
+        let revision = "a".repeat(40);
+        let base = "b".repeat(40);
+        let branch = format!("{PREFIX}{revision}-portal-{base}");
+        assert_eq!(portal_branch(&revision, &base), branch);
+        assert_eq!(requested_template(&branch), Some(revision.as_str()));
+        assert!(!fork_request(&branch));
+        let staging = github::repository_owner() == "lean4human-staging";
+        let bot = json!({
+            "id":if staging {366727284} else {363727369},
+            "login":format!("{}[bot]", github::repository_owner()),
+            "type":"Bot",
+        });
+        let allowed = |value| app_pull(&serde_json::from_value(value).unwrap(), &branch);
+        assert!(allowed(bot.clone()));
+        for (field, value) in [
+            ("id", json!(if staging { 363727369 } else { 366727284 })),
+            ("login", json!("another[bot]")),
+            ("type", json!("User")),
+            ("type", Value::Null),
+        ] {
+            let mut wrong = bot.clone();
+            wrong[field] = value;
+            assert!(!allowed(wrong));
+        }
+        for invalid in [
+            format!("{PREFIX}main-portal-{base}"),
+            format!("{PREFIX}{revision}-portal-{}", "B".repeat(40)),
+            format!("{PREFIX}{revision}-portal-{}", "a".repeat(64)),
+            format!("{branch}-pr-42-{base}"),
+            format!("{branch}/extra"),
+        ] {
+            assert!(requested_template(&invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn template_refs_distinguish_fork_requests_and_bound_app_transfers() {
         let template = "a".repeat(40);
         let head = "c".repeat(40);
@@ -231,6 +290,7 @@ mod tests {
         let mut user = PullAuthor {
             id: 1,
             login: Some("contributor".to_owned()),
+            kind: None,
         };
         assert!(!app_pull(&user, &copied));
         user.login = Some(format!("{}[bot]", github::repository_owner()));
