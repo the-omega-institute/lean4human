@@ -166,6 +166,8 @@ button, a { touch-action: manipulation; }
 }
 /* Keep footer links above the fixed Assistant launcher at the bottom of the page. */
 .site:has(nyx-assistant) .footer { padding-block-end: 4.5rem; }
+/* Let the browser anchor the focused footer when the home rankings expand above it. */
+.site:has(.footer:focus-within) .home-page { overflow-anchor: none; }
 .footer-brand { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 32px; }
 .footer-mark { flex: none; }
 .footer-brand span { color: var(--fg); font-size: 1rem; font-weight: 650; letter-spacing: -.03em; }
