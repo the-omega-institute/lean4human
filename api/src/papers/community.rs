@@ -318,7 +318,7 @@ fn review_findings(
 }
 
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Answer every assigned pending finding by ID on findings-v1 rounds. Earlier rounds use objectionResponse."),(status=409,description="Expired, changed or unassigned round")))]
-// verus-boundary 707ca0f7d506236e3210c22c4bb7372f95b66a123d339ef8bdf770130cd8459a Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
+// verus-boundary 0ec7b63e9c51b993d8e955b15f76b56a4360d7d25e821d6b9743c24340bf375d Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
@@ -517,8 +517,14 @@ async fn review(
                     total + submitted_size(v.get_document("report").map_err(|_| DATA)?)?,
                 )
             })?;
-        let approvals =
-            publication_policy::paper_total_approvals(prior_approvals, yes).ok_or(DATA)?;
+        let inherited = match row.get("inheritedApprovals") {
+            None => 0,
+            Some(value) => usize::try_from(value.as_i32().ok_or(DATA)?).map_err(|_| DATA)?,
+        };
+        let (support, credit_owner) =
+            publication_policy::paper_tree::prior_support(inherited, prior_approvals, required)
+                .ok_or(DATA)?;
+        let approvals = publication_policy::paper_total_approvals(support, yes).ok_or(DATA)?;
         let mut set = doc! {"approvals":approvals};
         let mut vote = doc! {"id":&report.assignment_id,"account":&key,"approved":yes,"recordedAt":now,"report":submitted.clone()};
         use publication_policy::PaperDecision;
@@ -570,7 +576,10 @@ async fn review(
                 );
             }
             PaperDecision::Verify => {
-                let mut credits = vec![text_field(&row, "owner")?, &key];
+                let mut credits = vec![key.as_str()];
+                if credit_owner {
+                    credits.push(text_field(&row, "owner")?);
+                }
                 for prior_vote in &prior {
                     if prior_vote.get_bool("approved").ok() == Some(true) {
                         credits.push(text_field(prior_vote, "account")?);
