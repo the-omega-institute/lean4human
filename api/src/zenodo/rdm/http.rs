@@ -5,6 +5,32 @@ use std::io::Read;
 use std::time::Duration;
 
 pub(super) const RDM: &str = "application/vnd.inveniordm.v1+json";
+// verus-boundary 10508da831c4259d6fdace40fe1f52acc71a82732bd737a9dc1cc72663c36953 Accept only a single Zenodo file offload to an HTTPS CERN download gateway.
+pub(in crate::zenodo) fn download(headers: &header::HeaderMap) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(headers.get(header::LOCATION)?.to_str().ok()?).ok()?;
+    (url.scheme() == "https"
+        && matches!(
+            url.host_str()?,
+            "zenodo-download.cern.ch" | "zenodo-download-test.cern.ch"
+        )
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none())
+    .then_some(url)
+}
+
+// verus-boundary 66290123f42eb305d0e4bdf831b95f0ff31d7399f56f85fbdb971741a861b974 Build a fresh anonymous request only for a redirected file GET, without inheriting headers or the Zenodo bearer.
+pub(super) fn offload(
+    method: &str,
+    path: &str,
+    headers: &header::HeaderMap,
+) -> Option<blocking::Request> {
+    if method != "GET" || !path.ends_with("/content") {
+        return None;
+    }
+    Some(blocking::Request::new(Method::GET, download(headers)?))
+}
 pub(super) struct Client {
     http: blocking::Client,
     base: String,
@@ -87,19 +113,37 @@ impl Transport for Client {
         tests::intercept(self.build(method, path, body)?, limit)
     }
     #[cfg(not(test))]
-    // verus-boundary 1250bbd8070580c9acd06a77e725b47b2e2e3fe10704ed61f323033f650df845 Execute one blocking RDM request, classify explicit write rejections with rejected and limit response bytes.
+    // verus-boundary bdda9966724ea1fd256014850337f97f22d8b9eafe1d8b854da997473b73a32f Execute one blocking RDM request, classify explicit write rejections with rejected and limit response bytes.
     fn request(&mut self, method: &str, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>> {
         let request = self.build(method, path, body)?;
-        let response = self
+        let mut response = self
             .http
             .execute(request)
             .map_err(|_| Error::Retryable("RDM transport failed"))?;
+        if response.status() == reqwest::StatusCode::FOUND && method == "GET" {
+            let get = offload(method, path, response.headers())
+                .ok_or(Error::Read("unexpected redirect", 302))?;
+            response = self
+                .http
+                .execute(get)
+                .map_err(|_| Error::Retryable("file gateway unavailable"))?;
+            if response.status() != reqwest::StatusCode::OK {
+                return Err(Error::Read("file gateway", response.status().as_u16()));
+            }
+        }
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(if matches!(status, 401 | 403) {
                 Error::Rejected(status)
             } else if method == "GET" {
-                Error::Retryable("RDM read unsuccessful")
+                Error::Read(
+                    if path.ends_with("/content") {
+                        "file content"
+                    } else {
+                        "RDM metadata"
+                    },
+                    status,
+                )
             } else if policy::zenodo_rejected(status) {
                 Error::Rejected(status)
             } else {

@@ -147,7 +147,7 @@ impl Transport for Mock {
             }
             ("GET", "/42") => {
                 if self.hide {
-                    return Err(Error::Retryable("not visible"));
+                    return Err(Error::Read("RDM metadata", 404));
                 }
                 let mut d = self.draft.clone();
                 if self.foreign {
@@ -837,5 +837,42 @@ impl LostPublish {
                 .into_bytes());
         }
         Ok(answer)
+    }
+}
+
+#[test]
+fn draft_offload_never_forwards_authorization_or_redirects_mutations() {
+    use reqwest::header::{HeaderMap, LOCATION};
+    let path = "/42/draft/files/paper.pdf/content";
+    let mut headers = HeaderMap::new();
+    assert!(http::offload("GET", path, &headers).is_none());
+    for url in [
+        "https://zenodo-download.cern.ch/a/data?stub",
+        "https://zenodo-download-test.cern.ch/b/data?stub",
+    ] {
+        headers.insert(LOCATION, url.parse().unwrap());
+        let request = http::offload("GET", path, &headers).unwrap();
+        assert_eq!(request.method(), "GET");
+        assert_eq!(request.url().as_str(), url);
+        assert!(request.body().is_none());
+        assert!(request.headers().is_empty());
+        for (method, other) in [
+            ("PUT", path),
+            ("POST", "/42/draft/actions/publish"),
+            ("GET", "/42/draft"),
+        ] {
+            assert!(http::offload(method, other, &headers).is_none());
+        }
+    }
+    for url in [
+        "https://user@zenodo-download.cern.ch/data",
+        "https://zenodo-download.cern.ch:8888/data",
+        "http://zenodo-download.cern.ch/data",
+        "https://zenodo-download.cern.ch.example.invalid/data",
+        "https://zenodo-download.cern.ch/data#fragment",
+        "/next",
+    ] {
+        headers.insert(LOCATION, url.parse().unwrap());
+        assert!(http::offload("GET", path, &headers).is_none());
     }
 }

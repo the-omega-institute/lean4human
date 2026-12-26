@@ -106,7 +106,7 @@ orcidBindings 按 Paper 账号键和规范 iD 分别保证唯一。该记录同�
 
 原站收到 GitHub 签名的构建完成事件后，核对已接收的证明、合入 PR 和题仓 Release，按根仓与含稿提交持久化一次操作。分别记录 PR 提交人、论文作者和上传人。上传人是平台机密应用的所有者。后端用 `client_credentials` 申请 `deposit:write deposit:actions`。客户端凭据只存入 API 服务密钥，不回退个人令牌。
 
-两站用相同的 `ZENODO_BASE_URL`、`ZENODO_CLIENT_ID` 和 `ZENODO_CLIENT_SECRET`。预发布配 `https://sandbox.zenodo.org` 及该应用的凭据，正式站配 `https://zenodo.org` 及其凭据。缺少配置时关闭直发。授权、上传、发布与公开回读始终使用同一地址。题页通过 `recordOrigin` 展示服务域名并直达记录。沙箱记录仅供测试。
+两站用相同的 `ZENODO_BASE_URL`、`ZENODO_CLIENT_ID` 和 `ZENODO_CLIENT_SECRET`。预发布配 `https://sandbox.zenodo.org` 及该应用的凭据，正式站配 `https://zenodo.org` 及其凭据。缺少配置时关闭直发。授权、上传、发布与记录读取始终使用同一地址。仅下载文件时，按 Zenodo 返回的 302 到其 CERN 网关匿名读取一次。不得转发平台凭据或记录临时链接。下载结果与原发布文件逐字节核对。题页通过 `recordOrigin` 展示服务域名并直达记录。沙箱记录仅供测试。
 
 核实公开记录的父号、作者、许可和两份文件后，原题展示版本号与概念号。修订从上一版建立新版本。重送沿用原操作，发布结果未明只读回原记录。已有账号接口独立于此流程。
 

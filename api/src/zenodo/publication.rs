@@ -109,7 +109,7 @@ async fn same_file(r: Response, descriptor: &Value) -> bool {
     descriptor["sha256"] == hash
 }
 
-// verus-boundary 150d1b8578f5ac50cda3fe9e68f6a7a35716c9fe293e5e9a4bf15e0fc366f929 Check the Zenodo version record and both files at the configured origin.
+// verus-boundary fb2a2580564de54fc27ab91d3550c6145789925783f1faefe30b579ffd616720 Check the Zenodo version record and both files at the configured origin.
 async fn verified_parent<F: Future<Output = Option<Response>>>(
     origin: &str,
     work: &Value,
@@ -128,11 +128,14 @@ async fn verified_parent<F: Future<Output = Option<Response>>>(
         return None;
     }
     for (kind, name) in FILES {
-        let response = send(get(
+        let mut response = send(get(
             Url::parse(&format!("{base}/{id}/files/{name}/content")).ok()?,
             "*/*",
         ))
         .await?;
+        if response.status() == reqwest::StatusCode::FOUND {
+            response = send(get(rdm::download(response.headers())?, "*/*")).await?;
+        }
         if !same_file(response, &work[kind]).await {
             return None;
         }
