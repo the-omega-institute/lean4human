@@ -1,5 +1,5 @@
 //! The platform's confidential client owns one grant across workers and submissions.
-//! Only an acknowledged, expired grant may be replaced. A pending exchange has no lease.
+//! Claims have no time-based lease. Known rejections can be superseded on demand.
 use crate::{
     auth::{self, Browser},
     auth_policy as policy, identity, proofs, repository_policy, App, Settings,
@@ -10,6 +10,7 @@ use std::time::Duration;
 
 const GRANTS: &str = "zenodoClientGrants";
 const SCOPE: &str = "deposit:write deposit:actions";
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(crate) struct OAuth {
     client: String,
@@ -25,7 +26,7 @@ impl OAuth {
     fn cache_key(&self) -> String {
         auth::sha256(&format!("{}/{}", self.origin, self.client))
     }
-    // verus-boundary f69474ff2bbeb5b481214a60e5835475f396769fa7320cfb69fbe91928f13aa0 Read platform settings and build the no-proxy, no-redirect, no-retry client only with an available sealing key.
+    // verus-boundary 713eea069c7c448ceb22619ee7704c248fd72a32576f60a92933b0e0f72487ce Read platform settings and build the no-proxy, no-redirect, no-retry client only with an available sealing key.
     pub(crate) fn configured(
         env: &Settings,
         browser: Option<&Browser>,
@@ -48,7 +49,7 @@ impl OAuth {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(8))
+            .timeout(EXCHANGE_TIMEOUT)
             .build()
             .map_err(|_| "zenodo_http_client")?;
         Ok(Some(Self {
@@ -77,8 +78,18 @@ struct Token {
     user: User,
 }
 
-// verus-boundary e7616b0791ee7b23582a5200e346f8f65ddaaa105c03710a0cc50766fd7eb36e POST one client_credentials form, bound the JSON with body_fits and apply valid_oauth_grant to the owner, token, scopes and lifetime.
-async fn exchange(oauth: &OAuth, expected: Option<&str>) -> Option<(String, String, u64, u64)> {
+enum Exchange {
+    InvalidClient,
+    Granted(String, String, u64, u64),
+}
+
+#[derive(Deserialize)]
+struct Refusal {
+    error: String,
+}
+
+// verus-boundary 497d9deca1b05fe4008a5c685681186c72343eefb51a51a93fbf57179f2a49ce POST one client_credentials form, bound the JSON with body_fits and apply valid_oauth_grant to the owner, token, scopes and lifetime.
+async fn exchange(oauth: &OAuth, expected: Option<&str>) -> Option<Exchange> {
     #[cfg(not(test))]
     let endpoint = format!("{}/oauth/token", oauth.origin);
     #[cfg(test)]
@@ -97,15 +108,19 @@ async fn exchange(oauth: &OAuth, expected: Option<&str>) -> Option<(String, Stri
         .send()
         .await
         .ok()?;
-    if response.status().as_u16() != 200 {
-        return None;
-    }
+    let status = response.status().as_u16();
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if !repository_policy::body_fits(bytes.len(), chunk.len(), 65536) {
             return None;
         }
         bytes.extend_from_slice(&chunk);
+    }
+    if status != 200 {
+        let invalid =
+            serde_json::from_slice::<Refusal>(&bytes).is_ok_and(|r| r.error == "invalid_client");
+        summer::tracing::warn!(event = "zenodo_oauth_refused", status, invalid);
+        return policy::zenodo_client_rejected(status, invalid).then_some(Exchange::InvalidClient);
     }
     let reply: Token = serde_json::from_slice(&bytes).ok()?;
     let id = &reply.user.id;
@@ -139,7 +154,7 @@ async fn exchange(oauth: &OAuth, expected: Option<&str>) -> Option<(String, Stri
     let received = identity::now();
     let until = issued.checked_add(reply.expires_in)?;
     let replace_after = received.checked_add(reply.expires_in)?.checked_add(1)?;
-    policy::unexpired(until, received).then_some((
+    policy::unexpired(until, received).then_some(Exchange::Granted(
         uploader,
         reply.access_token,
         until,
@@ -162,18 +177,24 @@ fn cached(browser: &Browser, row: &Document, context: &str) -> Option<String> {
     (auth::sha256(&token) == row.get_str("fingerprint").ok()?).then_some(token)
 }
 
-// verus-boundary 1ff94a69dcd16a1d778ddabb099f9b0531d01085bcecb6e3c36ceb3b6ebcac70 Register the verified application owner without returning the bearer to the edition endpoint.
-pub(super) async fn owner(app: &App) -> Option<String> {
-    obtain(app, None).await.map(|(owner, _)| owner)
+// verus-boundary ee20b900a883b17d9bb7e4a338ba1dd8175c110fb3c10bc21eed46878e29b069 Register the verified application owner without returning the bearer to the edition endpoint.
+pub(super) async fn owner(app: &App, release: Option<&Document>) -> Option<String> {
+    obtain(app, None, release).await.map(|(owner, _)| owner)
 }
 
-// verus-boundary 7a27d70caa68f87c7314440a09198af06ce93df912ed240d560100ebb5393c57 Only a grant for the uploader pinned in the frozen receipt can be used by a publishing worker.
+// verus-boundary d60879a622958e8fbaa0af204d36eff6704dc882ad4b2ff105ef8b795921c2ed Only a grant for the uploader pinned in the frozen receipt can be used by a publishing worker.
 pub(super) async fn access(app: &App, uploader: &str) -> Option<String> {
-    obtain(app, Some(uploader)).await.map(|(_, token)| token)
+    obtain(app, Some(uploader), None)
+        .await
+        .map(|(_, token)| token)
 }
 
-// verus-boundary c88b876ce06a683893e6fbc689570fb7079888e40a2bb95957a2f0739a39fa5e Serialize the first owner lookup and all renewals by client, then seal a single acknowledged grant for that same owner.
-async fn obtain(app: &App, expected: Option<&str>) -> Option<(String, String)> {
+// verus-boundary 10105aa16869e4a52e1b826c416a1174a7ed04089e5c4d3d86972d9291c043ca Fence each client exchange by majority CAS, apply zenodo_reacquire and seal the acknowledged grant for the pinned owner.
+async fn obtain(
+    app: &App,
+    expected: Option<&str>,
+    release: Option<&Document>,
+) -> Option<(String, String)> {
     let oauth = app.zenodo.as_ref()?;
     let browser = app.browser.as_ref()?;
     // A different requested uploader must not induce another token exchange.
@@ -183,7 +204,10 @@ async fn obtain(app: &App, expected: Option<&str>) -> Option<(String, String)> {
         purpose(&key, owner, &generation)?;
     }
     let grants = app.store.durable_collection(GRANTS);
-    let mut pending = doc! {"_id": &key, "generation": &generation, "phase": "pending"};
+    // The marker is written before the request, including on renewals. A
+    // timeout or crash must never look like a pre-upgrade owner lookup.
+    let mut pending =
+        doc! {"_id": &key, "generation": &generation, "phase": "pending", "exchangeStarted":true};
     let pinned = match grants.find_one(doc! {"_id": &key}).await.ok()? {
         None => {
             if let Some(owner) = expected {
@@ -192,9 +216,58 @@ async fn obtain(app: &App, expected: Option<&str>) -> Option<(String, String)> {
             grants.insert_one(&pending).await.ok()?;
             expected.map(str::to_owned)
         }
+        Some(row) if row.get_str("phase").ok()? != "ready" => {
+            let phase = row.get_str("phase").ok()?;
+            let old = row.get_str("generation").ok()?;
+            let uploader = if row.contains_key("uploader") {
+                let id = row.get_str("uploader").ok()?;
+                purpose(&key, id, old)?;
+                Some(id)
+            } else {
+                None
+            };
+            if !auth::valid_state(old) {
+                return None;
+            }
+            let unbound = phase == "pending" && row.len() == 3 && uploader.is_none();
+            let witnessed = if unbound {
+                super::release::observed_claim(app, release?, &key, old, EXCHANGE_TIMEOUT).await?
+            } else {
+                false
+            };
+            if !policy::zenodo_reacquire(
+                expected.is_none() || uploader == expected,
+                phase == "rejected" && row.get_str("origin").ok() == Some(browser.public_origin()),
+                witnessed,
+                unbound,
+            ) {
+                return None;
+            }
+            if let Some(id) = uploader {
+                pending.insert("uploader", id);
+            }
+            // Compare the full observed document, including absence of fields
+            // such as uploader and exchangeStarted, before contacting Zenodo.
+            let cas = grants
+                .replace_one(
+                    doc! {"_id":&key, "$expr":{"$eq":["$$ROOT", {"$literal": &row}]}},
+                    &pending,
+                )
+                .await
+                .ok()?;
+            if cas.matched_count != 1 {
+                return None;
+            }
+            summer::tracing::info!(
+                event = "zenodo_grant_recovery_claimed",
+                previous = phase,
+                pinned = uploader.is_some()
+            );
+            uploader.map(str::to_owned)
+        }
         Some(row) => {
             let uploader = row.get_str("uploader").ok()?;
-            if row.get_str("phase").ok()? != "ready" || expected.is_some_and(|v| v != uploader) {
+            if expected.is_some_and(|v| v != uploader) {
                 return None;
             }
             let old = row.get_str("generation").ok()?;
@@ -226,7 +299,23 @@ async fn obtain(app: &App, expected: Option<&str>) -> Option<(String, String)> {
     };
     // A crash, timeout, invalid identity or ambiguous commit leaves the claim
     // blocked. No elapsed time alone can turn a pending claim into a retry.
-    let (uploader, token, until, replace_after) = exchange(oauth, pinned.as_deref()).await?;
+    let (uploader, token, until, replace_after) = match exchange(oauth, pinned.as_deref()).await {
+        Some(Exchange::Granted(id, token, until, after)) => (id, token, until, after),
+        Some(Exchange::InvalidClient) => {
+            grants
+                .update_one(
+                    pending,
+                    doc! {"$set":{"phase":"rejected","origin":browser.public_origin()}},
+                )
+                .await
+                .ok()?;
+            return None;
+        }
+        None => {
+            summer::tracing::warn!(event = "zenodo_grant_unconfirmed");
+            return None;
+        }
+    };
     let context = purpose(&key, &uploader, &generation)?;
     let sealed = browser.seal(&context, &token, until);
     // This separate, authenticated renewal time contains no credential.
@@ -236,12 +325,15 @@ async fn obtain(app: &App, expected: Option<&str>) -> Option<(String, String)> {
             pending,
             doc! {"$set":{
                 "phase":"ready", "uploader":&uploader, "grant":sealed, "renew":renewal, "fingerprint":auth::sha256(&token)
-            }},
+            },"$unset":{"exchangeStarted":""}},
         )
         .await
         .ok()?;
-    (stored.matched_count == 1 && policy::unexpired(until, identity::now()))
-        .then_some((uploader, token))
+    if stored.matched_count != 1 || !policy::unexpired(until, identity::now()) {
+        return None;
+    }
+    summer::tracing::info!(event = "zenodo_grant_ready");
+    Some((uploader, token))
 }
 
 // verus-boundary 679fcbcd3de74815630c77f76184e5a2d836c2b0a45ec96adf0ecaf25e7ca344 Read the majority-committed grant and check the exact sealed bearer and expiry without invoking the provider.
@@ -268,24 +360,32 @@ pub(super) async fn current(app: &App, uploader: &str, token: &str) -> bool {
         == Some(token)
 }
 
-// verus-boundary 02a9d24de81c68bb5424ee5c8f1a1911a375f6759922baa9aa850972edea7483 Pause the matching bearer on a provider authorization failure without revoking a later token or retaining ciphertext.
-pub(super) async fn invalidate(app: &App, token: &str) {
-    let Some(oauth) = &app.zenodo else {
-        return;
+// verus-boundary fab6a2ebd3f6b75f5779e8db7b8efe6d56705962f5b349ae581e32d97ad737e5 Invalidate only the rejected bearer, distinguishing a renewable 401 from a forbidden operation and preserving any later grant.
+pub(super) async fn invalidate(app: &App, token: &str, status: u16) -> bool {
+    let (Some(oauth), Some(browser)) = (&app.zenodo, &app.browser) else {
+        return false;
     };
-    if app
+    let phase = if policy::zenodo_bearer_rejected(status) {
+        "rejected"
+    } else {
+        "paused"
+    };
+    match app
         .store
         .durable_collection(GRANTS)
         .update_one(
             doc! {
                 "_id":oauth.cache_key(), "phase":"ready", "fingerprint":auth::sha256(token)
             },
-            doc! {"$set":{"phase":"paused"}, "$unset":{"grant":"","renew":"","fingerprint":""}},
+            doc! {"$set":{"phase":phase,"origin":browser.public_origin()}, "$unset":{"grant":"","renew":"","fingerprint":""}},
         )
         .await
-        .is_err()
     {
-        summer::tracing::error!(event = "zenodo_grant_pause_unconfirmed");
+        Ok(saved) => saved.matched_count == 1,
+        Err(_) => {
+            summer::tracing::error!(event = "zenodo_grant_pause_unconfirmed");
+            false
+        }
     }
 }
 

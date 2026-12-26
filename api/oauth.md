@@ -117,6 +117,10 @@ The signed GitHub workflow notification also drives a separate publication proce
 
 Configure `ZENODO_BASE_URL`, `ZENODO_CLIENT_ID` and `ZENODO_CLIENT_SECRET` together. Use `https://sandbox.zenodo.org` and its application on staging, and `https://zenodo.org` and its application in production. Missing configuration disables direct publication. Use the same origin for the token, upload, publication and record reads. For file downloads only, a 302 from Zenodo may direct one anonymous HTTPS GET to its CERN download gateway. Never forward the platform token or log the temporary URL. Verify the bytes against the original release. Sandbox records are for testing only.
 
+API replicas share a sealed token in MongoDB's `zenodoClientGrants` per provider and client. Only the replica that claims the current generation may request a token. A local exchange with the production client can invalidate the cluster's token. After an explicit OAuth HTTP 400 or 401 with `invalid_client`, correct the application settings. The next submission or redelivery can obtain the grant. An archive HTTP 401 invalidates only the matching token and permits one immediate return to the same journal with the pinned uploader. Stop on 403, an uncertain exchange or an owner change.
+
+For a pre-upgrade first exchange, verify that all old replicas have exited before redelivering the signed GitHub notification. If intake fails with `zenodo_legacy_grant_observed`, confirm there is no batch and the original eight-second request deadline has passed before redelivering that notification again. The server checks the same site, release, run, attempt and unbound legacy generation. New exchanges never unlock on elapsed time alone. Administrators need no token upload.
+
 After verifying the public parent record, creators, license and both files, the default metadata response can include `recordOrigin`, `doi` and `conceptDoi`. A revision creates a new version on the previous record. A repeated delivery reuses the operation. Reconcile an uncertain publication by reading the original record only. The existing account endpoints remain separate from this workflow.
 
 ## Link a GitHub account

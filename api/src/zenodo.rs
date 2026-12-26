@@ -278,7 +278,7 @@ pub(crate) async fn approve(
     Ok(Json(json!({"edition":id})))
 }
 
-// verus-boundary 13f7a0077f8ff9a213aa8e97a5b81eb988867a38aa4779fadf38d3f320bb33ce Match the authorized submission to its verified Release and persist the immutable receipt before queueing.
+// verus-boundary 30289bc64e6e86276e8d908e3dab8c4bca730a741d942c6c5b388681eaf8fe56 Match the authorized submission to its verified Release and persist the immutable receipt before queueing.
 async fn register(app: &App, account: String, approval: Approval) -> Result<String> {
     let receipt = Receipt::agent(site(app)?, account, approval)?;
     if receipt.approval.work.get("github_pull").is_some()
@@ -291,13 +291,17 @@ async fn register(app: &App, account: String, approval: Approval) -> Result<Stri
     }
     receipt.validate_material(app)?;
     solution_paper::originals(app, &receipt.approval.work, &receipt.approval.account).await?;
-    save_edition(app, receipt).await
+    save_edition(app, receipt, None).await
 }
 
-// verus-boundary 9f21282d1a1b63fc7f518b1be2ef773e6ebb2307a2a154e3fdf7b6722ecbdd94 Seal the verified release with the configured platform owner before a durable batch can reference it.
-async fn save_edition(app: &App, mut receipt: Receipt) -> Result<String> {
+// verus-boundary b589b205b17dfa86e7bff4109b190fcd210a3c105077d4adfc2f70a74695eb8a Seal the verified release with the configured platform owner before a durable batch can reference it.
+async fn save_edition(
+    app: &App,
+    mut receipt: Receipt,
+    release: Option<&Document>,
+) -> Result<String> {
     receipt.validate_material(app)?;
-    receipt.approval.uploader = grant::owner(app).await.ok_or(UNAVAILABLE)?;
+    receipt.approval.uploader = grant::owner(app, release).await.ok_or(UNAVAILABLE)?;
     let id = receipt.id();
     let data = bson::serialize_to_document(&receipt).map_err(|_| INVALID)?;
     if bson::serialize_to_vec(&data).map_err(|_| INVALID)?.len() > 128 * 1024 {
