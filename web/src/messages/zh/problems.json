@@ -79,7 +79,6 @@
   "updateSolution": "更新已接纳的解答",
   "updateOrWrite": "更新解答或补写论文",
   "writeOnly": "另开 PR 补交 TeX 论文",
-  "paperGuide": "论文写作指南",
   "writeOnlyHint": "在同一题仓新开公开 PR，只提交 paper/note.tex。证明和首解署名不变。",
   "targetDigest": "目标摘要（SHA-256） {digest}",
   "firstAcceptedBy": "首个被接纳的解答由 {author} 提交",

@@ -61,54 +61,13 @@ test('home always copies the original three lines without topic settings', () =>
   }
 })
 
-test('single-problem writing names a proposed first author and selects one explicit publication track', () => {
+test('extra account data cannot change public goals or reach the clipboard', () => {
   for (const copy of [en, zh]) {
-    for (const mode of ['paper', 'doi'] as const) {
-      for (const authorship of [undefined, 'joint', 'individual'] as const) {
-        const choice = { mode, authorship }
-        const topic = { skill: 'lean4human-prove', goal: 'target', paper: choice, site: 'https://just-for-staging.lean4human.org' } as const
-        const { text } = buildGoalPrompt(topic, copy)
-        assert.ok(text.includes('authorship=' + (authorship ?? 'joint')))
-        assert.match(text, /第一作者|first author/i)
-        assert.match(text, /The Omega Institute/)
-        assert.match(text, /ChronoAI Pte\. Ltd\./)
-        assert.ok(text.includes(copy.agentChosenProblem))
-        assert.ok(text.includes(copy.agentTaskTerms))
-        assert.match(text, /不重复询问|without asking again/i)
-        assert.match(text, /用户使用 Agent|user used agents/i)
-        assert.match(text, /仅记录.*讨论|only record.*discussion/i)
-        assert.match(text, /全自动|fully automated/i)
-        assert.match(text, /docs\/layer-mathesis\/manuscript\/note\.tex/)
-        assert.doesNotMatch(text, /委托|commissioning|user chose this problem|用户自己选定了本题/i)
-        assert.doesNotMatch(text, /mode=submit|compute_support/)
-        if (authorship === 'individual') assert.match(text, /个人账号|personal account/i)
-        else assert.match(text, /公司授权代表|authorized company representative/i)
-        if (mode === 'paper') assert.doesNotMatch(text, /mode=preview/)
-      }
-    }
-  }
-})
-
-test('only the requested topic task receives the selected byline and DOI preview', () => {
-  for (const copy of [en, zh]) {
-    for (const orcidSource of ['manual', 'linked', 'none'] as const) {
-      const orcid = orcidSource === 'none' ? null : '0000-0002-1825-0097'
-      const authorName = orcidSource === 'manual' ? '' : '王 "Ada" León'
-      const preferences = { authorName, orcidSource, orcid, revision: 9746, subject: 'private-key' }
-      for (const mode of ['paper', 'doi'] as const) {
-        const { text } = buildGoalPrompt({
-          skill: 'lean4human-prove', goal: 'target', site: 'https://lean4human.org', paper: { ...preferences, mode },
-        }, copy)
-        assert.doesNotMatch(text, /private-key|9746|mode=submit/)
-        assert.ok(text.split('\n').includes(JSON.stringify({ authorName, orcidSource, orcid })))
-        assert.equal(text.includes('mode=preview'), mode === 'doi')
-        assert.match(text, /ORCID/)
-        if (mode === 'paper') assert.doesNotMatch(text, /lean4human-paper-archive/)
-        else {
-          for (const file of ['solution-paper-', 'paper.pdf', 'source.zip', 'manifest.json']) assert.ok(text.includes(file))
-          assert.ok(text.includes(copy.agentDoiHandoff))
-        }
-      }
+    const task = { skill: 'lean4human-prove', goal: 'target', argument: 'mode=auto', details: 'Test problem' } as const
+    const original = buildGoalPrompt(task, copy)
+    for (const paper of [undefined, null, { mode: 'doi', authorName: 'Private', orcidSource: 'manual', orcid: '0000-0002-1825-0097' }]) {
+      const input = { ...task, paper }
+      assert.deepEqual(buildGoalPrompt(input, copy), original)
     }
   }
 })
