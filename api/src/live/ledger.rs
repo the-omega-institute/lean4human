@@ -16,6 +16,8 @@ const DATA: ApiError = ApiError(
     "research_delivery_unavailable",
 );
 const HISTORY: i32 = 64;
+// Keep one full stable revision pool even when other categories are busy.
+const REVISION_HISTORY: i32 = 4096;
 const RECEIPTS: i32 = HISTORY * 3;
 const MAX_ROUTES: i32 = 64;
 
@@ -128,8 +130,18 @@ struct Receipt {
 struct Work {
     #[serde(default)]
     session: String,
+    // Private offer-time evidence. Delivery and the v2 receipt omit this field.
+    #[serde(default)]
+    confirmed: i32,
     #[serde(flatten)]
     delivery: Delivery,
+}
+
+#[derive(Deserialize)]
+struct RevisionVisit {
+    id: String,
+    confirmed: i32,
+    at: DateTime,
 }
 
 #[derive(Deserialize)]
@@ -142,14 +154,21 @@ struct Snapshot {
     receipts: Vec<Receipt>,
     #[serde(default)]
     recent: Vec<String>,
+    #[serde(default, rename = "revisionHistory")]
+    revisions: Vec<RevisionVisit>,
     last: Option<String>,
     #[serde(default)]
     cursor: HashMap<String, String>,
 }
 
 // Only project the matching receipt. An account's full history never crosses the wire.
-// verus-boundary 32048ef4bcdb22ed2fe24082f9de94423e9322ae9e827a3fc4597ab88bc02438 Read one account with MongoDB majority concern and project the request receipt or recent event keys and per-task cursor together with server time.
-async fn read(app: &App, route: &Route, request: Option<&str>) -> Result<Option<Snapshot>> {
+// verus-boundary 0f012d44d6b14f5c01bbdaf96f15b54bda8c5b6669a52bf1d394cb7a5782db14 Read one account with MongoDB majority concern and project the request receipt or recent event keys and per-task cursor together with server time.
+async fn read(
+    app: &App,
+    route: &Route,
+    request: Option<&str>,
+    revisions: bool,
+) -> Result<Option<Snapshot>> {
     let mut fields = doc! {"version":1, "delivery":1, "now":"$$NOW",
     "until":{"$first":{"$map":{"input":{"$filter":{"input":"$bindings","as":"b","cond":{"$and":[
         {"$eq":["$$b.session", &route.session]}, {"$eq":["$$b.generation", &route.generation]}
@@ -163,6 +182,9 @@ async fn read(app: &App, route: &Route, request: Option<&str>) -> Result<Option<
         fields.insert("recent", 1);
         fields.insert("last", 1);
         fields.insert("cursor", 1);
+        if revisions {
+            fields.insert("revisionHistory", 1);
+        }
     }
     let row = app
         .store
@@ -180,9 +202,9 @@ async fn read(app: &App, route: &Route, request: Option<&str>) -> Result<Option<
     .transpose()
 }
 
-// verus-boundary 0f8e1587891c742f065b8acd4194be489647a58fd8d46bc8b7688c15e7c2e6b6 Decode the nonterminal delivery at the database observation time for a reconnecting session.
+// verus-boundary 623840d89757ab49f016785cbdfdd0dc3166b8063575670938c692eae0190d35 Decode the nonterminal delivery at the database observation time for a reconnecting session.
 pub(super) async fn current(app: &App, route: &Route) -> Result<Option<Delivery>> {
-    let Some(row) = read(app, route, None).await? else {
+    let Some(row) = read(app, route, None, false).await? else {
         return Ok(None);
     };
     Ok(row
@@ -296,18 +318,30 @@ pub(crate) async fn offer(
     fenced_offer(app, &route, choices, DateTime::MAX).await
 }
 
-// verus-boundary 639b9f287a3c3b56978075fe3d2e4581c5c50381fe764dde5a232e6c7d31b625 Apply research_candidate_allowed, research_rank and research_position to the eligible choices and store one MongoDB delivery under owner deadline and account version guards.
+#[cfg(test)]
 pub(super) async fn fenced_offer(
     app: &App,
     route: &Route,
     choices: &[Candidate],
     until: DateTime,
 ) -> Result<Option<Delivery>> {
+    offer_with_findings(app, route, choices, &HashMap::new(), until).await
+}
+
+// verus-boundary 5efa6eb7962d8ce19de830733d5fa792db94ec458ea899e648c26701a2acfc4f Apply revision_retry, research_candidate_allowed, research_rank and research_position to MongoDB facts and conditionally store the selected delivery.
+pub(super) async fn offer_with_findings(
+    app: &App,
+    route: &Route,
+    choices: &[Candidate],
+    confirmed: &HashMap<String, i32>,
+    until: DateTime,
+) -> Result<Option<Delivery>> {
     let rows = app.store.durable_collection(COLLECTION);
+    let revisions = choices.iter().any(|c| c.task == "revision");
     for _ in 0..RETRIES {
         #[cfg(all(test, feature = "dispatch-load"))]
         let read_timer = super::coordinator::sample::start("account_read");
-        let row = read(app, route, None).await?.ok_or(DATA)?;
+        let row = read(app, route, None, revisions).await?.ok_or(DATA)?;
         #[cfg(all(test, feature = "dispatch-load"))]
         drop(read_timer);
         let active: Vec<_> = row
@@ -335,9 +369,30 @@ pub(super) async fn fenced_offer(
         let previous = order.iter().position(|t| Some(*t) == last).unwrap_or(3);
         let mut tasks = [0, 1, 2, 3];
         tasks.sort_by_key(|&i| runtime_policy::research_rank(i, previous));
+        // MongoDB appends in commit order. The last visit wins on repeated rounds.
+        let mut visits = HashMap::with_capacity(row.revisions.len());
+        for (later, visit) in row.revisions.iter().rev().enumerate() {
+            visits.entry(visit.id.as_str()).or_insert((
+                visit.confirmed,
+                visit.at.timestamp_millis(),
+                later,
+            ));
+        }
         let eligible = |c: &Candidate| {
+            let recent = row.recent.contains(&c.event_id);
+            let revision = c.task == "revision";
+            let retry = if revision {
+                runtime_policy::revision_retry(
+                    visits.get(c.id.as_str()).copied(),
+                    confirmed.get(&c.id).copied().unwrap_or_default(),
+                    row.now.timestamp_millis(),
+                    recent,
+                )?
+            } else {
+                false
+            };
             runtime_policy::research_candidate_allowed(
-                row.recent.contains(&c.event_id),
+                !revision && recent,
                 active
                     .iter()
                     .any(|work| work.delivery.candidate.event_id == c.event_id),
@@ -346,12 +401,13 @@ pub(super) async fn fenced_offer(
                 c.task == "discovery",
                 row.cursor.get("discovery") == Some(&c.event_id),
             )
+            .then_some(retry)
         };
-        let Some(task) = tasks
-            .into_iter()
-            .map(|i| order[i])
-            .find(|task| choices.iter().any(|c| c.task == *task && eligible(c)))
-        else {
+        let Some(task) = tasks.into_iter().map(|i| order[i]).find(|task| {
+            choices
+                .iter()
+                .any(|c| c.task == *task && eligible(c).is_some())
+        }) else {
             return Ok(None);
         };
         let last = row.cursor.get(task);
@@ -359,14 +415,16 @@ pub(super) async fn fenced_offer(
         let pool: Vec<_> = choices
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.task == task && eligible(c))
+            .filter(|(_, c)| c.task == task)
+            .filter_map(|(i, c)| eligible(c).map(|retry| (i, c, retry)))
             .collect();
-        let ids: Vec<_> = pool.iter().map(|(_, c)| c.event_id.as_str()).collect();
+        let ids: Vec<_> = pool.iter().map(|(_, c, _)| c.event_id.as_str()).collect();
         let loads = active_counts(app, &ids).await?;
-        let (_, candidate) = pool
+        let (_, candidate, _) = pool
             .into_iter()
-            .min_by_key(|(i, c)| {
+            .min_by_key(|(i, c, retry)| {
                 runtime_policy::research_position(
+                    *retry,
                     loads.get(&c.event_id).copied().unwrap_or(0),
                     *i,
                     at,
@@ -377,10 +435,16 @@ pub(super) async fn fenced_offer(
         "$expr":{"$lt":["$$NOW",until.min(row.until)]}};
         let delivery_id = Uuid::new_v4().to_string();
         let expires = doc! {"$add":[7200_i64,{"$toLong":{"$divide":[{"$toLong":"$$NOW"},1000]}}]};
-        let delivery = doc! {
+        let mut delivery = doc! {
             "candidate":{"$literal":serialize_to_document(candidate).map_err(|_| DATA)?},
             "session":&route.session, "deliveryId":&delivery_id, "state":"offered", "expiresAt":&expires
         };
+        if task == "revision" {
+            delivery.insert(
+                "confirmed",
+                confirmed.get(&candidate.id).copied().unwrap_or_default(),
+            );
+        }
         let offered = doc! {"id":delivery_id, "task":&candidate.task, "kind":"offered",
         "at":"$$NOW", "due":{"$multiply":[expires,1000_i64]}};
         let keep: Vec<_> = active
@@ -414,7 +478,7 @@ pub(super) async fn fenced_offer(
     Err(DATA)
 }
 
-// verus-boundary d6cf327d2988f21477a84f7da6e656b9655e294d0278a5a7e7e428b7da194454 Reconcile a stored request receipt or atomically write the research_transition result and receipt under MongoDB version and time guards.
+// verus-boundary ceb66d19ceb4d249ebadd9b110ecab8a18ab2aab504e4de941381b7eaeb36853 Reconcile a stored request receipt or atomically write the research_transition result and receipt under MongoDB version and time guards.
 pub(crate) async fn apply(
     app: &App,
     route: &Route,
@@ -426,7 +490,7 @@ pub(crate) async fn apply(
     // Only retry a definite lost compare-and-swap. Other sessions can advance
     // this account's version without changing this route's work.
     for _ in 0..RETRIES {
-        let Some(row) = read(app, route, Some(request)).await? else {
+        let Some(row) = read(app, route, Some(request), false).await? else {
             return Ok(Err("unknown_delivery"));
         };
         if let Some(saved) = row.receipts.into_iter().next() {
@@ -482,6 +546,14 @@ pub(crate) async fn apply(
         );
         if matches!(action, "skip" | "complete") {
             set.insert("last", &result.candidate.task);
+            if result.candidate.task == "revision" {
+                push.insert(
+                    "revisionHistory",
+                    doc! {"$each":[{
+                        "id":&result.candidate.id, "confirmed":work.confirmed, "at":row.now
+                    }],"$slice":-REVISION_HISTORY},
+                );
+            }
             push.insert(
                 "recent",
                 doc! {"$each":[&result.candidate.event_id],"$slice":-HISTORY},
@@ -513,6 +585,244 @@ mod tests {
             id: id.into(),
             event_id: format!("{task}:{id}"),
         }
+    }
+
+    async fn skip(app: &App, route: &Route, work: &Delivery) {
+        for action in ["received", "skip"] {
+            let request = format!("{action}-{}", work.delivery_id);
+            apply(app, route, &request, &work.delivery_id, action)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn mixed_history_prefers_an_unvisited_revision_even_with_a_collaborator() {
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        prepare(&app).await.unwrap();
+        let revisions = [item("revision", "a"), item("revision", "b")];
+        let mut selected = Vec::new();
+        let mut elapsed = Vec::new();
+        for (gap, busy) in [(64, true), (65, false), (65, true), (66, true), (67, true)] {
+            let route = test_route(&format!("user-{gap}-{busy}"));
+            let first = offer(&app, &route.account, &revisions)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(first.candidate, revisions[0]);
+            skip(&app, &route, &first).await;
+            for i in 1..gap {
+                let task = match i {
+                    1 => "discovery",
+                    n if n % 2 == 0 => "proof",
+                    _ => "review",
+                };
+                let mut choice = item(task, &i.to_string());
+                if task == "review" {
+                    choice.event_id.push_str(":pending");
+                }
+                let start = std::time::Instant::now();
+                let work = fenced_offer(&app, &route, &[choice], DateTime::MAX)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                skip(&app, &route, &work).await;
+                elapsed.push(start.elapsed().as_micros());
+            }
+            let row = read(&app, &route, None, false).await.unwrap().unwrap();
+            assert_eq!(row.recent.contains(&first.candidate.event_id), gap == 64);
+            assert_eq!(row.cursor["revision"], first.candidate.event_id);
+            let other = if busy {
+                offer(&app, "collaborator", &revisions[1..]).await.unwrap()
+            } else {
+                None
+            };
+            let next = fenced_offer(&app, &route, &revisions, DateTime::MAX)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(next.delivery_id, first.delivery_id);
+            println!(
+                "gap={gap} busy={busy} unvisited=1 selected={}",
+                next.candidate.id
+            );
+            selected.push(next.candidate.id.clone());
+            skip(&app, &route, &next).await;
+            if let Some(other) = other {
+                skip(&app, &test_route("collaborator"), &other).await;
+                app.store
+                    .durable_collection(COLLECTION)
+                    .delete_one(doc! {"_id":"collaborator"})
+                    .await
+                    .unwrap();
+            }
+        }
+        elapsed.sort_unstable();
+        println!(
+            "offer_received_skip_n={} p50_us={} p95_us={}",
+            elapsed.len(),
+            elapsed[elapsed.len() / 2],
+            elapsed[elapsed.len() * 95 / 100]
+        );
+        db.drop().await.unwrap();
+        assert_eq!(selected, ["b"; 5]);
+    }
+
+    #[test]
+    fn revision_retry_boundaries_use_only_revision_distance_or_database_time() {
+        use runtime_policy::revision_retry;
+        let seen = Some((2, 10, 63));
+        assert_eq!(revision_retry(None, 2, 10, true), None);
+        assert_eq!(revision_retry(None, 2, 10, false), Some(false));
+        assert_eq!(revision_retry(seen, 1, 9, false), None);
+        assert_eq!(revision_retry(seen, 2, 7_200_009, false), None);
+        assert_eq!(revision_retry(seen, 2, 7_200_010, true), Some(true));
+        assert_eq!(revision_retry(Some((2, 10, 64)), 2, 10, false), Some(true));
+        assert_eq!(revision_retry(seen, 3, 10, true), Some(false));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn exhausted_revisions_retry_after_cooldown_behind_a_busy_unvisited_round() {
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        let route = test_route("reader");
+        let sibling = Route {
+            session: "sibling".into(),
+            ..route.clone()
+        };
+        let pool = [item("revision", "a"), item("revision", "b")];
+        let a = offer(&app, &route.account, &pool[..1])
+            .await
+            .unwrap()
+            .unwrap();
+        skip(&app, &route, &a).await;
+        register(&app, &sibling, async || Ok(900_000))
+            .await
+            .unwrap();
+        assert!(fenced_offer(&app, &sibling, &pool[..1], DateTime::MAX)
+            .await
+            .unwrap()
+            .is_none());
+        let rows = app.store.durable_collection(COLLECTION);
+        rows.update_one(
+            doc! {"_id":&route.account},
+            doc! {"$set":{"revisionHistory.0.at":DateTime::from_millis(0)}},
+        )
+        .await
+        .unwrap();
+        offer(&app, "collaborator", &pool[1..])
+            .await
+            .unwrap()
+            .unwrap();
+        let b = fenced_offer(&app, &sibling, &pool, DateTime::MAX)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(b.candidate, pool[1]);
+        skip(&app, &sibling, &b).await;
+        let retry = fenced_offer(&app, &route, &pool, DateTime::MAX)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(retry.candidate, pool[0]);
+        assert_ne!(retry.delivery_id, a.delivery_id);
+        let resumed = Route {
+            generation: "after_disconnect".into(),
+            ..route.clone()
+        };
+        register(&app, &resumed, async || Ok(900_000))
+            .await
+            .unwrap();
+        assert_eq!(current(&app, &resumed).await.unwrap(), Some(retry.clone()));
+        assert!(current(&app, &route).await.is_err());
+        let replay = apply(
+            &app,
+            &resumed,
+            &format!("skip-{}", a.delivery_id),
+            &a.delivery_id,
+            "skip",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(replay.state, "skipped");
+        assert_eq!(current(&app, &resumed).await.unwrap(), Some(retry.clone()));
+        skip(&app, &resumed, &retry).await;
+        let history = read(&app, &resumed, None, true)
+            .await
+            .unwrap()
+            .unwrap()
+            .revisions;
+        assert_eq!(history.len(), 3);
+        assert!(fenced_offer(&app, &sibling, &pool, DateTime::MAX)
+            .await
+            .unwrap()
+            .is_none());
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn full_revision_history_is_bounded_and_only_loaded_for_revision_selection() {
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        let route = test_route("full-revisions");
+        register(&app, &route, async || Ok(900_000)).await.unwrap();
+        let rows = app.store.durable_collection(COLLECTION);
+        let visits: Vec<_> = (0..REVISION_HISTORY)
+            .map(|n| {
+                doc! {
+                    "id":format!("{n:024x}"), "confirmed":1, "at":DateTime::now()
+                }
+            })
+            .collect();
+        rows.update_one(
+            doc! {"_id":&route.account},
+            doc! {"$set":{"revisionHistory":visits}},
+        )
+        .await
+        .unwrap();
+        let pool: Vec<_> = (1..=REVISION_HISTORY)
+            .map(|n| item("revision", &format!("{n:024x}")))
+            .collect();
+        let start = std::time::Instant::now();
+        let work = fenced_offer(&app, &route, &pool, DateTime::MAX)
+            .await
+            .unwrap()
+            .unwrap();
+        let offer_us = start.elapsed().as_micros();
+        assert_eq!(work.candidate, *pool.last().unwrap());
+        let start = std::time::Instant::now();
+        skip(&app, &route, &work).await;
+        let receipt_us = start.elapsed().as_micros();
+        let row = rows
+            .find_one(doc! {"_id":&route.account})
+            .projection(doc! {"_id":0,"revisionHistory":1})
+            .await
+            .unwrap()
+            .unwrap();
+        let stored = row.get_array("revisionHistory").unwrap();
+        assert_eq!(stored.len(), REVISION_HISTORY as usize);
+        assert_eq!(
+            stored[0].as_document().unwrap().get_str("id").unwrap(),
+            pool[0].id
+        );
+        assert!(read(&app, &route, None, false)
+            .await
+            .unwrap()
+            .unwrap()
+            .revisions
+            .is_empty());
+        println!(
+            "visits={} bytes={} offer_us={offer_us} received_skip_us={receipt_us}",
+            stored.len(),
+            mongodb::bson::serialize_to_vec(&row).unwrap().len()
+        );
+        db.drop().await.unwrap();
     }
 
     #[test]

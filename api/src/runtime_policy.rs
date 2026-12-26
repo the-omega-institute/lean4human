@@ -417,6 +417,39 @@ pub fn research_candidate_allowed(
     !recent && !in_flight && !(review && reviewing) && !(discovery && seen_today)
 }
 
+/// None means wait. A fresh round or newly confirmed evidence sorts before
+/// retries. Count only revision outcomes toward the distance threshold.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    previous.is_none() ==> result == (if recent { None } else { Some(false) }),
+    previous.is_some() && confirmed > previous.unwrap().0 ==> result == Some(false),
+    previous.is_some() && confirmed <= previous.unwrap().0 ==>
+        result == (if previous.unwrap().2 >= 64 ||
+            now_ms as int - previous.unwrap().1 as int >= 7_200_000 {
+            Some(true)
+        } else { None }),
+))]
+pub fn revision_retry(
+    previous: Option<(i32, i64, usize)>,
+    confirmed: i32,
+    now_ms: i64,
+    recent: bool,
+) -> Option<bool> {
+    match previous {
+        None => {
+            if recent {
+                None
+            } else {
+                Some(false)
+            }
+        }
+        Some((seen, _, _)) if confirmed > seen => Some(false),
+        Some((_, at, later)) if later >= 64 || now_ms as i128 - at as i128 >= 7_200_000 => {
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
 /// Circular scheduling across four task categories, starting after the last one.
 #[cfg_attr(verus_keep_ghost, verus_spec(rank => requires
     index < 4, previous < 4,
@@ -432,15 +465,22 @@ pub fn research_rank(index: usize, previous: usize) -> usize {
     }
 }
 
-/// Within a task, prefer smaller active groups. At equal load, resume immediately
+/// Within each freshness tier, prefer smaller active groups. At equal load, resume immediately
 /// after the previous item before considering the wrapped prefix.
 #[cfg_attr(verus_keep_ghost, verus_spec(key => ensures
-    key.0 == active,
-    key.1 == (previous.is_some() && index <= previous.unwrap()),
-    key.2 == index,
+    key.0 == retry,
+    key.1 == active,
+    key.2 == (previous.is_some() && index <= previous.unwrap()),
+    key.3 == index,
 ))]
-pub fn research_position(active: u64, index: usize, previous: Option<usize>) -> (u64, bool, usize) {
+pub fn research_position(
+    retry: bool,
+    active: u64,
+    index: usize,
+    previous: Option<usize>,
+) -> (bool, u64, bool, usize) {
     (
+        retry,
         active,
         matches!(previous, Some(last) if index <= last),
         index,
