@@ -52,6 +52,7 @@
     {"path": ".chrono-harness/ci/app-jobs.sh", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "runtime-input", "to": "project:api"}, {"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "test-execution", "to": "test:api-tests"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
     {"path": ".chrono-harness/ci/bootstrap.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": []},
     {"path": ".chrono-harness/ci/check.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-contract-inventory"}], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/ci/deploy-current.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
     {"path": ".chrono-harness/ci/github.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/config.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-contract-inventory"}], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/install-tools.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": []},
@@ -71,6 +72,7 @@
     {"path": ".chrono-harness/verification/browser_policy.mjs", "owner": "web", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": ".chrono-harness/verification/browser_policy.rs", "owner": "web", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": ".chrono-harness/verification/browser_policy.sh", "owner": "web", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": ".chrono-harness/verification/deploy_current.sh", "owner": "host", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
     {"path": ".chrono-harness/workflow.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/worktree.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".config/mise/conf.d/.gitignore", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": []},
@@ -618,6 +620,7 @@
     "test:deploy-spec-tests": {
       "operations": [
         "validate.deploy-spec-rust-contracts",
+        "test.deploy-current",
         "test.deploy-spec",
         "verify.deployment",
         "verify.deployment-target",
