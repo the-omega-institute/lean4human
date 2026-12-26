@@ -577,6 +577,13 @@
             ".chrono-harness/state/deploy-spec/cargo"
           ]
         },
+        "verify_deploy_current": {
+          "operation": "test.deploy-current",
+          "tool": "sh",
+          "argv": [
+            ".chrono-harness/verification/deploy_current.sh"
+          ]
+        },
         "rust_contracts": {
           "operation": "validate.deploy-spec-rust-contracts",
           "tool": "chrono-judge-registration",

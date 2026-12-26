@@ -332,27 +332,7 @@ jobs:
           workspaces: infra/chrono-cd
       - name: Check for superseding releases under the deployment lock
         id: current
-        shell: bash
-        run: |
-          git fetch --no-tags origin "refs/heads/$GITHUB_REF_NAME"
-          tip=$(git rev-parse FETCH_HEAD)
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" "$tip"; then
-            echo 'Deployment skipped. The candidate is outside the current release branch history.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if [[ "$tip" != "$GITHUB_SHA" ]]; then
-            sh .chrono-harness/ci/bootstrap.sh
-            later=$(git rev-list --first-parent "$GITHUB_SHA..$tip")
-            for revision in $later; do
-              base=$(git rev-parse "$revision^1")
-              selected=$(bash .chrono-harness/ci/app-jobs.sh "$base" "$revision")
-              if jq -e '.web or .api or .spec' <<< "$selected" >/dev/null; then
-                echo 'Deployment skipped. A later release branch commit changed release inputs.' >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-            done
-          fi
-          echo 'deploy=true' >> "$GITHUB_OUTPUT"
+        run: sh .chrono-harness/ci/deploy-current.sh
       - name: Download the manifest of the images tested in this run
         if: steps.current.outputs.deploy == 'true' && needs.select.outputs.publish == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
