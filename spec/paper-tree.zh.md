@@ -61,10 +61,16 @@
 | 追加或修订 Point | POST `/{id}/points` | 按稳定 key 更新，新增项依次追加。每个结果保留原始 index 和 saved、conflict 或 rejected，失败项可单独补交。节点内 locator 要细到子问 |
 | 按原次序读取 | GET `/{id}/points?revision=3&node=root&offset=0` | 只使用同一版本，按 nextOffset 续读。版本变更须重新定位 |
 | 断线查回 | GET `/requests/{requestId}` | 同一作者的 UUID 与回执随修订保存。404 不足以判断写入失败。允许原键原内容重送，键复用或过期的 expectedRevision 返回 409 |
-| 送核 | POST `/{id}/reviews` | 提供 revision 和 node。只有根能明确授权 public。缺少子结论、有效前提或覆盖时返回 409。用 GET 和同一组查询参数查回 |
+| 送核 | POST `/{id}/reviews` | 提供 revision 和 node。只有根能明确授权 public。缺少子结论、有效前提或覆盖时返回 409。原请求重放按材料回读，不受当前门槛影响 |
+| 查回审核 | GET `/{id}/reviews?revision=3&node=root` | 查本人该版材料截至该修订的最新回执。未冻结、未提交或无权访问返回 404。冻结版审核摘要损坏仍返回 503 |
+| 补审 | POST `/{id}/reviews` | 在更新的冻结版提交原节点，除 revision 和 node 外传 supplementOf 指向原核准轮次。材料须相同，旧轮有效且支持票少于新门槛。引用错误、沿用旧修订或无需补审返回 409 `paper_invalid_supplement` |
 | 撤销公开 | POST `/{id}/reviews/{paper_id}/unpublish` | 原有审核与身份保留，匿名查询不再返回该版。重送旧请求不恢复授权 |
 
 网页编辑器的公开授权在根节点核准后生效。缺少提交渠道记录时也按这一限制处理。签名代理接口提交根轮次时，`public: true` 授权立即展示该固定版的审核进度与材料。两种渠道都默认不公开，撤销后作品目录、章节详情和跨作品引用不再提供该版。
+
+每次新送核只读取一次门槛和配额。旧轮按当时的门槛完成，降门槛不会自动通过待审轮次。父节点只沿用同一作者和树、同一节点和审核摘要下已经正式通过、无未决或已确认异议、有效支持票达到本次门槛的子结论。三票合格的子节点可以交给两票门槛的新父轮，父轮仍须独立取得两票。
+
+反过来，子轮已按两票通过，新父轮需要三票时，送父轮返回 409 `paper_child_supplement_required`，给出子节点 node、原 revision、原轮号 supplementOf、已有 approvals 和所需 approvalThreshold。作者保留原版，另冻一版，按自下而上的顺序补审。举例来说，子轮在第 7 版通过，作者可对材料相同的第 8 版提交 `{"revision":8,"node":"chapter","supplementOf":"原轮号"}`。新轮回执包含自己的编号和 treeScope.supplementOf，旧版查询仍指向原轮。原两票只计一次，再取得另一名合格核验者的一票即可。原核验者不可再领同一补审，作者不重复得分。原叶轮继续持有题号及执行进度，补审不另行建题。
 
 已获公开授权的根退修时，每个章节页在根状态下显示经独立确认的遗漏位置（`revisionLocations`）。叶子覆盖与条目计数仍按该版各章计算，全部查过也不能推断根已核准。待裁决或未被采纳的意见、核验者身份和报告原文不随位置返回。
 

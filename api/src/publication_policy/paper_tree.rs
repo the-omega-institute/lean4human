@@ -9,6 +9,70 @@ pub(crate) fn tree_access(paused: bool, requested: bool) -> bool {
     requested && !paused
 }
 
+/// Only a draft may legitimately have no review seal.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == Some(false) <==> !frozen,
+    result == Some(true) <==> frozen && sealed,
+    result.is_none() <==> frozen && !sealed,
+))]
+pub(crate) fn receipt(frozen: bool, sealed: bool) -> Option<bool> {
+    if !frozen {
+        Some(false)
+    } else if sealed {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// A later setting cannot elect a pending child or discard its original quorum.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (decided && clear && original > 0 && approvals == original && required > 0),
+    result == Some(true) <==> decided && clear && original > 0 && approvals == original && 0 < required <= approvals,
+))]
+pub(crate) fn child_approval(
+    decided: bool,
+    clear: bool,
+    original: i32,
+    approvals: i32,
+    required: i32,
+) -> Option<bool> {
+    if !decided || !clear || original <= 0 || approvals != original || required <= 0 {
+        return None;
+    }
+    Some(approvals >= required)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!root && same_round && previous < revision && approval == Some(false)),
+))]
+pub(crate) fn supplement(
+    root: bool,
+    same_round: bool,
+    previous: i64,
+    revision: i64,
+    approval: Option<bool>,
+) -> bool {
+    !root && same_round && previous < revision && approval == Some(false)
+}
+
+/// The old report stays on its original round. Only its account exclusion and
+/// certified count cross the boundary to a new round, never its earned credit.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (inherited + local <= usize::MAX && inherited < threshold),
+    result matches Some((n, credit)) ==> n == inherited + local && credit == (inherited == 0),
+))]
+pub(crate) fn prior_support(
+    inherited: usize,
+    local: usize,
+    threshold: usize,
+) -> Option<(usize, bool)> {
+    if inherited >= threshold {
+        return None;
+    }
+    Some((inherited.checked_add(local)?, inherited == 0))
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (major > 0 || minor > 10 || (minor == 10 && patch >= 3)),
 ))]
