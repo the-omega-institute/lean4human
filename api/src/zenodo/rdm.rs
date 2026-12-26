@@ -263,7 +263,7 @@ fn published(
     Ok(doi.to_owned())
 }
 
-// verus-boundary ee5c52b2e7f3ef0b555f8792323c993fce802249975a4a20616826e5130ac832 Decode durable checkpoints, apply may_write, recheck authorization and save intent before each RDM mutation.
+// verus-boundary 91a54b620f375752d103d9626b6b859d5106d97fe050da08ccd86f44f38f8e95 Decode durable checkpoints, apply may_write, recheck authorization and save intent before each RDM mutation.
 fn run(
     uploader: &str,
     work: &Value,
@@ -284,12 +284,30 @@ fn run(
     }
     let expected = metadata::draft(work, &key)?;
     let binding = digest(&json!({"work":work,"draft":expected,"uploader":uploader}));
+    let mut missing_publisher = None;
     let mut job = match ledger.get(&key)? {
         Some(job) => {
+            if job["binding"] != binding {
+                // Only a definitively rejected publish may amend the omitted
+                // publisher. Reconstruct the exact prior binding, including
+                // the approval and uploader, before reading its draft.
+                let mut previous = expected.clone();
+                previous["metadata"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("publisher");
+                if job["phase"] == "retry_required"
+                    && job["steps"]["publish"]["http_status"] == 400
+                    && job["binding"]
+                        == digest(&json!({"work":work,"draft":previous,"uploader":uploader}))
+                {
+                    missing_publisher = Some(previous);
+                }
+            }
             if job["key"] != key
                 || job["kind"] != KIND
                 || job["identity"] != edition
-                || job["binding"] != binding
+                || (job["binding"] != binding && missing_publisher.is_none())
             {
                 return Err(Error::Conflict(
                     "different edition or approval at original key",
@@ -352,6 +370,20 @@ fn run(
         pending || job["phase"] == "prepared",
         "unrecognized operation state",
     )?;
+    let rejected_publish = job["steps"]["publish"]["http_status"] == 400;
+    if rejected_publish && !unresolved {
+        ensure(
+            missing_publisher.is_some()
+                && cursor + 1 == plan.len()
+                && job["steps"]["publish"]["request_sha256"]
+                    == digest(&json!([
+                        "POST",
+                        format!("/{id}/draft/actions/publish"),
+                        sha(&[])
+                    ])),
+            "unchanged rejected publication",
+        )?;
+    }
     let files = [("paper.pdf", pdf), ("source.zip", source)];
     let init = json!([{"key":"paper.pdf"},{"key":"source.zip"}]).to_string();
     let metadata = expected.to_string();
@@ -388,14 +420,31 @@ fn run(
                 )?;
                 ensure(data == bytes, "draft content differs")?;
             }
-            verify_record(
-                work,
-                &read(http, &draft)?,
-                &expected,
-                id,
-                platform_id,
-                false,
-            )?;
+            let mut saved = read(http, &draft)?;
+            if let Some(old) = &missing_publisher {
+                let update = digest(&json!(["PUT", draft, sha(metadata.as_bytes())]));
+                if let Some(intent) = job.get("publisher_update") {
+                    ensure(intent == &update, "publisher update differs")?;
+                    // A lost PUT reply is resolved only by the draft read above.
+                    if saved["metadata"]["publisher"] != expected["metadata"]["publisher"] {
+                        return Err(Error::Uncertain("publisher update unconfirmed"));
+                    }
+                } else {
+                    verify_record(work, &saved, old, id, platform_id, false)?;
+                    ensure(
+                        saved["metadata"].get("publisher").is_none(),
+                        "unexpected publisher",
+                    )?;
+                    recheck(true)?;
+                    job["publisher_update"] = json!(update);
+                    ledger.save(&job)?;
+                    let raw = http.request("PUT", &draft, metadata.as_bytes(), CAP)?;
+                    saved = serde_json::from_slice(&raw)
+                        .map_err(|_| Error::Uncertain("publisher update unreadable"))?;
+                }
+                job["binding"] = json!(binding);
+            }
+            verify_record(work, &saved, &expected, id, platform_id, false)?;
         }
         let (method, path, body): (&str, String, &[u8]) = match file_step {
             0 if step == "new_version" => (
