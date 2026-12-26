@@ -75,6 +75,7 @@ struct WorkflowEvent {
 #[derive(Deserialize)]
 struct WorkflowRun {
     id: u64,
+    run_number: Option<i64>,
     run_attempt: i64,
     workflow_id: u64,
     repository: Object<GithubId>,
@@ -563,7 +564,7 @@ fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result
     hmac::verify(key, body, &signature).map_err(|_| BAD_SIGNATURE)
 }
 
-// verus-boundary 94c8b34b5b53930e4da2df2059fa662163314c194f0f0c611fe235aaaf6f00bc Verifies the GitHub HMAC and passes workflow observations to source_review_wakeup and problem_input_wakeup before durable intake.
+// verus-boundary ef4c86d22caeb63420db2378a7f0ebd6d5118a322713ab4c3d401cc21a5bd518 Verifies the GitHub HMAC and passes workflow observations to source_review_wakeup and problem_input_wakeup before durable intake.
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     let received = std::time::Instant::now();
     if body.len() > MAX_WORKFLOW_BODY {
@@ -633,7 +634,9 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
             repository_id,
         )
     });
-    if !capture_source && !successful && review_branch.is_none() {
+    let paper_completion =
+        completed && run.path.as_deref() == Some(crate::problems::solution_paper::RELEASE_PATH);
+    if !capture_source && !successful && review_branch.is_none() && !paper_completion {
         return Ok(StatusCode::NO_CONTENT);
     }
     if run.id == 0
@@ -731,13 +734,28 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
     }
     if run.path.as_deref() == Some(crate::problems::solution_paper::RELEASE_PATH) {
         let commit = run.head_sha.as_deref().unwrap_or("");
-        if !crate::auth_policy::zenodo_release(
-            successful,
+        if !crate::auth_policy::paper_completion(
+            completed,
             run.event.as_deref() == Some("push"),
             run.head_branch.as_deref() == Some("main"),
             head_repository == Some(repository_id),
             commit.len() == 40 && sha(commit),
         ) {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        let number = run
+            .run_number
+            .filter(|n| *n > 0)
+            .ok_or_else(|| invalid("invalid_github_workflow_identity"))?;
+        receipt_storage(crate::problems::solution_paper::announce(
+            &app,
+            &registration.problem_id,
+            repository_id,
+            number,
+            run.run_attempt,
+        ))
+        .await??;
+        if !successful {
             return Ok(StatusCode::NO_CONTENT);
         }
         receipt_storage(crate::zenodo::release::received(

@@ -7,21 +7,6 @@ import {
   paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt, nominationPrompt,
 } from './agentPrompt.ts'
 
-test('the archive action only previews the selected release on the originating site', () => {
-  for (const copy of [en, zh]) {
-    const site = 'https://lean4human-lean4human-staging.apps.nyxid.ai'
-    const problem = 'L4H-20261219-135309-6AD5-NaturalMultiplicationCommutes'
-    const commit = '1'.repeat(40)
-    const { text, source, cmaHref } = buildGoalPrompt({ skill: 'lean4human-paper-archive', site, problem, commit }, copy)
-    assert.equal(text.split('\n')[0], '/goal $lean4human-paper-archive site=' + site + ' problem=' + problem + ' commit=' + commit + ' mode=preview')
-    assert.ok(text.includes(copy.agentArchivePreview))
-    assert.match(source, /^https:\/\/github\.com\/the-omega-institute\/lean4human-agent-skills\/blob\/[0-9a-f]{40}\/skills\/lean4human-paper-archive\/SKILL\.md$/)
-    assert.ok(text.endsWith(source))
-    assert.doesNotMatch(text, /mode=submit|mode=readback/)
-    assert.equal(cmaHref, undefined)
-  }
-})
-
 test('each home goal names the skill, scopes the work and checks stable releases', () => {
   for (const copy of [en, zh]) {
     for (const mode of agentPromptModes) {

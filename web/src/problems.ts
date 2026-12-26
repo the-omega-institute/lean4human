@@ -619,14 +619,13 @@ export async function readVerifiedExample(
 
 type SolutionPaper = {
   repository: string; commit: string; tag: string; targetDigest: string
-  texSha256: string; pdfSha256: string; sourceSha256: string
-  pdfUrl: string; sourceUrl: string; doi?: string; conceptDoi?: string; recordOrigin?: string
+  pdfSha256: string; pdfUrl: string
 }
 
 export async function readSolutionPaper(
   id: string, repositoryUrl: string, digest: string, signal: AbortSignal, request = fetch,
 ) {
-  const path = endpoint + '/' + encodeURIComponent(id) + '/solution-paper'
+  const path = endpoint + '/' + encodeURIComponent(id) + '/solution-paper?linksOnly=true'
   const paper = await get<SolutionPaper>(path, signal, request).catch(error => {
     if (error instanceof CatalogError && error.status === 404) return null
     throw error
@@ -636,19 +635,9 @@ export async function readSolutionPaper(
     || 'https://github.com/' + paper.repository !== repositoryUrl.replace(/\/$/, '')
     || typeof paper.commit !== 'string' || !/^[0-9a-f]{40}$/.test(paper.commit)
     || paper.tag !== 'solution-paper-' + paper.commit || paper.targetDigest !== digest
-    || ![paper.texSha256, paper.pdfSha256, paper.sourceSha256, digest].every(
-      hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
-    || paper.pdfUrl !== path + '/' + paper.commit + '/paper.pdf'
-    || paper.sourceUrl !== path + '/' + paper.commit + '/source.zip') return null
-  const { doi, conceptDoi, recordOrigin, ...edition } = paper
-  const pattern = /^10\.\d{4,9}\/zenodo\.[1-9]\d{0,19}$/
-  if (typeof doi !== 'string' || !pattern.test(doi)) return edition as SolutionPaper
-  if (recordOrigin !== undefined && (typeof recordOrigin !== 'string'
-    || !recordOrigin.startsWith('https://') || !URL.canParse(recordOrigin)
-    || new URL(recordOrigin).origin !== recordOrigin)) return edition as SolutionPaper
-  const version = { ...edition, doi, recordOrigin } as SolutionPaper
-  return typeof conceptDoi === 'string' && conceptDoi !== doi && pattern.test(conceptDoi)
-    ? { ...version, conceptDoi } : version
+    || ![paper.pdfSha256, digest].every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
+    || paper.pdfUrl !== 'https://github.com/' + paper.repository + '/releases/download/' + paper.tag + '/paper.pdf') return null
+  return paper.pdfUrl
 }
 
 export async function readProblem(

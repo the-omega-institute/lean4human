@@ -32,7 +32,7 @@ pub(super) fn approved(seed: u8) -> Receipt {
         target: &"f".repeat(64),
         proof: &"b".repeat(40),
         commit: &"c".repeat(40),
-        tex: &"e".repeat(64),
+        manifest: &"e".repeat(64),
     }
     .work()
     .unwrap();
