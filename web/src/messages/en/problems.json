@@ -1,11 +1,6 @@
 {
-  "solutionPaper": "Solution paper",
-  "downloadPaper": "Download PDF",
-  "downloadSource": "TeX source (ZIP)",
-  "paperUnavailable": "The paper version could not be verified right now.",
-  "archivePreview": "Ask an agent to check DOI eligibility",
-  "archiveLimits": "This check is read-only. Mathesis accepts eligible first editions for conjectures and open questions. Permanent archiving requires separate author consent.",
-  "archiveGuide": "Archiving guide",
+  "solutionPaper": "View the solution paper on GitHub",
+  "paperUnavailable": "Could not verify the solution paper.",
   "originalAuthors": "Original authors: {names}",
   "proposedByYear": "Proposed by {names} in {year}",
   "proposedBy": "Proposed by {names} (year unconfirmed)",

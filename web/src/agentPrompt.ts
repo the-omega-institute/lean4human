@@ -5,7 +5,7 @@ export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as con
 export type AgentPromptMode = (typeof agentPromptModes)[number]
 const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
 // All steps of a copied paper task must use the same installed skill revision.
-const topicSkills = agentSkillsRepository + '/blob/aba33f88fe1f75ab3655c2574577249ef40c56ee/skills/'
+const topicSkills = agentSkillsRepository + '/blob/d87ff14dd11cb4950b15257c372a7329928e4abd/skills/'
 const topicPaperProve = topicSkills + 'lean4human-prove/SKILL.md#submit-a-topic-paper'
 const paperSkillSource = topicSkills + 'lean4human-pr-paper/SKILL.md'
 const archiveSkillSource = topicSkills + 'lean4human-paper-archive/SKILL.md'
@@ -41,14 +41,8 @@ export type ResearchTask = {
 }
 
 export type SkillTask = ResearchTask | { skill: 'chrono-app-participate'; goal: string }
-  | { skill: 'lean4human-paper-archive'; site: string; problem: string; commit: string }
 
 export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
-  if (task.skill === 'lean4human-paper-archive') {
-    const args = 'site=' + task.site + ' problem=' + task.problem + ' commit=' + task.commit + ' mode=preview'
-    const text = ['/goal $' + task.skill + ' ' + args, copy.agentArchivePreview, archiveSkillSource].join('\n')
-    return { text, source: archiveSkillSource, cmaHref: undefined }
-  }
   const account = task.skill === 'chrono-app-participate'
   const writeup = task.skill === 'lean4human-pr-paper'
   const research = task.skill === 'lean4human-auto' && task.goal === 'research'

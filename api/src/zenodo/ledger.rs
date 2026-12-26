@@ -185,7 +185,7 @@ impl rdm::Checkpoints for Journal {
     }
 }
 
-// verus-boundary 35e24a373504f7e8fa64660286347990ea82ce794938ef8d2dcb3dc7f6cfbc53 Read only a verified direct DOI whose provider ID and original release still match the public page.
+// verus-boundary 05d2887fe5251cacbf268e8b06866ca1b92ddf7290a7d05d139d7db4f331ecdb Read only a verified direct DOI whose provider ID and original release still match the public page.
 pub(crate) async fn readback(
     app: &App,
     origin: &proofs::PaperOrigin<'_>,
@@ -200,8 +200,13 @@ pub(crate) async fn readback(
     let Some(row)=app.store.durable_collection(JOBS).find_one(doc!{
         "_id":{"$in":[format!("{work}:{}",origin.commit),work]},"origin":site,"problem":origin.problem,"repository":origin.repository,"repoId":origin.id.to_string(),
         "target":origin.target,"first":first,"proof":origin.proof,"commit":origin.commit,
-        "tex":origin.tex,"pdf":pdf,"source":source,"verified":{"$exists":true}
+        "pdf":pdf,"source":source,"verified":{"$exists":true}
     }).await? else{return Ok(None)};
+    let tex = row.get_str("tex").map_err(|_| CONFLICT)?;
+    if solution_paper::manifest_digest(origin, tex, pdf, source).as_deref() != Some(origin.manifest)
+    {
+        return Err(CONFLICT);
+    }
     let job: Value =
         serde_json::from_str(row.get_str("job").map_err(|_| CONFLICT)?).map_err(|_| CONFLICT)?;
     let doi = row.get_str("verified").map_err(|_| CONFLICT)?;
@@ -416,7 +421,7 @@ async fn process(app: &App, b: Submission) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 7b1eaee2f0d6f449fa2cccda0a62a34cc15999dfe6091bb3f3cbc011bee111fe Drain only explicitly queued submissions for this site on process start or an event, then block on the host notification.
+// verus-boundary 4566db035d9a3d7f1c32ae6d842f5e6bce41ece88948103cc1cece8072c2dde5 Drain only explicitly queued submissions for this site on process start or an event, then block on the host notification.
 pub(crate) async fn run_pending(app: &App) {
     // After a restart only recover batches previously accepted by this site's
     // signed release inbox. The journal still fences every external write.
@@ -428,10 +433,12 @@ pub(crate) async fn run_pending(app: &App) {
         }
     }
     loop {
-        if let (Some(_), Ok(origin)) = (&app.zenodo, site(app)) {
+        if site(app).is_ok() {
             if let Err(e) = release::drain(app).await {
                 tracing::warn!(event = "zenodo_release_inbox_unavailable", code = e.1);
             }
+        }
+        if let (Some(_), Ok(origin)) = (&app.zenodo, site(app)) {
             let queue = app
                 .store
                 .durable_collection(BATCHES)
