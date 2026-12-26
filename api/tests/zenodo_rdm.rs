@@ -41,6 +41,7 @@ struct Mock {
     writes: usize,
     timeout: usize,
     reject: usize,
+    rejection_status: Option<u16>,
     readable_on_put: bool,
     corrupt: bool,
     changed: bool,
@@ -58,7 +59,7 @@ impl Transport for Mock {
             self.writes += 1;
             if self.reject == self.writes {
                 self.reject = 0;
-                return Err(Error::Rejected(422));
+                return Err(Error::Rejected(self.rejection_status.unwrap_or(422)));
             }
         }
         let v = match (m, p) {
@@ -357,16 +358,17 @@ fn blocks_another_record_or_draft_changed_before_publish() {
 }
 #[test]
 fn definite_rejection_only_allows_the_exact_same_request() {
-    for reject in 1..=7 {
+    for (reject, status) in (1..=7).flat_map(|step| [(step, 422), (step, 401)]) {
         let w = work(1);
         let mut h = Mock {
             reject,
+            rejection_status: Some(status),
             ..Default::default()
         };
         let mut l = Memory::default();
         assert!(matches!(
             attempt(&w, &mut l, &mut h),
-            Err(Error::Rejected(422))
+            Err(Error::Rejected(s)) if s == status
         ));
         let mut other = w.clone();
         other["authorship"]["company_approval"] = json!("b".repeat(40));
