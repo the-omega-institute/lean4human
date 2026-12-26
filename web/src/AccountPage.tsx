@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChartNoAxesColumnIncreasing, Activity, BookOpen, ArrowLeft, ArrowUpRight, ArrowRight, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { BookOpen, ArrowUpRight, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
 import { authNotice, cliServicePrompt, githubNotice, readZenodoSubmissions, signInHref, type GitHubAccountStatus, type ZenodoBatch } from './account'
 import { SkillInvocation } from './SkillInvocation'
 import { AccountHonors } from './AccountHonors'
@@ -12,7 +12,7 @@ import type { BrowserAccount } from './useBrowserAccount'
 import { messages, oauthSetupHref } from './messages'
 import { pageHref } from './locale'
 import { problemHref } from './problems'
-import type { Locale } from './locale'
+import type { AccountPage, Locale } from './locale'
 
 function ZenodoSubmissions({ subject, locale }: { subject: string; locale: Locale }) {
   const [batches, setBatches] = useState<ZenodoBatch[]>([])
@@ -31,7 +31,7 @@ export function ZenodoSubmissionList({ locale, batches }: { locale: Locale; batc
   if (!batches.length) return null
   const copy = messages(locale, 'account')
   return <section className="account-card" aria-labelledby="zenodo-heading">
-    <h2 id="zenodo-heading"><BookOpen aria-hidden="true" />{copy.zenodoTitle}</h2>
+    <h2 id="zenodo-heading" tabIndex={-1}><BookOpen aria-hidden="true" />{copy.zenodoTitle}</h2>
     <div className="account-body">
       {batches.map(batch => <div key={batch.batch}>
         <p>{copy['zenodo-' + batch.phase]}</p>
@@ -52,31 +52,63 @@ export function ZenodoSubmissionList({ locale, batches }: { locale: Locale; batc
   </section>
 }
 
-export function Account({ config, locale, account, serviceChat, changeChat }: {
+// A bookmark can arrive before the session, configuration or honors response.
+// Stop waiting as soon as the visitor starts interacting with the page.
+function useAccountFocus(locale: Locale) {
+  const hash = location.hash
+  useEffect(() => {
+    const heading = document.getElementById('account-heading')
+    const main = heading?.closest('main')
+    if (!heading || !main) return
+    if (document.activeElement === document.body || hash) heading.focus({ preventScroll: true })
+    if (!hash) return
+    // Layout above the anchor can grow as each account request completes.
+    // Keep the original destination visible only while it still has focus.
+    const target = () => document.getElementById(hash.slice(1)) ?? document.getElementById('nyxid-sign-in')
+    const events = ['keydown', 'pointerdown', 'wheel', 'touchstart']
+    const observer = new MutationObserver(align)
+    const resize = new ResizeObserver(align)
+    function align() {
+      const element = target()
+      if (!element || !main?.contains(element)) return
+      if (document.activeElement !== element) element.focus({ preventScroll: true })
+      const rect = element.getBoundingClientRect()
+      if (rect.top < 0 || rect.bottom > window.innerHeight) element.scrollIntoView({ block: 'start' })
+    }
+    function focusChanged(event: FocusEvent) {
+      if (event.target !== target()) stop()
+    }
+    function stop() {
+      observer.disconnect()
+      resize.disconnect()
+      document.removeEventListener('focusin', focusChanged)
+      for (const event of events) document.removeEventListener(event, stop)
+    }
+    observer.observe(main, { childList: true, subtree: true })
+    resize.observe(main)
+    document.addEventListener('focusin', focusChanged)
+    for (const event of events) document.addEventListener(event, stop)
+    align()
+    return stop
+  }, [hash, locale])
+}
+
+export function Account({ page, title, navigation, config, locale, account, serviceChat, changeChat }: {
+  page: Exclude<AccountPage, 'account/agent-activity'>; title: string; navigation: ReactNode
   config: AppConfig | null; locale: Locale; account: BrowserAccount; serviceChat: boolean; changeChat: () => void
 }) {
   const copy = messages(locale, 'account')
   const displayName = config?.name || copy.appFallback
-  const agent = config?.agentService
-  const personalPapers = Boolean(agent && account.session?.hostedNyxID)
-  const prompt = config && cliServicePrompt(copy, location.origin, agent, personalPapers)
-  const { session, leaving, error } = account
-  // Keep an incoming affiliation link above the asynchronously expanding honors and GitHub sections.
-  // Same-page anchor changes must not move or remount a draft.
-  const [affiliationFirst] = useState(() => location.hash === '#research-affiliation')
-  const pendingAnchor = useRef(location.hash)
-  useEffect(() => {
-    const anchor = pendingAnchor.current
-    if (account.checkingSession || !session || !anchor) return
-    pendingAnchor.current = ''
-    if (location.hash !== anchor || (anchor !== '#research-affiliation' && anchor !== '#paper-preferences')) return
-    const target = document.getElementById(session.user ? anchor.slice(1) : 'nyxid-sign-in')
-    target?.focus({ preventScroll: true })
-    target?.scrollIntoView({ block: 'center' })
-  }, [session, account.checkingSession])
+  const { session, leaving, error, confirmedSubject: subject } = account
+  useAccountFocus(locale)
+  const settings = page === 'account/settings'
+  const contributions = page === 'account/contributions'
+  const agent = page === 'account/agent' ? config?.agentService : undefined
+  const personalPapers = Boolean(agent && session?.hostedNyxID)
+  const prompt = page === 'account/agent' && config && cliServicePrompt(copy, location.origin, agent, personalPapers)
   const setupDescription = !agent?.catalogSlug ? (personalPapers ? copy.personalPaperDescription : copy.existingDescription)
     : session && !session.hostedNyxID ? copy.hostedSignInRequired
-    : session?.user ? copy.addDescription : copy.signInForService
+    : subject ? copy.addDescription : copy.signInForService
   const [notice, setNotice] = useState(() => authNotice(new URLSearchParams(location.search).get('auth')))
   const [githubOutcome, setGitHubOutcome] = useState(() => githubNotice(new URLSearchParams(location.search).get('github')))
   // The GitHub binding per subject. githubId is the last confirmed GitHub ID (null
@@ -126,7 +158,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
   if (error) {
     identityDescription = <p role="alert">{copy[error]}</p>
     sessionAction = <button className="secondary-button" onClick={account.refresh}><RefreshCw size={15} aria-hidden="true" />{copy.check}</button>
-  } else if (!session) {
+  } else if (!session || account.checkingSession) {
     identityDescription = <p role="status">{copy.checking}</p>
   } else if (session.user) {
     identityDescription = <>
@@ -134,7 +166,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
       <dl className="account-details">
         <dt>{copy.accountId}</dt><dd><code><bdi translate="no">{session.user.subject}</bdi></code></dd>
       </dl>
-      {account.confirmedSubject && !affiliationFirst && <AffiliationLink locale={locale} />}
+      {subject && <AffiliationLink locale={locale} />}
     </>
     sessionAction = <button disabled={leaving} className="secondary-button" onClick={logout}><LogOut size={15} aria-hidden="true" />{leaving ? copy.signingOut : copy.signOut}</button>
   } else if (session.enabled) {
@@ -145,60 +177,42 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
     sessionAction = <a className="secondary-button" href={oauthSetupHref(locale)} target="_blank" rel="noreferrer">{copy.setup} <ArrowUpRight size={14} aria-hidden="true" /></a>
   }
 
-  const affiliation = session?.user && !error && !account.checkingSession && !leaving && <AccountOrganization
-    key={JSON.stringify([session.user.subject, binding?.revision ?? 0])} locale={locale} subject={session.user.subject} refreshSession={account.refresh} />
-
-  return <main className="shell account">
+  return <main className="shell account account-center">
     <header className="account-heading">
-      <a className="back-link" href={pageHref(locale, 'problems')}><ArrowLeft size={15} aria-hidden="true" /> {copy.catalog}</a>
-      <h1 id="account-heading" tabIndex={-1}>{copy.title}</h1>
+      <h1 id="account-heading" tabIndex={-1}>{title}</h1>
+      {subject && !settings && page !== 'account/agent' && <p className="account-owner">
+        <bdi translate="no">{account.displayIdentity}</bdi> · {copy.privateView}
+      </p>}
     </header>
+    {navigation}
     {notice && <p className="notice" role="status">{copy[notice]}</p>}
     {githubOutcome && <p className="notice" role="status">{copy[githubOutcome]}</p>}
-    <section className="account-identity" aria-labelledby="browser-heading">
+    {(settings || !subject) && <section className="account-identity" aria-labelledby="browser-heading">
       <span className="identity-icon"><Fingerprint size={28} aria-hidden="true" /></span>
       <div className="identity-summary">
-        <h2 id="browser-heading">{account.displayIdentity ? <bdi translate="no">{account.displayIdentity}</bdi> : copy.session}</h2>
+        <h2 id="browser-heading" tabIndex={-1}>{account.displayIdentity ? <bdi translate="no">{account.displayIdentity}</bdi> : copy.session}</h2>
         {identityDescription}
       </div>
       {sessionAction}
-      {affiliationFirst && affiliation}
-      {account.confirmedSubject && <OrcidAccount key={account.confirmedSubject} locale={locale}
-        subject={account.confirmedSubject} refreshSession={account.refresh} />}
-    </section>
-    {/* Like the GitHub card, private honors stay hidden while the session is rechecked. */}
-    {session?.user && !error && !account.checkingSession && !leaving && <AccountHonors key={session.user.subject} locale={locale}
-      subject={session.user.subject} bindingRevision={binding?.revision ?? 0} githubIdentity={binding?.identity ?? null}
-      verifySession={account.refresh} />}
+    </section>}
+    {subject && (page === 'account' || contributions) && <AccountHonors key={subject} locale={locale}
+      view={contributions ? 'contributions' : 'overview'} subject={subject}
+      bindingRevision={binding?.revision ?? 0} githubIdentity={binding?.identity ?? null} verifySession={account.refresh} />}
     <div className="account-grid">
-      <a className="account-organization" href={pageHref(locale, 'account/agent-activity')}>
-        <Activity size={22} aria-hidden="true" />
-        <span><strong>{copy.activityTitle}</strong><small>{copy.activityHint}</small></span>
-        <ArrowRight size={17} aria-hidden="true" />
-      </a>
-      {account.canManagePermissions && <a className="account-organization" href={pageHref(locale, 'admin/papers')}>
-        <ChartNoAxesColumnIncreasing size={22} aria-hidden="true" />
-        <span><strong>{messages(locale, 'adminPapers').title}</strong><small>{messages(locale, 'adminPapers').hint}</small></span>
-        <ArrowRight size={17} aria-hidden="true" />
-      </a>}
-      {account.canManagePermissions && <a className="account-organization" href={pageHref(locale, 'admin')}>
-        <ShieldCheck size={22} aria-hidden="true" />
-        <span><strong>{messages(locale, 'permissions').title}</strong><small>{copy.permissionsHint}</small></span>
-        <ArrowRight size={17} aria-hidden="true" />
-      </a>}
-      {account.confirmedSubject && <ZenodoSubmissions key={'zenodo-' + account.confirmedSubject}
-        subject={account.confirmedSubject} locale={locale} />}
-      {account.confirmedSubject && <GitHubAccount key={account.confirmedSubject} locale={locale}
-        subject={account.confirmedSubject} onIdentity={githubChanged} refreshSession={account.refresh} />}
-      {!affiliationFirst && affiliation}
+      {subject && (settings || contributions) && <GitHubAccount key={subject} locale={locale}
+        subject={subject} contributions={contributions} onIdentity={githubChanged} refreshSession={account.refresh} />}
+      {subject && contributions && <ZenodoSubmissions key={'zenodo-' + subject} subject={subject} locale={locale} />}
+      {subject && settings && <OrcidAccount key={subject} locale={locale} subject={subject} refreshSession={account.refresh} />}
+      {subject && (settings || page === 'account') && <AccountOrganization checkOnly={!settings}
+        key={JSON.stringify([subject, binding?.revision ?? 0])} locale={locale} subject={subject} refreshSession={account.refresh} />}
       {(agent || prompt) && <section className="account-card" aria-labelledby="registration-heading">
         <h2 id="registration-heading" tabIndex={-1}><Network aria-hidden="true" />{copy.registration}</h2>
         <div className="account-body">
           {agent && <>
             <p>{setupDescription}</p>
             <div className="account-links">
-              {agent.catalogSlug && session?.hostedNyxID && session.user && <form action="/api/auth/nyxid/service" method="post">
-                <input type="hidden" name="subject" value={session.user.subject} />
+              {agent.catalogSlug && session?.hostedNyxID && subject && <form action="/api/auth/nyxid/service" method="post">
+                <input type="hidden" name="subject" value={subject} />
                 <input type="hidden" name="lang" value={locale} />
                 <button type="submit" className="primary-button">{copy.addService} <ArrowUpRight size={14} /></button>
               </form>}
@@ -206,7 +220,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
                 href={'https://nyxid.ai/keys?' + new URLSearchParams({ tab: 'nyxid', action: 'setup-agent', ...(agent.catalogSlug || personalPapers ? {} : { service: agent.id }) })}>
                 {copy.authorizeKey} <ArrowUpRight size={14} /></a>
             </div>
-            {config?.assistant && session?.hostedNyxID && session.user && <>
+            {config?.assistant && session?.hostedNyxID && subject && <>
               <p>{agent.catalogSlug ? copy.chatDescription : copy.existingChatDescription}</p>
               <button className="secondary-button" onClick={changeChat}>{serviceChat ? copy.pageChat : copy.serviceChat}</button>
             </>}
@@ -218,9 +232,16 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
           </details>}
         </div>
       </section>}
-      <a className="back-link" href={pageHref(locale, 'permission-guide')}>
+    </div>
+    {(page === 'account' || page === 'account/agent' || settings) && <div className="account-support">
+      {page === 'account' && account.canManagePermissions && <nav className="account-admin" aria-label={copy.management}>
+        <a href={pageHref(locale, 'admin/papers')}>{messages(locale, 'adminPapers').title}</a>
+        <a href={pageHref(locale, 'admin')}>{messages(locale, 'permissions').title}</a>
+      </nav>}
+      <a href={pageHref(locale, 'problems')}>{copy.catalog}</a>
+      <a href={pageHref(locale, 'permission-guide')}>
         <ShieldCheck size={16} aria-hidden="true" /> {messages(locale, 'permissionGuide').title}
       </a>
-    </div>
+    </div>}
   </main>
 }

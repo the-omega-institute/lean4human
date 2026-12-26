@@ -5,13 +5,14 @@ import type { BrowserSession } from './account'
 import { MenuItem } from '@headlessui/react'
 import { HeaderMenu } from './HeaderMenu'
 import { pageHref } from './locale'
+import { paperHref } from './paperRoutes'
 import type { Locale } from './locale'
 import { messages, oauthSetupHref } from './messages'
 import type { BrowserAccount } from './useBrowserAccount'
 
-export function AccountMenu({ account, label, locale, page, atService, showService = true, onOpenChange }: {
+export function AccountMenu({ account, label, locale, page, showService = true, onOpenChange }: {
   account: BrowserAccount; label: string; locale: Locale
-  page: string; atService: boolean; showService?: boolean
+  page: string; showService?: boolean
   onOpenChange: (open: boolean) => void
 }) {
   const atActivity = page === 'account/agent-activity'
@@ -50,24 +51,32 @@ export function AccountMenu({ account, label, locale, page, atService, showServi
     <span className="account-trigger-label">{identity ? <bdi translate="no">{identity}</bdi> : label}</span>
   </>}>
     <p className="account-menu-status" role="status">{status}</p>
-    <MenuItem as="a" href={href} aria-current={page === 'account' && !atService && !atActivity ? 'page' : undefined}>
+    <MenuItem as="a" href={href} aria-current={page === 'account' ? 'page' : undefined}>
       <Fingerprint size={20} aria-hidden="true" />
       <span><strong>{copy.title}</strong><small>{copy.centerHint}</small></span>
     </MenuItem>
+    {user && <MenuItem as="a" href={paperHref(locale, { mine: true })}>
+      <BookOpen size={20} aria-hidden="true" /><span>{copy.paperMine}</span>
+    </MenuItem>}
     {user && <MenuItem as="a" href={pageHref(locale, 'account/agent-activity')} aria-current={atActivity ? 'page' : undefined}>
       <Activity size={20} aria-hidden="true" /><span>{copy.activityTitle}</span>
     </MenuItem>}
-    {showService && <MenuItem as="a" href={href + '#registration-heading'} aria-current={atService ? 'location' : undefined}>
+    {user && <MenuItem as="a" href={pageHref(locale, 'account/settings')} aria-current={page === 'account/settings' ? 'page' : undefined}>
+      <CircleUserRound size={20} aria-hidden="true" /><span>{copy.navSettings}</span>
+    </MenuItem>}
+    {showService && <MenuItem as="a" href={pageHref(locale, 'account/agent')} aria-current={page === 'account/agent' ? 'page' : undefined}>
       <Network size={20} aria-hidden="true" />
       <span><strong>{copy.registration}</strong><small>{copy.serviceHint}</small></span>
     </MenuItem>}
-    {account.canManagePermissions && <MenuItem as="a" href={pageHref(locale, 'admin/papers')} aria-current={page === 'admin/papers' ? 'page' : undefined}>
-      <ChartNoAxesColumnIncreasing size={20} aria-hidden="true" /><span>{messages(locale, 'adminPapers').title}</span>
-    </MenuItem>}
-    {account.canManagePermissions && <MenuItem as="a" href={pageHref(locale, 'admin')} aria-current={page === 'admin' ? 'page' : undefined}>
-      <ShieldCheck size={20} aria-hidden="true" />
-      <span><strong>{messages(locale, 'permissions').title}</strong><small>{copy.permissionsHint}</small></span>
-    </MenuItem>}
+    {account.canManagePermissions && <div role="group" aria-label={copy.management} className="account-menu-management">
+      <MenuItem as="a" href={pageHref(locale, 'admin/papers')} aria-current={page === 'admin/papers' ? 'page' : undefined}>
+        <ChartNoAxesColumnIncreasing size={20} aria-hidden="true" /><span>{messages(locale, 'adminPapers').title}</span>
+      </MenuItem>
+      <MenuItem as="a" href={pageHref(locale, 'admin')} aria-current={page === 'admin' ? 'page' : undefined}>
+        <ShieldCheck size={20} aria-hidden="true" />
+        <span><strong>{messages(locale, 'permissions').title}</strong><small>{copy.permissionsHint}</small></span>
+      </MenuItem>
+    </div>}
     <div className="account-menu-session" role="group" aria-label={copy.session}>
       {action && <MenuItem disabled={leaving}>{action}</MenuItem>}
     </div>

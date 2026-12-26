@@ -146,15 +146,7 @@ export function OrcidAccount({ locale, subject, refreshSession }: {
   const [marker] = useState(() => new URLSearchParams(location.search).get('orcid'))
   const [result, setResult] = useState<Result | null>(null)
   const [attempt, setAttempt] = useState(0)
-  const heading = useRef<HTMLHeadingElement>(null)
   const preferences = usePaperPreferences(subject, () => setResult('error'))
-
-  useEffect(() => {
-    if (marker || location.hash === '#orcid-heading') {
-      heading.current?.focus({ preventScroll: true })
-      heading.current?.scrollIntoView({ block: 'start' })
-    }
-  }, [marker])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -175,7 +167,7 @@ export function OrcidAccount({ locale, subject, refreshSession }: {
   const view = result && typeof result === 'object' ? orcidAccountView(result, locale, marker) : null
   const state = result === 'sessionChanged' ? 'sessionChanged' : preferences.state
   const binding = <section className="account-card" aria-labelledby="orcid-heading">
-    <h2 id="orcid-heading" ref={heading} tabIndex={-1}><IdCard aria-hidden="true" />ORCID iD</h2>
+    <h2 id="orcid-heading" tabIndex={-1}><IdCard aria-hidden="true" />ORCID iD</h2>
     <div className="account-body">
       {!result && <p role="status">{copy.orcidChecking}</p>}
       {result === 'error' && <>

@@ -1,4 +1,4 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { dirname } from 'node:path'
 import { createElement } from 'react'
@@ -810,6 +810,15 @@ test('owner balance and occupied slots are independent of the current page and n
     governance: { restriction: 'banned', cases: [] } }).pendingSlots.length, 0)
 })
 
+async function paperRenderer(t: TestContext) {
+  const vite = await createServer({
+    root: dirname(import.meta.dirname), configFile: false, envDir: false,
+    server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => vite.close())
+  return vite
+}
+
 test('my papers shows the live rule, actual occupancy and nonnegative availability in both languages', async t => {
   const slot = { id: 'older', title: 'Earlier chapter', status: 'pending', claimed: false, deciding: false, approvals: 1, approvalThreshold: 3 }
   const account = { papers: [], nextCursor: null, credits: 0, pendingLimit: 1,
@@ -818,15 +827,12 @@ test('my papers shows the live rule, actual occupancy and nonnegative availabili
     pendingSlots: [slot, { ...slot, id: 'newer', title: 'Later inventory', status: 'adjudicating' }],
     governance: { restriction: 'downgraded', cases: [] } }
   const page = personalPaperList.parse(account)
-  const vite = await createServer({
-    root: dirname(import.meta.dirname), configFile: false, envDir: false,
-    server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
-  })
-  t.after(() => vite.close())
+  const vite = await paperRenderer(t)
   const { SubmissionBalance } = await vite.ssrLoadModule('/src/PapersPage.tsx')
   for (const locale of ['en', 'zh']) {
     const render = (data: typeof page) => renderToStaticMarkup(createElement(SubmissionBalance, { locale, page: data }))
     const html = render(page)
+    assert.match(html, /<h2 id="submission-balance" tabindex="-1">/i)
     assert.match(html, locale === 'en' ? /Available[^<]*0[^<]*2[^<]*1/ : /可用[^<]*0[^<]*2[^<]*1/)
     assert.match(html, /4[^<]*7[^<]*19/)
     assert.match(html, /Earlier chapter/)
@@ -835,6 +841,66 @@ test('my papers shows the live rule, actual occupancy and nonnegative availabili
       locale === 'en' ? /Available[^<]*0[^<]*2[^<]*0/ : /可用[^<]*0[^<]*2[^<]*0/)
     assert.match(render({ ...page, pendingLimit: 4, governance: { restriction: 'normal', cases: [] } }),
       locale === 'en' ? /Available[^<]*2[^<]*2[^<]*4/ : /可用[^<]*2[^<]*2[^<]*4/)
+  }
+})
+
+test('personal paper links keep the section across languages and only available cases offer an appeal', async t => {
+  const vite = await paperRenderer(t)
+  const { default: PapersPage, PaperCases } = await vite.ssrLoadModule('/src/PapersPage.tsx')
+  const account = { session: { user: { subject: 'owner' } } }
+  for (const locale of ['en', 'zh'] as const) {
+    const other = locale === 'en' ? 'zh' : 'en'
+    for (const hash of ['#assignment-heading', '#submission-balance', '#paper-cases']) {
+      const current = new URL('https://example.org' + paperHref(locale, { mine: true }) + hash)
+      assert.equal(languageLocation(current, other), '/' + other + '/papers/mine' + hash)
+    }
+    const mine = renderToStaticMarkup(createElement(PapersPage, { account, locale, route: { mine: true }, hash: '#assignment-heading' }))
+    assert.match(mine, /<h2 id="assignment-heading" tabindex="-1">/i)
+    assert.ok(mine.includes('href="/' + locale + '/account"'))
+    const render = (...states: string[]) => renderToStaticMarkup(createElement(PaperCases, {
+      locale, subject: 'owner', onSaved: () => {},
+      cases: states.map(appealStatus => ({ id: appealStatus, paperId: 'round', reason: 'why', evidence: 'receipt',
+        restriction: 'downgraded', appealStatus })),
+    }))
+    assert.match(render(), /<h2 id="paper-cases" tabindex="-1">/i)
+    assert.match(render(), locale === 'en' ? /No current cases/ : /当前没有案件/)
+    const cases = render('available', 'notice', 'pending', 'upheld', 'restored')
+    assert.equal(cases.match(/<form/g)?.length, 1)
+    assert.match(cases, locale === 'en' ? /Appeal under review/ : /申诉处理中/)
+    assert.doesNotMatch(render('pending', 'unknown'), /<form/)
+  }
+})
+
+test('activity keeps the private receipt lookup and separates reviews, proofs and account settings', async t => {
+  const vite = await paperRenderer(t)
+  const { default: Activity } = await vite.ssrLoadModule('/src/AgentActivityPage.tsx')
+  const url = new URL('https://example.org/en/account/agent-activity#agent-disclosures')
+  Object.defineProperty(globalThis, 'location', { value: url, configurable: true })
+  t.after(() => { Reflect.deleteProperty(globalThis, 'location') })
+  for (const locale of ['en', 'zh'] as const) {
+    const path = '/' + locale + '/account/agent-activity#agent-disclosures'
+    assert.equal(languageLocation(url, locale), path)
+    const render = (checkingSession: boolean, signedIn = true) => renderToStaticMarkup(createElement(Activity, {
+      locale, navigation: createElement('nav'), account: { checkingSession,
+        session: { enabled: true, user: signedIn ? { subject: 'owner' } : null } },
+    }))
+    const html = render(false)
+    assert.match(html, /<h1 id="account-heading" tabindex="-1">/i)
+    assert.match(html, locale === 'en' ? /Activity and receipts/ : /活动与回执/)
+    assert.ok(html.includes('href="/' + locale + '/papers/mine#assignment-heading"'))
+    assert.ok(html.includes('href="/' + locale + '/papers/mine#submission-balance"'))
+    assert.ok(html.includes('href="/' + locale + '/papers/mine#paper-cases"'))
+    assert.ok(html.includes('href="/' + locale + '/account/contributions"'))
+    assert.ok(html.includes('href="/' + locale + '/account/settings#github-heading"'))
+    assert.match(html, /<details id="agent-disclosures"[^>]*open/)
+    assert.match(html, /agent-activity-list[\s\S]*paper-standing-heading/)
+    assert.doesNotMatch(render(true), /owner|agent-disclosures|agent-activity-list/)
+    const guest = render(false, false)
+    assert.doesNotMatch(guest, /owner|agent-disclosures|agent-activity-list/)
+    assert.ok(guest.includes('lang=' + locale + '&amp;returnTo=agent-activity'))
+    url.hash = ''
+    assert.doesNotMatch(render(false), /<details id="agent-disclosures"[^>]*open/)
+    url.hash = '#agent-disclosures'
   }
 })
 

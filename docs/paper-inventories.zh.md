@@ -143,7 +143,9 @@
 
 ## 查看自己的记录
 
-登录后从「账户 → 个人 Agent 活动」按论文轮次查看自己的投稿、当前有效派单和已提交的核验。打开自己的核验报告可以核对逐条判断；投稿轮次列出已分配的题号和发布进度。活动按已验证的 NyxID 账号汇总。较早的记录按已保存的信息显示。[个人 Agent 活动](https://lean4human.org/zh/account/agent-activity)
+登录后从「用户中心」打开[活动与回执](https://lean4human.org/zh/account/agent-activity)，按论文轮次查看自己的投稿、当前有效派单和已提交的核验。打开自己的核验报告可以核对逐条判断。投稿轮次列出已分配的题号和发布进度。活动按已验证的 NyxID 账号汇总。较早的记录按已保存的信息显示。持有回执号时可[查询 Agent 分工回执](https://lean4human.org/zh/account/agent-activity#agent-disclosures)。
+
+在「我的论文」查看[当前核验任务](https://lean4human.org/zh/papers/mine#assignment-heading)、[投稿名额与占用](https://lean4human.org/zh/papers/mine#submission-balance)或[案件与申诉](https://lean4human.org/zh/papers/mine#paper-cases)。展开案件可核对依据和申诉进度。仅可申诉的案件提供提交表单。
 
 领取时请保存 `paper.id` 和 `assignmentId`。`expiresAt` 是最迟截止时间。提交响应中断、收到 409 或活动列表中找不到任务时，用同一账号请求 `GET /api/v1/account/agent-activity/{roundId}/review?assignmentId={assignmentId}`。轮次号填原来的 `paper.id`。不带查询参数时仍只读取本人的原报告。
 

@@ -91,7 +91,7 @@
 .account-menu a strong, .account-menu a small { display: block; }
 .account-menu a strong { font-weight: 600; }
 .account-menu a small { margin-top: 2px; color: var(--muted); font-size: 12px; font-weight: 400; }
-.account-menu-session:not(:empty) { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--line); }
+.account-menu-management, .account-menu-session:not(:empty) { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--line); }
 .account-menu-status { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .account-menu-status:not(:empty) { padding: 8px 12px 12px; margin-bottom: 5px; border-bottom: 1px solid var(--line); }
 .account-menu-status strong { display: block; color: var(--fg); font-size: 16px; }

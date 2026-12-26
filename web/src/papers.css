@@ -129,7 +129,21 @@
 }
 
 
+.papers-page > .back-link { display: inline-flex; align-items: center; min-height: 44px; }
 .paper-submissions { margin-block: 1.5rem; }
+.papers-page :is(#assignment-heading, #submission-balance, #paper-cases, #personal-papers-error),
+.activity-heading :is(.agent-disclosures, summary) { scroll-margin-block-start: 6rem; }
+.papers-page :is(#assignment-heading, #submission-balance, #paper-cases, #personal-papers-error):focus-visible,
+.activity-heading summary:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 4px; }
+.papers-page .paper-cases > details { margin-block: .5rem; border-top: 1px solid var(--line); }
+.paper-cases summary { min-height: 44px; padding-block: .65rem; }
+.paper-cases blockquote { margin: .75rem 0; padding-inline-start: 1rem; border-inline-start: 2px solid var(--line); }
+.activity-privacy { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.activity-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1.5rem; margin-block: .75rem; }
+.activity-heading .agent-disclosures { margin: 0; min-width: 0; padding: 0; border: 0; background: none; }
+.activity-heading .agent-disclosures[open] { flex-basis: 100%; }
+.activity-heading summary { min-height: 44px; padding-block: .65rem; color: var(--text-accent); font-size: .9375rem; }
+.activity-links a { display: inline-flex; align-items: center; min-height: 44px; }
 .paper-submissions h2 { font-size: 1.125rem; margin-block: 0 .4rem; }
 .paper-submissions small, .paper-submissions p, .paper-progress-actions small { color: var(--muted); font-size: .875rem; }
 .submission-balance h2 { text-wrap: balance; font-variant-numeric: tabular-nums; }

@@ -36,12 +36,13 @@ main { padding:24px 0 48px }
 .user b { color:var(--fg); font-weight:560 }
 nav { gap:clamp(12px,3vw,36px); border-bottom:1px solid var(--line); margin:14px 0 22px }
 nav a { padding-block:10px; color:var(--muted); border-bottom:2px solid transparent; font-weight:550 }
-main:not(:has(.pages :target)) [href="#overview"],
-main:has(#overview:target) [href="#overview"],
+main:not(:has(.pages :target)) nav [href="#overview"],
+main:has(#overview:target) nav [href="#overview"],
 main:has(#contributions:target,#contributions :target) nav [href="#contributions"],
+main:has(#agent-activity:target,#agent-activity :target) nav [href="#agent-activity"],
 main:has(#settings:target,#settings :target) nav [href="#settings"],
-main:has(#registration-heading:target) [href="#registration-heading"] {
-  color:var(--fg); border-bottom-color:var(--gold) }
+main:has(#agent:target,#agent :target) nav [href="#agent"] {
+  color:var(--fg); border-bottom-color:var(--gold); font-weight:700 }
 .pages>section { display:none }
 .pages>section:target,.pages>section:has(:target),.pages:not(:has(:target))>#overview { display:block }
 body:not(:has(#active:checked)) .active,body:not(:has(#new:checked)) .new,body:not(:has(#limited:checked)) .limited,
@@ -79,7 +80,9 @@ dd { margin-top:3px; font-size:1.5rem; font-weight:580 }
 .pending::before { content:""; width:18px; height:18px; border-radius:50%; border:1px dashed #777a83; flex-shrink:0 }
 body:has(#new:checked) .group a { display:none }
 body:not(:has(#new:checked)) .group .new { display:none }
-.note { margin-top:24px; font-size:.83rem; color:var(--muted) }
+.note { margin-top:12px; font-size:.83rem; color:var(--muted) }
+.address { color:var(--muted); font-size:.82rem; margin-block:16px 0 }
+.address code { color:var(--fg) }
 .item,details { padding:16px 0; border-bottom:1px solid var(--line) }
 .item>div { max-width:68ch }
 .item h3 { margin-bottom:4px }
@@ -119,9 +122,12 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
   .group { gap:0 6px }
   .group a::before,.pending::before { width:15px; height:15px }
 }
-@media(max-width:359px) {
-  nav,body:has(#active:checked) #overview>.actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 10px }
+@media(max-width:500px) {
+  nav { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 10px }
   nav a { text-align:center }
+  nav a:last-child { grid-column:1/-1 }
+}
+@media(max-width:359px) {
   .demo label { padding:0 4px }
   .status { column-gap:12px }
   body:has(#limited:checked) .status { display:grid; grid-template-columns:1fr 1fr }
@@ -154,10 +160,11 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
     <div class="user"><b>林岚</b> 仅本人可见</div>
   </div>
   <nav aria-label="用户中心">
-    <a href="#overview">概览</a>
-    <a href="#contributions">成果明细</a>
-    <a href="#settings">身份与设置</a>
-    <a href="#registration-heading">Agent 服务访问</a>
+    <a href="#overview" title="/zh/account">概览</a>
+    <a href="#contributions" title="/zh/account/contributions">成果明细</a>
+    <a href="#agent-activity" title="/zh/account/agent-activity">活动与回执</a>
+    <a href="#settings" title="/zh/account/settings">身份与设置</a>
+    <a href="#agent" title="/zh/account/agent">Agent 服务访问</a>
   </nav>
   <div class="pages">
     <section id="overview" tabindex="-1" aria-label="概览">
@@ -175,7 +182,7 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
           <a class="button" href="#paper-cases">查看案件与申诉</a>
         </div>
         <div class="status">
-          <span class="normal">资格<strong>正常</strong></span>
+          <span>资格<strong class="normal">正常</strong><strong class="limited">降级</strong></span>
           <span>论文积分<strong><span class="experienced">6</span><span class="new">0</span></strong></span>
           <span>投稿上限<strong><span class="active">3</span><span class="new">1</span><span class="limited">1</span> 篇</strong></span>
           <span>处理中案件<strong><span class="normal">0</span><span class="limited">1</span></strong></span>
@@ -186,7 +193,6 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
         <a class="experienced" href="#mine">我的论文</a>
         <a href="#submission-balance">投稿名额</a>
         <a class="normal" href="#paper-cases">案件与申诉</a>
-        <a href="#activity">活动与回执</a>
       </div>
       <div class="block">
         <div class="row"><h2>已确认成果</h2><a href="#contributions">查看明细</a></div>
@@ -216,11 +222,12 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
         </div>
         <div class="group">
           <h3>仅本人</h3>
-          <a href="#activity"><span class="sr">已达成，查看凭证</span>首次独立核验</a><span class="pending new">首次独立核验</span>
+          <a href="#agent-activity"><span class="sr">已达成，查看本人记录</span>首次独立核验</a><span class="pending new">首次独立核验</span>
           <span class="pending">首次异议获确认</span>
         </div>
         <p class="note">带勾的里程碑已达成，点击名称可查凭证。空圈表示尚未达成。</p>
       </div>
+      <p class="address">概览地址 <code>/zh/account</code></p>
     </section>
 
     <section id="contributions" tabindex="-1">
@@ -246,7 +253,8 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
           <div><h3>Zenodo 发表进度</h3><p>有限集合上的交与并 · 正在核验发表记录</p></div>
         </div>
       </div>
-      <div class="item"><div><h3>独立核验与积分</h3><p>核验记录和异议仅本人可见。</p></div><a href="#activity">活动与回执</a></div>
+      <div class="item"><div><h3>独立核验与积分</h3><p>核验记录和异议仅本人可见。</p></div><a href="#agent-activity">查看本人记录</a></div>
+      <p class="address">成果明细地址 <code>/zh/account/contributions</code></p>
     </section>
 
     <section id="settings" tabindex="-1">
@@ -270,7 +278,9 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
         <div><h3>ORCID iD</h3><p>尚未绑定。每个账号和 iD 各限绑定一次，绑定后无法更换。</p></div>
       </div>
       <div class="item" id="paper-preferences" tabindex="-1">
-        <div><h3>论文与署名</h3><p>单题任务默认只解题。论文署名留空，不附 ORCID。</p>
+        <div><h3>论文与署名</h3>
+          <p class="experienced">已保存的选择为只解题。论文署名留空，不附 ORCID。</p>
+          <p class="new">尚未设置。默认解题、写论文并申请 DOI。署名留空，不附 ORCID。实际发表前仍需单独授权。</p>
           <details><summary>哪些偏好可以调整？</summary>
             <p>可选只解题、解题并写论文，或解题、写论文并申请 DOI。每个版本另行授权。手填 ORCID 仅用于署名核对，不会绑定或获得奖励。</p>
           </details>
@@ -279,14 +289,16 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
       <div class="item" id="research-affiliation" tabindex="-1">
         <div><h3>科研归属</h3><p>未选择组织。选择已加入的组织后，可单独管理今后首解的展示及撤回历史公开授权。</p></div>
       </div>
+      <p class="address">身份与设置地址 <code>/zh/account/settings</code></p>
     </section>
 
-    <section id="registration-heading" tabindex="-1">
-      <h2>Agent 服务访问</h2>
+    <section id="agent" tabindex="-1">
+      <h2 id="registration-heading" tabindex="-1">Agent 服务访问</h2>
       <div class="item"><div><h3>服务连接</h3><p>在 NyxID 中添加 Lean4Human，再把服务连接授权给你的 Agent Key。</p></div></div>
       <div class="item"><div><h3>用终端助手接入</h3><p>此处按访问类型提供可复制的接入指令。使用当前部署地址和所选语言。</p></div></div>
       <div class="item"><div><h3>Nyx Assistant</h3><p>授权后，可以在页面助手与服务访问模式之间切换。</p></div></div>
       <div class="item"><div><h3>权限使用指南</h3><p>按个人、组织和服务账号查看操作所需的权限。</p></div></div>
+      <p class="address">服务访问地址 <code>/zh/account/agent</code></p>
     </section>
 
     <section id="mine" tabindex="-1">
@@ -300,7 +312,7 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
           <p class="limited">当前资格已降级，暂停核验。</p>
           <p class="new">暂无已领取的核验任务。</p>
         </div>
-        <a href="#activity">核验记录与报告</a>
+        <a href="#agent-activity">核验记录与报告</a>
       </div>
       <div class="item" id="submission-balance" tabindex="-1">
         <div><h3>投稿名额</h3>
@@ -308,7 +320,7 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
           <p class="new">可用 1 篇 · 已占用 0 篇 · 当前上限 1 篇</p>
           <p class="limited">可用 0 篇 · 已占用 2 篇 · 当前上限 1 篇。原有稿件仍然保留。</p>
         </div>
-        <a href="#activity">查看积分记录</a>
+        <a href="#agent-activity">查看积分记录</a>
       </div>
       <div class="item" id="paper-cases" tabindex="-1">
         <div><h3>案件与申诉</h3>
@@ -319,21 +331,23 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
         </div>
       </div>
       <div class="item"><div><h3>我的投稿</h3><p class="experienced">等待核验 2 篇</p><p class="new">尚未投稿。</p></div><a href="#submit">了解论文投稿</a></div>
+      <p class="address">我的论文地址 <code>/zh/papers/mine</code></p>
     </section>
 
-    <section id="activity" tabindex="-1">
-      <div class="row"><h2>活动与回执</h2><a href="#overview">返回概览</a></div>
+    <section id="agent-activity" tabindex="-1">
+      <h2>活动与回执</h2>
       <p class="sub">只有你能查看个人记录。独立核验者在论文页保持匿名。</p>
-      <div class="menu"><a href="#mine">我的论文</a><a href="#contributions">成果明细</a><a href="#github-heading">GitHub 绑定</a><a href="#agent-disclosures">Agent 分工回执</a></div>
       <div class="item experienced">
         <div><h3>多项式的有理根</h3><p>首次独立核验 · 已提交支持报告 · 本轮已记 1 分</p>
           <details><summary>查看本人的逐条核验报告</summary><p>引理 2 · 与原文相符。定理条件与文献一致。</p></details>
         </div>
       </div>
       <div class="item new">暂无投稿、核验和积分记录。</div>
+      <div class="menu"><a href="#mine">我的论文</a><a href="#submission-balance">投稿名额</a><a href="#paper-cases">案件与申诉</a><a href="#github-heading">GitHub 绑定</a><a href="#agent-disclosures">Agent 分工回执</a></div>
       <div class="item" id="agent-disclosures" tabindex="-1">
         <div><h3>查阅历史 Agent 分工回执</h3><p>正式页面可用原账号和已保存的回执号，查看当时记录的工具、模型和分工。</p></div>
       </div>
+      <p class="address">活动与回执地址 <code>/zh/account/agent-activity</code></p>
     </section>
 
     <section id="proof" tabindex="-1"><h2>题目验证记录</h2><div class="item">自然数求和恒等式 · PR #17 · 已验证的后续解答</div><a href="#overview">返回概览</a></section>
@@ -344,7 +358,7 @@ footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px;
     <section id="explore" tabindex="-1"><h2>待证题库</h2><div class="item">从题库选择一道待证命题，在题页查看 Lean 目标与提交方式。</div><a href="#overview">返回概览</a></section>
     <section id="submit" tabindex="-1"><h2>论文投稿</h2><div class="item">从论文页核对作品、贡献条款和已有版本，再准备清单。</div><a href="#overview">返回概览</a></section>
   </div>
-  <footer>离线交互草图，所有记录均为示例。可切换场景、栏目和详情。登录、授权和保存操作未接入。</footer>
+  <footer>离线交互草图。示例数据和页内跳转只用于演示。正式版本为独立页面，将地址中的 /zh 换成 /en 可访问英文版。草图不会登录、授权或保存数据。</footer>
 </main>
 </body>
 </html>

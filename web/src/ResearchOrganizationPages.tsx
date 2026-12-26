@@ -21,7 +21,7 @@ function MembershipLink({ copy }: { copy: Copy }) {
 }
 
 export function AffiliationLink({ locale }: { locale: Locale }) {
-  return <a className="honors-cta" href={pageHref(locale, 'account') + '#research-affiliation'}>
+  return <a className="honors-cta" href={pageHref(locale, 'account/settings') + '#research-affiliation'}>
     {messages(locale, 'organizations').setAffiliation} <ArrowRight size={15} aria-hidden="true" />
   </a>
 }
@@ -102,8 +102,8 @@ function AffiliationEditor({ locale, current, busy, save, reload }: {
   </fieldset>
 }
 
-export function AccountOrganization({ locale, subject, refreshSession }: {
-  locale: Locale; subject: string; refreshSession: () => void
+export function AccountOrganization({ locale, subject, refreshSession, checkOnly = false }: {
+  locale: Locale; subject: string; refreshSession: () => void; checkOnly?: boolean
 }) {
   const copy = messages(locale, 'organizations')
   const [current, setCurrent] = useState<Affiliation>()
@@ -147,6 +147,8 @@ export function AccountOrganization({ locale, subject, refreshSession }: {
       if (!request.signal.aborted) setBusy(false)
     }
   }
+  // Opening the overview still triggers the server's membership recheck.
+  if (checkOnly) return null
   const failed = notice && notice !== 'saved'
   return <section className="account-card" aria-labelledby="research-affiliation">
     <h2 id="research-affiliation" tabIndex={-1}><Building2 aria-hidden="true" />{copy.mine}</h2>

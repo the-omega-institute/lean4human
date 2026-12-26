@@ -732,6 +732,87 @@ const linkedHonors: AccountHonors = {
   ],
 }
 
+test('overview offers one next action without dropping simultaneous restrictions, tasks or appeals', async t => {
+  const vite = await accountRenderer(t)
+  const { AccountOverview } = await vite.ssrLoadModule('/src/AccountHonors.tsx')
+  for (const [locale, copy] of [['zh', zh], ['en', en]] as const) {
+    const mine = paperHref(locale, { mine: true })
+    const render = (papers: AccountHonors['papers'], target: string) => {
+      const html = renderToStaticMarkup(createElement(AccountOverview, { locale, honors: { ...linkedHonors, papers }, readAt: Date.parse(verifiedAt) }))
+      assert.deepEqual([...html.matchAll(/<a class="primary-button" href="([^"]+)"/g)].map(m => m[1]), [mine + target])
+      for (const href of [mine, mine + '#assignment-heading', mine + '#submission-balance', mine + '#paper-cases', pageHref(locale, 'account/agent-activity')]) {
+        assert.equal(html.split('href="' + href + '"').length - 1, 1, href)
+      }
+      return html
+    }
+    const restricted = render(linkedHonors.papers, '#paper-cases')
+    for (const label of [copy['standing-downgraded'], 'Duplicate submission', '-1', '2026-12-11T05:00:00Z', '2026-12-10T05:00:00Z']) {
+      assert.ok(restricted.includes(label), label)
+    }
+    const banned = render({ ...linkedHonors.papers, restriction: { status: 'banned' } }, '#paper-cases')
+    assert.ok(banned.includes(copy['standing-banned']))
+    assert.ok(!banned.includes(copy['standing-normal']))
+    assert.ok(!banned.includes('Duplicate submission'))
+    const normal = unlinkedHonors.papers
+    const task = { ...linkedHonors.papers, restriction: normal.restriction, nextAssignmentExpiresAt: '2001-01-01T00:00:00Z' }
+    assert.ok(render(task, '#assignment-heading').includes(copy.taskCheckDeadline))
+    const future = render({ ...task, nextAssignmentExpiresAt: linkedHonors.papers.nextAssignmentExpiresAt }, '#assignment-heading')
+    assert.ok(future.includes('2026-12-10T05:00:00Z'))
+    assert.ok(!future.includes(copy.taskCheckDeadline))
+    const undated = render({ ...task, nextAssignmentExpiresAt: undefined }, '#assignment-heading')
+    assert.doesNotMatch(undated, /<time|Invalid Date|undefined/)
+    assert.ok(undated.includes(copy.taskClaimed.replace('{count}', '1')))
+    assert.ok(render({ ...normal, activeCases: 2, openAppeals: 1 }, '#paper-cases').includes(copy.appealsOpen.replace('{count}', '1')))
+    assert.ok(render({ ...normal, activeCases: 2 }, '#paper-cases').includes(copy.casesOpen.replace('{count}', '2')))
+    const idle = render(normal, '')
+    assert.ok(idle.includes(copy.taskNone))
+    assert.ok(idle.includes(copy.paperPendingLimit + '</dt><dd>5</dd>'))
+  }
+})
+
+test('overview keeps proof credit separate, labels eight milestones and protects private receipts', async t => {
+  const vite = await accountRenderer(t)
+  const { AccountOverview } = await vite.ssrLoadModule('/src/AccountHonors.tsx')
+  const roundId = 'a'.repeat(24)
+  for (const [locale, copy] of [['zh', zh], ['en', en]] as const) {
+    const render = (honors: AccountHonors) => renderToStaticMarkup(createElement(AccountOverview, { locale, honors }))
+    const unlinked = render({ ...unlinkedHonors, papers: { ...unlinkedHonors.papers, acceptedRounds: 3 } })
+    assert.ok(unlinked.includes(pageHref(locale, 'account/settings') + '#github-heading'))
+    assert.ok(!unlinked.includes(copy.footprintProofs))
+    assert.ok(unlinked.includes(copy.footprintRounds + '</dt><dd>3</dd>'))
+    const empty = render(unlinkedHonors)
+    assert.ok(empty.includes('tag.status=unproved'))
+    assert.ok(empty.includes(paperHref(locale, {}) + '#paper-submit'))
+    const linked = render({
+      ...linkedHonors, proofs: { ...linkedHonors.proofs, acceptedSolutions: 0 },
+      papers: { ...linkedHonors.papers, chartedEdges: { create: 1, local: 2, external: 3, derived: 4 } },
+      milestones: [
+        { kind: 'first_independent_review', visibility: 'private_only', at: null,
+          evidence: { targetKind: 'paper_round', targetId: roundId } },
+        { kind: 'first_verified_proof', visibility: 'public_named', at: verifiedAt,
+          evidence: { targetKind: 'problem', targetId: proof.problemId, verdict: 'disproved' } },
+        { kind: 'first_accepted_paper', visibility: 'public_pseudonymous', at: null,
+          evidence: { targetKind: 'paper_round', targetId: 'b'.repeat(24) } },
+      ],
+    })
+    assert.ok(linked.includes(pageHref(locale, 'account/contributions') + '#account-contributions-heading'))
+    assert.ok(linked.includes(copy.footprintProofs + '</a></dt><dd>2</dd>'))
+    assert.ok(linked.includes(copy.footprintFirst + '</dt><dd>0</dd>'))
+    assert.ok(linked.includes(pageHref(locale, 'account/contributions') + '#charting-honors-heading'))
+    assert.ok(linked.includes(copy.footprintEdges + '</a></dt><dd>10</dd>'))
+    for (const { kind, visibility } of ALL_MILESTONE_KINDS) {
+      assert.ok(linked.includes(copy[`milestone-${kind}`]), kind)
+      assert.ok(linked.includes(copy[`visibility-${visibility}`]), visibility)
+    }
+    assert.equal(linked.split(copy.milestonePending).length - 1, 5)
+    assert.equal(linked.split(copy.milestoneUndated).length - 1, 2)
+    assert.equal(linked.split(pageHref(locale, 'account/agent-activity')).length - 1, 2)
+    assert.ok(!linked.includes(roundId))
+    assert.ok(linked.includes(problemHref(locale, proof.problemId) + '#disproofs'))
+    assert.ok(linked.includes(paperHref(locale, { id: 'b'.repeat(24) })))
+  }
+})
+
 test('private account honors use the expected subject and read linked, restricted and unlinked accounts', async t => {
   const signal = new AbortController().signal
   const linkedWithoutId = { ...linkedHonors, proofs: { ...linkedHonors.proofs, githubId: undefined } }
@@ -906,4 +987,48 @@ test('visible browser presence renews one authenticated account, stops when hidd
   assert.equal(next, undefined)
   visibility.dispatchEvent(new Event('visibilitychange'))
   assert.equal(signals.length, 3)
+})
+
+test('account navigation and content follow the destination, deployment and confirmed session', async t => {
+  const vite = await accountRenderer(t)
+  const { AccountNavigation } = await vite.ssrLoadModule('/src/useAccountShell.tsx')
+  const { Account } = await vite.ssrLoadModule('/src/AccountPage.tsx')
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL('https://app.test/en/account') })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'location', previous)
+    else Reflect.deleteProperty(globalThis, 'location')
+  })
+  const paths = ['account', 'account/contributions', 'account/agent-activity', 'account/settings', 'account/agent']
+  for (const locale of ['en', 'zh']) {
+    for (const page of paths) {
+      const render = (showService: boolean) => renderToStaticMarkup(createElement(AccountNavigation, { locale, page, showService }))
+      const html = render(true)
+      assert.equal(html.match(/aria-current="page"/g)?.length, 1)
+      assert.ok(html.includes('href="/' + locale + '/' + page + '" aria-current="page"'))
+      for (const path of paths) assert.ok(html.includes('href="/' + locale + '/' + path + '"'))
+      assert.equal(render(false).includes('href="/' + locale + '/account/agent"'), page === 'account/agent')
+    }
+    const render = (page: string, account: object) => renderToStaticMarkup(createElement(Account, {
+      page, locale, title: page, config: { name: 'Example', agentService: { id: 'example', catalogSlug: 'example' } }, account,
+    }))
+    const member = { session: { ...signedIn, hostedNyxID: true }, confirmedSubject: signedIn.user.subject }
+    const overview = render('account', member)
+    assert.match(overview, /account-honors-heading/)
+    assert.doesNotMatch(overview, /github-heading|paper-preferences|registration-heading|\/admin|account-contributions-heading/)
+    assert.match(render('account', { ...member, canManagePermissions: true }), /\/admin\/papers/)
+    const contributions = render('account/contributions', member)
+    assert.match(contributions, /account-contributions-heading/)
+    assert.doesNotMatch(contributions, /github-heading|paper-preferences|registration-heading/)
+    const settings = render('account/settings', member)
+    for (const id of ['paper-preferences', 'orcid-heading', 'github-heading', 'research-affiliation']) assert.ok(settings.includes('id="' + id + '"'))
+    assert.doesNotMatch(settings, /account-contributions-heading|registration-heading|honors-hub/)
+    assert.match(render('account/agent', member), /\/api\/auth\/nyxid\/service/)
+    for (const page of ['account', 'account/contributions', 'account/settings', 'account/agent']) {
+      const checking = render(page, { session: member.session, checkingSession: true })
+      assert.doesNotMatch(checking, /person-1|account-honors-heading|honors-hub|github-heading|paper-preferences|\/api\/auth\/nyxid\/service/)
+      assert.match(render(page, { session: signedOut }), /id="nyxid-sign-in"/)
+      assert.doesNotMatch(render(page, { session: { enabled: false, user: null } }), /id="nyxid-sign-in"/)
+    }
+  }
 })
