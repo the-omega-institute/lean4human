@@ -61,6 +61,20 @@ impl Transport for Mock {
             }
         }
         let v = match (m, p) {
+            ("POST", "/41/versions") => {
+                assert!(b.is_empty());
+                self.draft = json!({"id":"42","parent":{"id":"40","access":{"owned_by":{"user":77}}},"versions":{"index":2},"is_published":false});
+                self.draft.clone()
+            }
+            ("PUT", "/42/draft") => {
+                let updated: Value = serde_json::from_slice(b).unwrap();
+                assert_eq!(updated["metadata"]["version"], "2");
+                self.draft
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(updated.as_object().unwrap().clone());
+                self.draft.clone()
+            }
             ("POST", "") => {
                 self.draft = serde_json::from_slice(b).unwrap();
                 let meta = &self.draft["metadata"];
@@ -121,8 +135,7 @@ impl Transport for Mock {
                 self.draft["is_published"] = json!(true);
                 self.draft["is_draft"] = json!(false);
                 self.draft["status"] = json!("published");
-                self.draft["pids"] =
-                    json!({"doi":{"provider":"datacite","identifier":"10.5281/zenodo.42"}});
+                self.draft["pids"] = json!({"doi":{"identifier":"10.5281/zenodo.42"}});
                 self.draft.clone()
             }
             ("GET", "/42") => {
@@ -352,9 +365,9 @@ fn orcid_preserved_and_registry_response_must_be_well_formed() {
     attempt(&w, &mut l, &mut h).unwrap();
     let mut d = h.draft;
     d["metadata"]["creators"][0]["person_or_org"]["name"] = json!("Example, Alex");
-    metadata::verify(&d, &expected, 42, true).unwrap();
+    metadata::verify(&d, &expected, &w, 42, true).unwrap();
     d["metadata"]["creators"][0] = json!("invalid");
-    assert!(metadata::verify(&d, &expected, 42, true).is_err());
+    assert!(metadata::verify(&d, &expected, &w, 42, true).is_err());
 }
 
 #[test]
@@ -438,7 +451,7 @@ mod request_builder {
     #[test]
     fn constructs_requests_offline_no_credentials_in_diagnostics_or_url() {
         let fake = "mock-only-1234";
-        let c = Client::new(fake).unwrap();
+        let c = Client::new(fake, "https://zenodo.org").unwrap();
         for (method, path, body, accept) in [
             ("POST", "", b"{}".as_slice(), RDM),
             (
@@ -479,7 +492,7 @@ mod request_builder {
             assert!(c.build("GET", path, &[]).is_err());
         }
         for t in ["", "x\r\ny", "a b"] {
-            assert!(Client::new(t).is_err())
+            assert!(Client::new(t, "https://zenodo.org").is_err())
         }
     }
 }
@@ -571,10 +584,21 @@ fn blocking_deposit_recovers_only_original_record_for_same_platform() {
             let w = work(1);
             let checks = std::cell::Cell::new(0);
             let mut call = |token, uploader| {
-                deposit(token, uploader, &w, b"pdf", b"zip", &mut ledger, &|_| {
-                    checks.set(checks.get() + 1);
-                    Ok(())
-                })
+                deposit(
+                    Access {
+                        origin: "https://zenodo.org",
+                        token,
+                    },
+                    uploader,
+                    &w,
+                    b"pdf",
+                    b"zip",
+                    &mut ledger,
+                    &|_| {
+                        checks.set(checks.get() + 1);
+                        Ok(())
+                    },
+                )
             };
             assert!(matches!(call("mock-first", "77"), Err(Error::Uncertain(_))));
             assert_eq!(calls.borrow().len(), 11);
@@ -685,6 +709,35 @@ fn no_replay_without_a_definite_rejection_and_identical_request() {
 #[derive(Default, Clone)]
 pub(crate) struct LostPublish(std::sync::Arc<std::sync::Mutex<(Mock, usize)>>);
 
+#[test]
+fn version_update_recovers_publication_on_the_original_parent() {
+    let mut w = work(1);
+    let first = operation_key(&w).unwrap();
+    w["current_version"] = json!(2);
+    w["previous_record"] = json!("41");
+    w["parent_record"] = json!("40");
+    assert_ne!(first, operation_key(&w).unwrap());
+    let mut ledger = Memory::default();
+    let mut h = Mock {
+        timeout: 8,
+        ..Mock::default()
+    };
+    assert!(matches!(
+        attempt(&w, &mut ledger, &mut h),
+        Err(Error::Uncertain(_))
+    ));
+    assert_eq!(h.writes, 8);
+    assert_eq!(h.draft["parent"]["id"], "40");
+    h.draft["parent"]["id"] = json!("99");
+    assert!(attempt(&w, &mut ledger, &mut h).is_err());
+    h.draft["parent"]["id"] = json!("40");
+    assert_eq!(
+        attempt(&w, &mut ledger, &mut h).unwrap(),
+        "10.5281/zenodo.42"
+    );
+    assert_eq!(h.writes, 8);
+}
+
 impl LostPublish {
     pub(crate) fn counts(&self) -> (usize, usize) {
         let server = self.0.lock().unwrap();
@@ -697,17 +750,24 @@ impl LostPublish {
         let path = req
             .url()
             .as_str()
-            .strip_prefix("https://zenodo.org/api/records")
+            .strip_prefix("https://sandbox.zenodo.org/api/records")
             .unwrap();
         if server.0.writes == 7 {
             assert_eq!((method, path), ("GET", "/42"));
         }
         server.1 += 1;
-        server.0.request(
+        let answer = server.0.request(
             method,
             path,
             req.body().and_then(|b| b.as_bytes()).unwrap_or_default(),
             limit,
-        )
+        )?;
+        if path == "/42" {
+            return Ok(String::from_utf8(answer)
+                .unwrap()
+                .replace("10.5281/", "10.5072/")
+                .into_bytes());
+        }
+        Ok(answer)
     }
 }

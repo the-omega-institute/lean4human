@@ -8,7 +8,7 @@ fn escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
-// verus-boundary 7f808373a9b1890aab643c4ef4ee5d0916c67465ed0db003ae20748a3b18a6d0 Apply eligible to the frozen work and translate approved authors, affiliations, date and subjects to RDM JSON.
+// verus-boundary 71a0467ac7bb7653b262fd51744d33f50b5d99dcce56b074faa69995ecdaec15 Apply eligible to the frozen work and translate approved authors, affiliations, date and subjects to RDM JSON.
 pub(crate) fn draft(w: &Value, key: &str) -> Result<Value> {
     let a = &w["authorship"];
     ensure(
@@ -99,27 +99,38 @@ pub(crate) fn draft(w: &Value, key: &str) -> Result<Value> {
         json!({"access":{"record":"public","files":"public"},"files":{"enabled":true},"metadata":{
             "title":title,"description":format!("<p>{}</p>",escape(abstract_text)),"publication_date":date.date().to_string(),
             "resource_type":{"id":"publication-preprint"},"rights":[{"id":"cc-by-4.0"}],"creators":approved,
-            "version":"1","subjects":[{"subject":w["work"]},{"subject":key}]
+            "version":w["current_version"].to_string(),"subjects":[{"subject":w["work"]},{"subject":key}]
         }}),
     )
 }
 
-// verus-boundary da28dd43675901524e6b83b98ff9b9fcfe7f7956c8cd1f40b6d148d8ad0af68c Normalize RDM's personal display names and compare registry metadata, access, version and optional PID against the draft.
-pub(crate) fn verify(r: &Value, expected: &Value, id: u64, published: bool) -> Result<()> {
+// verus-boundary 7565c0abd62ac5adff0bacff90b8131dd5acf8a37e028bfaca5ab2d68ab240e2 Normalize RDM's personal display names and compare registry metadata, access, version and optional PID against the draft.
+pub(crate) fn verify(
+    r: &Value,
+    expected: &Value,
+    work: &Value,
+    id: u64,
+    published: bool,
+) -> Result<()> {
     let m = &r["metadata"];
     let e = &expected["metadata"];
     // A draft may have an automatically assigned Zenodo PID. Do not
     // publish an external DOI or accept an unrelated pre-reservation.
     if let Some(pid) = r["pids"].get("doi") {
         ensure(
-            pid["provider"] == "datacite" && pid["identifier"] == format!("10.5281/zenodo.{id}"),
+            pid["provider"] != "external"
+                && record(text(&pid["identifier"])).is_some_and(|(_, n)| n == id),
             "unexpected DOI binding",
         )?;
     }
     ensure(
         number(r)? == id
             && r["is_published"] == published
-            && r["versions"]["index"] == 1
+            && r["versions"]["index"] == work["current_version"]
+            && work
+                .get("parent_record")
+                .is_none_or(|p| *p == r["parent"]["id"])
+            && work.get("previous_record").is_none_or(|p| *p != r["id"])
             && r["files"]["enabled"] == true
             && r["access"]["record"] == "public"
             && r["access"]["files"] == "public"

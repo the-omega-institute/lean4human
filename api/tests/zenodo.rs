@@ -24,7 +24,7 @@ const ACCOUNT_PATH: &str = "/api/v1/account/zenodo-submissions";
 pub(super) fn approved(seed: u8) -> Receipt {
     let mut work = rdm::tests::work(seed);
     let problem = format!("L4H-20990101-00000{seed}-ABCD-SyntheticTest");
-    let repository = format!("lean4human-staging/{problem}");
+    let repository = format!("lean4human/{problem}");
     let key = proofs::PaperOrigin {
         problem: &problem,
         repository: &repository,
@@ -108,11 +108,13 @@ async fn reject_self_approval_cross_site_and_missing_credit() {
     let mut r = valid.clone();
     r.approval.work["authorize_zenodo"] = json!(false);
     assert!(r.validate(&a).is_err());
-    for k in ["first_github_id", "prior_publication_checked"] {
-        let mut r = valid.clone();
-        r.approval.work.as_object_mut().unwrap().remove(k);
-        assert!(r.validate(&a).is_err());
-    }
+    let mut r = valid.clone();
+    r.approval
+        .work
+        .as_object_mut()
+        .unwrap()
+        .remove("first_github_id");
+    assert!(r.validate(&a).is_err());
     let unconfigured = Application::new(defaults(), &settings()).await.unwrap();
     assert!(valid.validate(&unconfigured).is_err());
 }
@@ -271,6 +273,9 @@ fn agent_edition(seed: u8) -> Receipt {
         .as_object_mut()
         .unwrap()
         .remove("company_approval");
+    work.as_object_mut()
+        .unwrap()
+        .remove("prior_publication_checked");
     let mut receipt = Receipt::agent(ORIGIN, account, Approval { evidence, work }).unwrap();
     receipt.approval.uploader = uploader;
     receipt
@@ -324,10 +329,25 @@ async fn standing_authority_is_server_bound_and_does_not_supply_rights() {
         ("/authorship/joint_policy", json!("unknown")),
         ("/authorize_publication", json!(false)),
         ("/authorize_zenodo", json!(false)),
-        ("/prior_publication_checked", json!(false)),
     ] {
         let mut bad = r.clone();
         *bad.approval.work.pointer_mut(path).unwrap() = value;
         assert!(bad.validate(&a).is_err(), "{path}");
     }
+}
+
+#[test]
+fn files_only_and_invalid_release_declarations_never_authorize_deposit() {
+    let mut w = json!({});
+    assert!(!release::byline(&mut w, b"\\end{document}").unwrap());
+    let marker = "% Lean4Human-Zenodo-v1 ";
+    let mut note = json!({"title":"Test","abstract":"Test","authors":[{"given":"Alex","family":"Example","contribution":"proof"}],"project_contribution":"research","ai_use":"none"});
+    let row = format!("{marker}{note}");
+    assert!(release::byline(&mut w, format!("{row}\n{row}").as_bytes()).is_err());
+    note["authors"][0]["orcid"] = json!("0000-0002-1825-0098");
+    assert!(release::byline(&mut w, format!("{marker}{note}").as_bytes()).is_err());
+    note["authors"][0].as_object_mut().unwrap().remove("orcid");
+    note["url"] = json!("https://example.invalid");
+    assert!(release::byline(&mut w, format!("{marker}{note}").as_bytes()).is_err());
+    assert_eq!(w, json!({}));
 }

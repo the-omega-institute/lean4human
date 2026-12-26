@@ -4,15 +4,15 @@ use reqwest::{blocking, header, redirect::Policy, Method};
 use std::io::Read;
 use std::time::Duration;
 
-const BASE: &str = "https://zenodo.org/api/records";
 pub(super) const RDM: &str = "application/vnd.inveniordm.v1+json";
 pub(super) struct Client {
     http: blocking::Client,
+    base: String,
     bearer: header::HeaderValue,
 }
 impl Client {
-    // verus-boundary 17ab259ec37754961b86eb7399119e06bee5e1f2e86ed19f18c88118fdd9565f Construct a sensitive bearer header and blocking HTTPS-only client without proxies, redirects or automatic retries.
-    pub(super) fn new(token: &str) -> Result<Self> {
+    // verus-boundary 28d71c0ab8e48f97a4ab5d887bb0ab4bbc852f2bc8486faf0dbe1f57780a76e0 Construct a sensitive bearer header and blocking HTTPS-only client without proxies, redirects or automatic retries.
+    pub(super) fn new(token: &str, origin: &str) -> Result<Self> {
         ensure(
             !token.is_empty()
                 && token.len() <= 4096
@@ -33,9 +33,13 @@ impl Client {
             .user_agent("Lean4Human-Zenodo/1.0")
             .build()
             .map_err(|_| Error::Dependency("HTTP setup"))?;
-        Ok(Self { http, bearer })
+        Ok(Self {
+            http,
+            bearer,
+            base: format!("{origin}/api/records"),
+        })
     }
-    // verus-boundary 6c279efdc3d9bffc69399a0d089f325f553ab602edbcc907583ec0a948763a89 Build a fixed-origin RDM request with content-specific media types and no token in the URL.
+    // verus-boundary 59d7a6c556a1088dc1588ce6ed7976ccc03f7d9b2e01fbd0ab2abf67207d1494 Build a fixed-origin RDM request with content-specific media types and no token in the URL.
     pub(super) fn build(&self, method: &str, path: &str, body: &[u8]) -> Result<blocking::Request> {
         // The private caller constructs paths from numeric IDs and fixed file names only.
         ensure(
@@ -58,14 +62,14 @@ impl Client {
         };
         let mut req = self
             .http
-            .request(method.clone(), format!("{BASE}{path}"))
+            .request(method.clone(), format!("{}{path}", self.base))
             .header(header::AUTHORIZATION, self.bearer.clone())
             .header(header::ACCEPT, accept);
         if !body.is_empty() {
             req = req
                 .header(
                     header::CONTENT_TYPE,
-                    if method == Method::PUT {
+                    if method == Method::PUT && path.ends_with("/content") {
                         "application/octet-stream"
                     } else {
                         "application/json"

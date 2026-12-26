@@ -30,7 +30,7 @@ test('a solution paper belongs to the requested repository, target, commit and s
     { commit: 'a'.repeat(39) }, { pdfUrl: 'https://example.org/paper.pdf' }, { sourceUrl: path + '/source.zip' },
     { texSha256: '' }, { sourceSha256: null }, { pdfSha256: 'xyz' },
   ]) assert.equal(await read(changes), null)
-  assert.equal((await read({ doi: '10.5281/zenodo.123' }))?.doi, '10.5281/zenodo.123')
+  assert.equal((await read({ doi: '10.5072/zenodo.123' }))?.doi, '10.5072/zenodo.123')
   assert.equal(await read({}, 404), null)
   await assert.rejects(read({}, 503), { status: 503 })
   const production = 'lean4human/' + problemId
@@ -38,13 +38,22 @@ test('a solution paper belongs to the requested repository, target, commit and s
     targetDigest, signal, async () => Response.json({ ...edition, repository: production, doi }))
   assert.equal((await archived('10.5281/zenodo.123'))?.doi, '10.5281/zenodo.123')
   assert.equal((await archived('10.5281/zenodo.123?x'))?.doi, undefined)
+  assert.equal((await archived('10.5072/zenodo.123'))?.doi, '10.5072/zenodo.123')
+  const doi = '10.12345/zenodo.123'
+  for (const recordOrigin of ['https://sandbox.zenodo.org', 'https://zenodo.org']) {
+    const conceptDoi = '10.12345/zenodo.121'
+    assert.deepEqual(await read({ recordOrigin, doi, conceptDoi }), { ...edition, recordOrigin, doi, conceptDoi })
+  }
+  for (const recordOrigin of ['javascript:bad', 'https://x.test/a', 'https://a@x.test', 'https://', null, 4]) {
+    assert.deepEqual(await read({ recordOrigin, doi }), edition)
+  }
 })
 
 test('staging papers use the requested repository and frozen target for each version DOI', async () => {
   const id = 'L4H-20261201-101010-A0A0-FirstExample'
   const digest = '1'.repeat(64)
   const commit = 'c'.repeat(40)
-  const doi = '10.5281/zenodo.123'
+  const doi = '10.5072/zenodo.123'
   const read = async (problem: string, targetDigest: string, value: unknown) => {
     const repository = 'lean4human-staging/' + problem
     const base = '/api/v1/problems/' + problem + '/solution-paper/' + commit
@@ -61,7 +70,7 @@ test('staging papers use the requested repository and frozen target for each ver
   }
   assert.equal(await read(id, digest, doi), doi)
   assert.equal(await read('L4H-20261202-111111-B0B0-SecondExample', 'a'.repeat(64), doi), doi)
-  for (const invalid of [undefined, null, [doi], doi + '/file', doi + '?x', '10.5281/zenodo.0']) {
+  for (const invalid of [undefined, null, '10.123/zenodo.123', '10.5072/zenodo.0', [doi], doi + '/file', doi + '?x', '10.5281/zenodo.0']) {
     assert.equal(await read(id, digest, invalid), undefined)
   }
 })
