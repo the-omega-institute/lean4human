@@ -57,9 +57,10 @@ fn digest<'a>(manifest: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or(DATA)
 }
 
-// verus-boundary f162c305edd716d534e5896591f283e1ff115e047e12fae005e51962ea62ff31 Decodes bilingual points and their per-kind evidence for the existing Paper disposition and display validators.
+// verus-boundary 181a77cda1bc19bf1e006d8af4010b1fbd806b31a961fef3175d027222e03839 Decodes bilingual points and their per-kind evidence for the existing Paper disposition and display validators.
 fn point(raw: &Value, index: usize) -> std::result::Result<Document, JsonError> {
     let path = format!("/points/{index}");
+    points::validate_proposal(raw, &path)?;
     let invalid = || inventory_error(&path, "Provide a complete, version-bound point.");
     let mut converted = raw.clone();
     let fields = converted.as_object_mut().ok_or_else(invalid)?;

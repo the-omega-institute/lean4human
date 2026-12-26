@@ -164,7 +164,9 @@ button, a { touch-action: manipulation; }
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px 32px;
   padding-block: 24px; color: var(--muted); border-top: 1px solid var(--gold-border); font-size: .8125rem;
 }
-/* Keep footer links above the fixed Assistant launcher at the bottom of the page. */
+/* Reserve launcher space from the first home layout. Changing footer padding
+   as the lists grow can suppress scroll anchoring for the focused link. */
+.home-page + .footer,
 .site:has(nyx-assistant) .footer { padding-block-end: 4.5rem; }
 /* Let the browser anchor the focused footer when the home rankings expand above it. */
 .site:has(.footer:focus-within) .home-page { overflow-anchor: none; }
