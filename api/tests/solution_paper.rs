@@ -585,6 +585,16 @@ async fn github_release_without_registered_account_in_both_orders() {
 }
 
 async fn delivery(early: Option<bool>, publish: bool) {
+    deliver_fixture(early, publish, false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn signed_release_redelivery_recovers_unbound_initial_grant() {
+    deliver_fixture(Some(false), true, true).await;
+}
+
+async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool) {
     use crate::auth::tests::{defaults, mongo_fixture, verified_receipt_fixture};
     use crate::provisioning::tests::settings;
     use axum::body::{to_bytes, Body};
@@ -819,6 +829,83 @@ async fn delivery(early: Option<bool>, publish: bool) {
     println!("two signed delivery receipts {:?}", start.elapsed());
     if let Some(early) = early {
         use crate::zenodo::release;
+        if legacy {
+            let key = crate::auth::sha256("https://zenodo.org/mock-client");
+            let grants = db.collection::<Document>("zenodoClientGrants");
+            grants
+                .insert_one(doc! {"_id":&key,"generation":crate::auth::secret(),"phase":"pending"})
+                .await
+                .unwrap();
+            release::drain(&app).await.unwrap();
+            assert_eq!(
+                inbox
+                    .count_documents(
+                        doc! {"state":"failed","queued":false,"batch":{"$exists":false}}
+                    )
+                    .await
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                grants
+                    .count_documents(doc! {"_id":&key,"phase":"pending"})
+                    .await
+                    .unwrap(),
+                1
+            );
+            // A second worker or immediate redelivery cannot race a pre-upgrade exchange.
+            assert_eq!(notice(run.clone()).await.unwrap().status(), 202);
+            release::drain(&app).await.unwrap();
+            assert_eq!(
+                inbox
+                    .count_documents(doc! {"state":"failed","batch":{"$exists":false}})
+                    .await
+                    .unwrap(),
+                1
+            );
+            let age_observation = || async {
+                let updated = inbox
+                    .update_one(
+                        doc! {"grantSeenAt":{"$type":"date"}},
+                        doc! {"$set":{"grantSeenAt":mongodb::bson::DateTime::from_millis(1)}},
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(updated.matched_count, 1);
+            };
+            // Restart after observation but before acknowledgement, without another webhook.
+            age_observation().await;
+            inbox.update_one(doc!{},doc!{"$set":{"queued":true,"requeuedAt":mongodb::bson::DateTime::from_millis(0)}}).await.unwrap();
+            release::drain(&app).await.unwrap();
+            assert_eq!(
+                inbox
+                    .count_documents(
+                        doc! {"state":"failed","queued":false,"batch":{"$exists":false}}
+                    )
+                    .await
+                    .unwrap(),
+                1
+            );
+            // Even a sufficiently old observation does not authorize a different generation.
+            grants
+                .update_one(
+                    doc! {"_id":key},
+                    doc! {"$set":{"generation":crate::auth::secret()}},
+                )
+                .await
+                .unwrap();
+            assert_eq!(notice(run.clone()).await.unwrap().status(), 202);
+            release::drain(&app).await.unwrap();
+            assert_eq!(
+                inbox
+                    .count_documents(doc! {"state":"failed","batch":{"$exists":false}})
+                    .await
+                    .unwrap(),
+                1
+            );
+            age_observation().await;
+            assert_eq!(notice(run.clone()).await.unwrap().status(), 202);
+        }
         if early {
             problems
                 .update_one(
