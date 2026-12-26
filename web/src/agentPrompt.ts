@@ -1,4 +1,4 @@
-import { isProductionSite, type Locale } from './locale.ts'
+import type { Locale } from './locale.ts'
 import type { PaperPreferences } from './account.ts'
 
 export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
@@ -6,7 +6,6 @@ export type AgentPromptMode = (typeof agentPromptModes)[number]
 const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
 // All steps of a copied paper task must use the same installed skill revision.
 const topicSkills = agentSkillsRepository + '/blob/aba33f88fe1f75ab3655c2574577249ef40c56ee/skills/'
-const autoSkillSource = topicSkills + 'lean4human-auto/SKILL.md'
 const topicPaperProve = topicSkills + 'lean4human-prove/SKILL.md#submit-a-topic-paper'
 const paperSkillSource = topicSkills + 'lean4human-pr-paper/SKILL.md'
 const archiveSkillSource = topicSkills + 'lean4human-paper-archive/SKILL.md'
@@ -53,10 +52,10 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   const account = task.skill === 'chrono-app-participate'
   const writeup = task.skill === 'lean4human-pr-paper'
   const research = task.skill === 'lean4human-auto' && task.goal === 'research'
-  const paper = !account && (writeup || research || task.skill === 'lean4human-prove') ? task.paper : undefined
+  const paper = !account && (writeup || (task.skill === 'lean4human-prove' && task.goal === 'target')) ? task.paper : undefined
   const together = !writeup && !!paper
-  const source = account ? accountSkillSource : writeup ? paperSkillSource : !paper ? agentSkillsRepository
-    : research ? autoSkillSource : topicPaperProve
+  const source = account ? accountSkillSource : writeup ? paperSkillSource
+    : paper ? topicPaperProve : agentSkillsRepository
   const skill = !account && task.argument
     ? task.skill + (task.goal === 'nomination' ? ' ' + task.argument : ' (' + task.argument + ')')
     : task.skill
@@ -70,18 +69,13 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   const attribution = paper && [
     'authorship=' + authorship,
     copy.agentTaskTerms,
-    writeup || task.goal === 'target' ? copy.agentChosenProblem : copy.agentProblemSearch,
+    copy.agentChosenProblem,
     copy.agentPaperRoles, authorship === 'joint' ? copy.agentJointChecks : copy.agentIndividualChecks,
   ].join('\n')
   const archive = paper?.mode === 'doi' && !account && [
     copy.agentDoiPreview, task.site === canonicalSiteOrigin ? copy.agentDoiHandoff : copy.agentDoiReadOnly, archiveSkillSource,
   ].join('\n')
-  const catalog = !account && paper && task.site && (research || ['auto', 'open', 'formalize'].includes(task.goal))
-    ? canonicalSiteUrl('/api/v1/problems', task.site) : undefined
-  const text = ['/goal ' + header, catalog,
-    catalog && (isProductionSite(new URL(catalog).hostname) ? 'https://github.com/lean4human/' : 'https://github.com/lean4human-staging/'),
-    !account && task.details,
-    research && paper && copy.agentResearchPaperHint, research && paper && topicPaperProve,
+  const text = ['/goal ' + header, !account && task.details,
     together && copy.agentIncludePaper + ' ' + paperSkillSource,
     attribution, paper && copy.agentBylineChecks, byline, paper && copy.agentPaperChecks,
     paper?.mode === 'paper' && copy.agentStopAtPaper, archive, updates, source].filter(Boolean).join('\n')
@@ -90,14 +84,9 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   return { text, source, cmaHref }
 }
 
-export function buildAgentParticipationPrompt(mode: AgentPromptMode, choice = defaultPaperChoice, origin = canonicalSiteOrigin): ResearchTask {
-  const task: ResearchTask = mode === 'research' ? { skill: 'lean4human-auto', goal: mode }
+export function buildAgentParticipationPrompt(mode: AgentPromptMode): ResearchTask {
+  return mode === 'research' ? { skill: 'lean4human-auto', goal: mode }
     : { skill: 'lean4human-prove', goal: mode, argument: 'mode=' + mode }
-  if (choice.mode !== 'lean') {
-    task.paper = choice
-    task.site = origin
-  }
-  return task
 }
 
 export function paperSubmitPrompt(previousRound?: string): ResearchTask {
