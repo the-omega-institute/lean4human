@@ -55,6 +55,16 @@ Use `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` to query GitHu
 
 The origin supplies the repository. The platform event or remote HEAD determines the target branch. Configure required checks and timeouts in `.chrono-harness/pr-policy.json`.
 
+<a id="dev-merge"></a>
+
+### Determine who can merge into dev
+
+GitHub can report both `REVIEW_REQUIRED` and `BLOCKED` even when the merging account can proceed. In [#2089](https://github.com/the-omega-institute/lean4human/pull/2089), `loning` merged through the PR without an additional approval. Check current permissions with the same credentials that will perform the merge.
+
+1. Use `gh api user` to confirm the login and numeric ID. List all effective rules with `gh api repos/the-omega-institute/lean4human/rules/branches/dev`. Read each ruleset from its source using its `ruleset_id`. For repository rulesets use `gh api repos/the-omega-institute/lean4human/rulesets/ID`.
+2. Apply this exemption only when the merging account is `loning` (user ID `1593871`) and every outstanding approval rule explicitly allows that user to merge through a PR (`current_user_can_bypass: pull_requests_only` and user `bypass_mode: pull_request`). Authorship and administrator access alone do not establish this permission. Treat missing evidence as unknown and follow normal review whenever approval is required.
+3. Confirm the PR targets `dev`, is ready and has no conflicts. Verify `check`, `Template contract authorization` and all other applicable requirements on the exact head. Submit a regular PR merge with the expected head SHA, then verify the merge commit and landing checks. Auto-merge may still wait for review. If GitHub rejects the merge, retain the error and investigate the cause. Never force the merge or change protections.
+
 Open a GitHub issue to use the included roadmap. Issue and milestone workflows follow the current repository default branch. A `version` entry in `.chrono-harness/release.json` groups issues by release.
 
 ## Retain local check artifacts
