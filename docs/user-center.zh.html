@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>用户中心改版草图 · Lean4Human</title>
+<style>
+:root { color-scheme: dark; --bg:#0b0c0f; --panel:#13151a; --fg:#f5f2eb; --muted:#aca89e;
+  --line:#292d38; --gold:#e7c278; --accent:#d4a24c; --warn:#f59384;
+  font: 16px/1.55 Inter, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; }
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--fg); font-size:.925rem; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+h1,h2,h3,p,dl,dd,ul,fieldset { margin:0 }
+h1 { font-size:clamp(1.65rem,3vw,2rem); line-height:1.25 }
+h2 { font-size:1.22rem; line-height:1.4 }
+h3 { font-size:1rem }
+small,.sub,dt { color:var(--muted); font-size:.875rem }
+a,summary { color:var(--gold); cursor:pointer; text-decoration:none }
+a:hover,summary:hover { text-decoration:underline; text-underline-offset:4px }
+a,summary,.demo label { align-content:center; min-height:44px; display:inline-block }
+:focus-visible, .demo label:has(:focus-visible) { outline:2px solid var(--gold); outline-offset:3px }
+:target { scroll-margin-top:230px }
+header { border-bottom:1px solid var(--line) }
+.top, main { width:min(62rem, 92%); margin:auto }
+.row,.top,.brand,.demo,.actions,nav,.stats,.group,.status,.item,.menu { display:flex; gap:12px; align-items:center; flex-wrap:wrap }
+.row,.top,.item { justify-content:space-between }
+.top { min-height:68px; padding:8px 0 }
+.brand { font-size:1.17rem; font-weight:660; letter-spacing:-.04em; gap:10px }
+.demo { gap:1px; border:none; padding:0; min-width:0 }
+.demo small { margin-right:12px }
+.demo label { position:relative; cursor:pointer; padding:0 12px; color:var(--muted); font-size:.85rem }
+.demo input,.sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+.demo label:has(:checked) { background:#252832; border-radius:5px; color:var(--fg) }
+main { padding:24px 0 48px }
+.user { color:var(--muted); display:flex; gap:12px; font-size:.875rem }
+.user b { color:var(--fg); font-weight:560 }
+nav { gap:clamp(12px,3vw,36px); border-bottom:1px solid var(--line); margin:14px 0 22px }
+nav a { padding-block:10px; color:var(--muted); border-bottom:2px solid transparent; font-weight:550 }
+main:not(:has(.pages :target)) [href="#overview"],
+main:has(#overview:target) [href="#overview"],
+main:has(#contributions:target,#contributions :target) nav [href="#contributions"],
+main:has(#settings:target,#settings :target) nav [href="#settings"],
+main:has(#registration-heading:target) [href="#registration-heading"] {
+  color:var(--fg); border-bottom-color:var(--gold) }
+.pages>section { display:none }
+.pages>section:target,.pages>section:has(:target),.pages:not(:has(:target))>#overview { display:block }
+body:not(:has(#active:checked)) .active,body:not(:has(#new:checked)) .new,body:not(:has(#limited:checked)) .limited,
+body:has(#new:checked) .experienced,body:has(#limited:checked) .normal { display:none }
+.task { padding:20px 24px 14px; background:var(--panel); border-left:3px solid var(--accent); border-radius:0 6px 6px 0 }
+.task h2 { font-size:1.38rem }
+.task p { margin-top:4px; color:var(--muted) }
+.task .limited h2 { color:var(--warn) }
+body:has(#limited:checked) .task { border-color:var(--warn) }
+.button { display:inline-flex; justify-content:center; align-items:center; background:var(--accent); color:var(--bg);
+  padding:8px 20px; border-radius:5px; font-weight:660 }
+.button:hover { background:var(--gold); text-decoration:none }
+.status { border-top:1px solid var(--line); padding-top:12px; margin-top:16px; gap:6px 26px }
+.status>span { color:var(--muted) }
+.status strong { font-weight:580; color:var(--fg); margin-left:5px }
+.actions { gap:8px 26px; padding:4px 0 0 }
+.block { margin-top:18px }
+.stats { align-items:start; padding-top:6px; gap:16px }
+.stats>div { position:relative; flex:1 1 110px }
+dd { margin-top:3px; font-size:1.5rem; font-weight:580 }
+.stats a { min-height:0 }
+.stats a::after { content:""; position:absolute; inset:0 }
+.stats .unlinked { font-size:.925rem }
+.seals { margin-top:22px; border-top:1px solid var(--line); padding-top:16px }
+.seals h2 { margin-bottom:10px }
+.seals h2 span { font-size:1rem; margin-left:6px; color:var(--gold) }
+.group { display:grid; grid-template-columns:10.5rem repeat(4,minmax(0,1fr)); gap:0 12px }
+.group h3 { font-size:.87rem; color:var(--muted); font-weight:450 }
+.group a,.pending { display:flex; align-items:center; gap:9px; min-height:44px }
+.group a { color:var(--fg) }
+.group a::before { content:"✓"; display:grid; place-content:center; font-weight:bold; color:var(--gold); background:#2d271b;
+  border:1px solid #866a3c; width:18px; height:18px; border-radius:50%; font-size:12px; flex-shrink:0 }
+.pending { color:var(--muted) }
+.pending::after { content:"尚未达成"; position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+.pending::before { content:""; width:18px; height:18px; border-radius:50%; border:1px dashed #777a83; flex-shrink:0 }
+body:has(#new:checked) .group a { display:none }
+body:not(:has(#new:checked)) .group .new { display:none }
+.note { margin-top:24px; font-size:.83rem; color:var(--muted) }
+.item,details { padding:16px 0; border-bottom:1px solid var(--line) }
+.item>div { max-width:68ch }
+.item h3 { margin-bottom:4px }
+.item p,details p { color:var(--muted); line-height:1.75; max-width:72ch }
+.item:target { border-left:2px solid var(--gold); padding-left:14px; background:var(--panel) }
+.menu { gap:8px 24px; margin-bottom:8px }
+details summary { display:list-item; padding:9px 0 }
+details p { padding:4px 0 }
+footer { border-top:1px solid var(--line); color:var(--muted); padding-top:14px; margin-top:24px; font-size:.8rem }
+@media(max-width:880px) {
+  .group { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .group h3 { grid-column:1/-1; padding-top:12px; color:var(--gold) }
+  .top { gap:4px }
+}
+@media(max-width:660px) {
+  .top { display:block; padding:12px 0 4px }
+  .brand { font-size:1.04rem }
+  .brand svg { width:26px }
+  .demo { margin-top:6px; justify-content:space-between }
+  .demo label { padding:0 6px; font-size:.8rem }
+  .demo small { font-size:.78rem; margin:0 }
+  main { padding:16px 0 30px }
+  .user { gap:6px; font-size:.8rem }
+  nav { gap:0 16px; margin:10px 0 16px }
+  nav a { font-size:.86rem }
+  .task { padding:16px 14px }
+  .task h2 { font-size:1.16rem }
+  .status { gap:6px 16px; font-size:.86rem }
+  .button { width:100% }
+  .stats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+  body:not(:has(#new:checked)) .stats>div:last-child { grid-column:1/-1; display:flex; align-items:center; gap:10px }
+  .stats>div:last-child dd { margin:0 }
+  .stats dd { font-size:1.2rem }
+  .actions { gap:0 16px }
+  .block,.seals { margin-top:14px }
+  .group a,.pending { font-size:.86rem; gap:6px }
+  .group { gap:0 6px }
+  .group a::before,.pending::before { width:15px; height:15px }
+}
+@media(max-width:359px) {
+  nav,body:has(#active:checked) #overview>.actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 10px }
+  nav a { text-align:center }
+  .demo label { padding:0 4px }
+  .status { column-gap:12px }
+  body:has(#limited:checked) .status { display:grid; grid-template-columns:1fr 1fr }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <div class="brand">
+      <svg aria-hidden="true" width="30" height="30" viewBox="0 0 32 32">
+        <path d="M9.5 1.5h13l8 8v13l-8 8h-13l-8-8v-13z" fill="#0b0c0f" stroke="#d4a24c" stroke-width="2"/>
+        <path d="M8.6 9.5v13M8.6 16H17" stroke="#e7c278" stroke-width="2.6" stroke-linecap="square"/>
+        <path d="M21 12.2l3.8 3.8-3.8 3.8-3.8-3.8z" fill="#e7c278"/>
+      </svg>
+      Lean4Human
+    </div>
+    <fieldset class="demo">
+      <legend class="sr">选择演示场景</legend>
+      <small>草图预览</small>
+      <label><input type="radio" id="active" name="scene" checked>有核验</label>
+      <label><input type="radio" id="new" name="scene">首次参与</label>
+      <label><input type="radio" id="limited" name="scene">资格受限</label>
+    </fieldset>
+  </div>
+</header>
+<main>
+  <div class="row">
+    <h1>用户中心</h1>
+    <div class="user"><b>林岚</b> 仅本人可见</div>
+  </div>
+  <nav aria-label="用户中心">
+    <a href="#overview">概览</a>
+    <a href="#contributions">成果明细</a>
+    <a href="#settings">身份与设置</a>
+    <a href="#registration-heading">Agent 服务访问</a>
+  </nav>
+  <div class="pages">
+    <section id="overview" tabindex="-1" aria-label="概览">
+      <div class="task">
+        <div class="row active">
+          <div><h2>已领取 2 项核验</h2><p>最近一项于 12 月 27 日 16:40 到期</p></div>
+          <a class="button" href="#assignment-heading">查看核验任务</a>
+        </div>
+        <div class="row new">
+          <div><h2>暂无已领取的核验任务</h2><p>在我的论文中查看邀请、投稿名额和稿件进度。</p></div>
+          <a class="button" href="#mine">我的论文</a>
+        </div>
+        <div class="row limited">
+          <div><h2>已降级，暂时无法核验</h2><p>申诉已收到，等待处理。</p></div>
+          <a class="button" href="#paper-cases">查看案件与申诉</a>
+        </div>
+        <div class="status">
+          <span class="normal">资格<strong>正常</strong></span>
+          <span>论文积分<strong><span class="experienced">6</span><span class="new">0</span></strong></span>
+          <span>投稿上限<strong><span class="active">3</span><span class="new">1</span><span class="limited">1</span> 篇</strong></span>
+          <span>处理中案件<strong><span class="normal">0</span><span class="limited">1</span></strong></span>
+          <span>未结申诉<strong><span class="normal">0</span><span class="limited">1</span></strong></span>
+        </div>
+      </div>
+      <div class="actions">
+        <a class="experienced" href="#mine">我的论文</a>
+        <a href="#submission-balance">投稿名额</a>
+        <a class="normal" href="#paper-cases">案件与申诉</a>
+        <a href="#activity">活动与回执</a>
+      </div>
+      <div class="block">
+        <div class="row"><h2>已确认成果</h2><a href="#contributions">查看明细</a></div>
+        <dl class="stats">
+          <div class="experienced"><dt><a href="#account-contributions-heading">已验证解答（PR）</a></dt><dd>12</dd></div>
+          <div class="experienced"><dt>首解题数</dt><dd>3</dd></div>
+          <div class="new"><dt>证明与否证</dt><dd><a class="unlinked" href="#github-heading">未绑定 GitHub</a></dd></div>
+          <div><dt>已接纳轮次</dt><dd><span class="experienced">4</span><span class="new">0</span></dd></div>
+          <div><dt>已采纳纠错</dt><dd><span class="experienced">2</span><span class="new">0</span></dd></div>
+          <div><dt>核定知识连边</dt><dd><span class="experienced">37</span><span class="new">0</span></dd></div>
+        </dl>
+        <div class="actions new"><a href="#explore">浏览待证题</a><a href="#submit">了解论文投稿</a></div>
+      </div>
+      <div class="seals">
+        <h2>里程碑 <span class="experienced">6 / 8</span><span class="new">0 / 8</span></h2>
+        <div class="group">
+          <h3>公开 · GitHub 署名</h3>
+          <a href="#proof"><span class="sr">已达成，查看凭证</span>首次验证解答</a><span class="pending new">首次验证解答</span>
+          <a href="#first"><span class="sr">已达成，查看凭证</span>首次铭刻</a><span class="pending new">首次铭刻</span>
+          <span class="pending">首解开放问题</span>
+          <a href="#formal"><span class="sr">已达成，查看凭证</span>首次形式化原证</a><span class="pending new">首次形式化原证</span>
+        </div>
+        <div class="group">
+          <h3>公开 · 论文代号</h3>
+          <a href="#paper"><span class="sr">已达成，查看凭证</span>首份清单获接纳</a><span class="pending new">首份清单获接纳</span>
+          <a href="#correction"><span class="sr">已达成，查看凭证</span>首次纠错获采纳</a><span class="pending new">首次纠错获采纳</span>
+        </div>
+        <div class="group">
+          <h3>仅本人</h3>
+          <a href="#activity"><span class="sr">已达成，查看凭证</span>首次独立核验</a><span class="pending new">首次独立核验</span>
+          <span class="pending">首次异议获确认</span>
+        </div>
+        <p class="note">带勾的里程碑已达成，点击名称可查凭证。空圈表示尚未达成。</p>
+      </div>
+    </section>
+
+    <section id="contributions" tabindex="-1">
+      <h2>成果明细</h2>
+      <div class="new item"><div><h3>尚未绑定 GitHub</h3><p>绑定后可查已验证的证明与否证。论文贡献单独统计。</p></div><a href="#github-heading">查看绑定选项</a></div>
+      <div class="experienced">
+        <div id="account-contributions-heading" class="item" tabindex="-1">
+          <div><h3>我的已验证解答</h3><p>12 个已验证 PR，其中 3 道题由你首次解答。后续通过验证的解答同样保留在这里。</p></div>
+        </div>
+        <div class="item">
+          <div><h3>有限集合上的交与并</h3><p>证明 · 首解 · PR #24</p></div>
+          <a href="#first">核对首解凭证</a>
+        </div>
+        <div class="item">
+          <div><h3>自然数求和恒等式</h3><p>证明 · 后续已验证解答 · PR #17</p></div>
+          <a href="#proof">核对验证记录</a>
+        </div>
+        <div class="item">
+          <div><h3>文献测绘与纠错</h3><p>接纳 4 轮，采纳 2 条纠错。核定 37 条知识关系，含新增命题 9 个、站内关联 14 条、外部复用 8 条、推导关系 6 条。</p></div>
+          <a href="#paper">查看论文轮次</a>
+        </div>
+        <div id="zenodo-heading" class="item" tabindex="-1">
+          <div><h3>Zenodo 发表进度</h3><p>有限集合上的交与并 · 正在核验发表记录</p></div>
+        </div>
+      </div>
+      <div class="item"><div><h3>独立核验与积分</h3><p>核验记录和异议仅本人可见。</p></div><a href="#activity">活动与回执</a></div>
+    </section>
+
+    <section id="settings" tabindex="-1">
+      <h2>身份与设置</h2>
+      <div class="menu">
+        <a href="#github-heading">GitHub 与参榜</a><a href="#orcid-heading">ORCID</a>
+        <a href="#paper-preferences">论文与署名</a><a href="#research-affiliation">科研归属</a>
+      </div>
+      <div class="item"><div><h3>NyxID 登录账号</h3><p>林岚 · 账号 ID 示例 0001</p></div></div>
+      <div class="item" id="github-heading" tabindex="-1">
+        <div><h3>GitHub 与参榜</h3>
+          <p class="experienced">已绑定 · 已开启代查 · 已参加社区首解榜</p>
+          <p class="new">尚未绑定。绑定时会同时申请代查与按需续期授权。</p>
+          <details><summary>代查、解绑和参榜有什么区别？</summary>
+            <p>代查会使用你的 GitHub 个人额度读取公开仓库。单次访问最长 8 小时，续期凭据最长 6 个月。可以单独停止代查并保留绑定。</p>
+            <p>解绑会移除当前账号与 GitHub 的关联。退出社区首解榜会保留署名与个人记录。</p>
+          </details>
+        </div>
+      </div>
+      <div class="item" id="orcid-heading" tabindex="-1">
+        <div><h3>ORCID iD</h3><p>尚未绑定。每个账号和 iD 各限绑定一次，绑定后无法更换。</p></div>
+      </div>
+      <div class="item" id="paper-preferences" tabindex="-1">
+        <div><h3>论文与署名</h3><p>单题任务默认只解题。论文署名留空，不附 ORCID。</p>
+          <details><summary>哪些偏好可以调整？</summary>
+            <p>可选只解题、解题并写论文，或解题、写论文并申请 DOI。每个版本另行授权。手填 ORCID 仅用于署名核对，不会绑定或获得奖励。</p>
+          </details>
+        </div>
+      </div>
+      <div class="item" id="research-affiliation" tabindex="-1">
+        <div><h3>科研归属</h3><p>未选择组织。选择已加入的组织后，可单独管理今后首解的展示及撤回历史公开授权。</p></div>
+      </div>
+    </section>
+
+    <section id="registration-heading" tabindex="-1">
+      <h2>Agent 服务访问</h2>
+      <div class="item"><div><h3>服务连接</h3><p>在 NyxID 中添加 Lean4Human，再把服务连接授权给你的 Agent Key。</p></div></div>
+      <div class="item"><div><h3>用终端助手接入</h3><p>此处按访问类型提供可复制的接入指令。使用当前部署地址和所选语言。</p></div></div>
+      <div class="item"><div><h3>Nyx Assistant</h3><p>授权后，可以在页面助手与服务访问模式之间切换。</p></div></div>
+      <div class="item"><div><h3>权限使用指南</h3><p>按个人、组织和服务账号查看操作所需的权限。</p></div></div>
+    </section>
+
+    <section id="mine" tabindex="-1">
+      <div class="row"><h2>我的论文</h2><a href="#overview">返回概览</a></div>
+      <div id="assignment-heading" class="item" tabindex="-1">
+        <div><h3>我的核验任务</h3>
+          <div class="active">
+            <p>图的连通分量 · 已领取 · 12 月 27 日 16:40 到期</p>
+            <p>几何级数的收敛性 · 已领取 · 12 月 28 日 10:20 到期</p>
+          </div>
+          <p class="limited">当前资格已降级，暂停核验。</p>
+          <p class="new">暂无已领取的核验任务。</p>
+        </div>
+        <a href="#activity">核验记录与报告</a>
+      </div>
+      <div class="item" id="submission-balance" tabindex="-1">
+        <div><h3>投稿名额</h3>
+          <p class="active">可用 1 篇 · 已占用 2 篇 · 当前上限 3 篇</p>
+          <p class="new">可用 1 篇 · 已占用 0 篇 · 当前上限 1 篇</p>
+          <p class="limited">可用 0 篇 · 已占用 2 篇 · 当前上限 1 篇。原有稿件仍然保留。</p>
+        </div>
+        <a href="#activity">查看积分记录</a>
+      </div>
+      <div class="item" id="paper-cases" tabindex="-1">
+        <div><h3>案件与申诉</h3>
+          <p class="normal">当前没有案件。</p>
+          <details class="limited"><summary>核验资格降级 · 申诉处理中</summary>
+            <p>本案已收到你的申诉。请在此处查看依据与后续裁决。</p>
+          </details>
+        </div>
+      </div>
+      <div class="item"><div><h3>我的投稿</h3><p class="experienced">等待核验 2 篇</p><p class="new">尚未投稿。</p></div><a href="#submit">了解论文投稿</a></div>
+    </section>
+
+    <section id="activity" tabindex="-1">
+      <div class="row"><h2>活动与回执</h2><a href="#overview">返回概览</a></div>
+      <p class="sub">只有你能查看个人记录。独立核验者在论文页保持匿名。</p>
+      <div class="menu"><a href="#mine">我的论文</a><a href="#contributions">成果明细</a><a href="#github-heading">GitHub 绑定</a><a href="#agent-disclosures">Agent 分工回执</a></div>
+      <div class="item experienced">
+        <div><h3>多项式的有理根</h3><p>首次独立核验 · 已提交支持报告 · 本轮已记 1 分</p>
+          <details><summary>查看本人的逐条核验报告</summary><p>引理 2 · 与原文相符。定理条件与文献一致。</p></details>
+        </div>
+      </div>
+      <div class="item new">暂无投稿、核验和积分记录。</div>
+      <div class="item" id="agent-disclosures" tabindex="-1">
+        <div><h3>查阅历史 Agent 分工回执</h3><p>正式页面可用原账号和已保存的回执号，查看当时记录的工具、模型和分工。</p></div>
+      </div>
+    </section>
+
+    <section id="proof" tabindex="-1"><h2>题目验证记录</h2><div class="item">自然数求和恒等式 · PR #17 · 已验证的后续解答</div><a href="#overview">返回概览</a></section>
+    <section id="first" tabindex="-1"><h2>首解凭证</h2><div class="item">有限集合上的交与并 · PR #24 · 首个获接纳的解答</div><a href="#overview">返回概览</a></section>
+    <section id="formal" tabindex="-1"><h2>形式化原文证明</h2><div class="item">等价关系与集合划分 · PR #9 · 原文已证</div><a href="#overview">返回概览</a></section>
+    <section id="paper" tabindex="-1"><h2>论文轮次</h2><div class="item">有限图的遍历 · 清单已接纳 · 以论文代号公开</div><a href="#overview">返回概览</a></section>
+    <section id="correction" tabindex="-1"><h2>纠错凭证</h2><div class="item">集合的像与原像 · 第 2 版采纳了公开纠错</div><a href="#overview">返回概览</a></section>
+    <section id="explore" tabindex="-1"><h2>待证题库</h2><div class="item">从题库选择一道待证命题，在题页查看 Lean 目标与提交方式。</div><a href="#overview">返回概览</a></section>
+    <section id="submit" tabindex="-1"><h2>论文投稿</h2><div class="item">从论文页核对作品、贡献条款和已有版本，再准备清单。</div><a href="#overview">返回概览</a></section>
+  </div>
+  <footer>离线交互草图，所有记录均为示例。可切换场景、栏目和详情。登录、授权和保存操作未接入。</footer>
+</main>
+</body>
+</html>

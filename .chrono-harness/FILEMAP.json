@@ -350,6 +350,8 @@
     {"path": "docs/research-dispatch.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-agent-disclosure.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-community-honors.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
+    {"path": "docs/PRD-user-center.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
+    {"path": "docs/user-center.zh.html", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-paper-progress.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-paper-reading.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/PRD-paper-discovery.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
