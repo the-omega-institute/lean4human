@@ -4783,6 +4783,7 @@ const RECOVERY_SLUG: &str =
 const RECOVERY_REPO: u64 = 1492273152;
 const RECOVERY_BASE: &str = "953ab7ac4c304fe4e72b87cd803cca2fc208d415";
 const RECOVERY_AUTHOR: u64 = 1593871;
+const RECOVERY_PUBLISHER: &str = "d832787af26e4f2ea4a262b93ab60abdcec4e8cf";
 const RECOVERY_BYTES: &[u8] = include_bytes!("fixtures/mathesis/paper-proof-recovery.yml");
 const RECOVERY_FILEMAP_BYTES: &[u8] = include_bytes!("fixtures/mathesis/filemap.project.json");
 // Git objects from the registered 6285 upgrade, independently of the production allowlist.
@@ -4886,6 +4887,109 @@ const TEST_CHANGED_DIRS: [(&str, &str, &str); 9] = [
 ];
 
 #[test]
+fn recovery_replay_binds_each_installed_tree_and_publisher_to_its_original_merge() {
+    let installations = [
+        (RECOVERY_BASE, TEST_TREE),
+        (
+            "f580907b7b6c0f99ab4b30c501011fc65fe881ee",
+            "74b92f3d296f20bda385433d01b703433dc64b59",
+        ),
+        (
+            "45caa845f56a1bf91a4830b17d07c472bcb5a07f",
+            "06b8dd71ef14cc2afe282d1162220ff8c516e8d2",
+        ),
+        (
+            "7a3e35db4270409ce3f1cd8b341b83df72b7d067",
+            "20743e102522bce5bfe0054950750292363009fb",
+        ),
+        (
+            "feb81d19c27c3a2cddab9ec8aab2f6ab5a11370c",
+            "d8d81ff60c1219c3716ad48180fee4d5cf5af82a",
+        ),
+    ];
+    let revision = "5d4edd9bc6e87e891e758a93c079aec93b2d19ad";
+    let workflow = std::str::from_utf8(RECOVERY_BYTES)
+        .unwrap()
+        .replace(RECOVERY_PUBLISHER, revision);
+    for (base, _) in installations {
+        for (tree_base, tree) in installations {
+            let parents = json!([{"sha":base}]);
+            assert_eq!(
+                recovery_head(&parents, &json!({"sha":tree}), base),
+                base == tree_base
+            );
+        }
+        for (publisher, bytes) in [
+            (RECOVERY_PUBLISHER, RECOVERY_BYTES),
+            (revision, workflow.as_bytes()),
+        ] {
+            let expected = (publisher == RECOVERY_PUBLISHER) == (base == RECOVERY_BASE);
+            assert_eq!(
+                policy::recovery_workflow_digest(base, &hash(bytes)),
+                expected
+            );
+            let evidence = doc! {
+                "workflowRevision":base, "checkerRevision": SIX_HOUR_PROOF_CHECKER,
+                "nextCheckerRevision": SIX_HOUR_PROOF_CHECKER, "recoveryPublisherRevision":publisher,
+            };
+            assert_eq!(
+                next_policy_upgrade(None, &evidence),
+                if expected {
+                    Ok(SIX_HOUR_PROOF_CHECKER)
+                } else {
+                    Err(OWNER_UNVERIFIED)
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn recovery_installation_never_mixes_registered_repositories_and_bases() {
+    let topics = [
+        (RECOVERY_REPO, RECOVERY_SLUG, RECOVERY_BASE),
+        (
+            1493350753,
+            "lean4human/L4H-20261212-005423-BDE6-GenericKirkwoodDiracMarginalEntropyGap",
+            "f580907b7b6c0f99ab4b30c501011fc65fe881ee",
+        ),
+        (
+            1493305551,
+            "lean4human/L4H-20261211-234511-EC25-BeamSplitterUnitaryDesignAtVarianceScale",
+            "45caa845f56a1bf91a4830b17d07c472bcb5a07f",
+        ),
+        (
+            1493306235,
+            "lean4human/L4H-20261211-234612-AFE0-PolynomialRepetitionsForBeamSplitterUnitaryDesign",
+            "7a3e35db4270409ce3f1cd8b341b83df72b7d067",
+        ),
+        (
+            1493304759,
+            "lean4human/L4H-20261211-234406-3660-HaarMomentAndStochasticGapEquivalence",
+            "feb81d19c27c3a2cddab9ec8aab2f6ab5a11370c",
+        ),
+    ];
+    for (repository, _, _) in topics {
+        for (name_id, name, _) in topics {
+            for (base_id, _, base) in topics {
+                assert_eq!(
+                    policy::recovery_install(
+                        repository,
+                        name,
+                        base,
+                        migration_checker(SIX_HOUR_PROOF_CHECKER),
+                        RECOVERY_AUTHOR,
+                        true
+                    ),
+                    repository == name_id && repository == base_id,
+                    "{repository} {name} {base}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn recovery_installation_is_limited_to_the_registered_topic_and_checker() {
     let (repo, slug, base, author) = (RECOVERY_REPO, RECOVERY_SLUG, RECOVERY_BASE, RECOVERY_AUTHOR);
     let checker = SIX_HOUR_PROOF_CHECKER;
@@ -4927,7 +5031,10 @@ fn recovery_installation_is_limited_to_the_registered_topic_and_checker() {
         ".github/workflows/paper-proof-recovery.yml"
     );
     assert_eq!(RECOVERY_FILEMAP, ".chrono-harness/filemap.project.json");
-    assert!(policy::recovery_workflow_digest(&hash(RECOVERY_BYTES)));
+    assert!(policy::recovery_workflow_digest(
+        RECOVERY_BASE,
+        &hash(RECOVERY_BYTES)
+    ));
     assert!(policy::recovery_filemap_digest(&hash(
         RECOVERY_FILEMAP_BYTES
     )));
@@ -5269,14 +5376,14 @@ fn recovery_requires_a_direct_commit_with_the_exact_workflow_and_filemap() {
 }
 
 #[test]
-fn recovery_delta_checks_6285_sized_trees_with_four_readers() {
+fn recovery_delta_checks_registered_trees_with_four_readers() {
     const READERS: usize = 4;
     const ROUNDS: usize = 32;
     let comparison = recovery_comparison();
     let mut before = recovery_tree(false);
     let mut after = recovery_tree(true);
     let existing = before["tree"].as_array().unwrap().len();
-    for index in existing..674 {
+    for index in existing..676 {
         let entry = json!({
             "path":format!("lean/engineering/Modules/Imported{index}.lean"),
             "mode":"100644", "type":"blob", "sha":format!("{index:040x}")
@@ -5284,8 +5391,8 @@ fn recovery_delta_checks_6285_sized_trees_with_four_readers() {
         before["tree"].as_array_mut().unwrap().push(entry.clone());
         after["tree"].as_array_mut().unwrap().push(entry);
     }
-    assert_eq!(before["tree"].as_array().unwrap().len(), 674);
-    assert_eq!(after["tree"].as_array().unwrap().len(), 676);
+    assert_eq!(before["tree"].as_array().unwrap().len(), 676);
+    assert_eq!(after["tree"].as_array().unwrap().len(), 678);
     let mut bad_workflow = RECOVERY_BYTES.to_vec();
     bad_workflow[0] ^= 1;
     let mut bad_filemap = RECOVERY_FILEMAP_BYTES.to_vec();
@@ -5332,7 +5439,7 @@ fn recovery_delta_checks_6285_sized_trees_with_four_readers() {
     samples.sort_unstable();
     let p95 = samples[(95 * samples.len()).div_ceil(100) - 1];
     eprintln!(
-        "check_recovery_delta nodes=674/676 readers={READERS} rounds={ROUNDS} correct={} p95_us={}",
+        "check_recovery_delta nodes=676/678 readers={READERS} rounds={ROUNDS} correct={} p95_us={}",
         samples.len(),
         p95.as_micros()
     );
@@ -5345,6 +5452,7 @@ fn recovery_history_keeps_the_checker_and_rejects_template_authority() {
         "checkerRevision": SIX_HOUR_PROOF_CHECKER,
         "nextCheckerRevision": SIX_HOUR_PROOF_CHECKER,
         "recoveryPublisherRevision": RECOVERY_PUBLISHER,
+        "workflowRevision": RECOVERY_BASE,
     };
     for prior in [None, Some(SIX_HOUR_PROOF_CHECKER)] {
         assert_eq!(
