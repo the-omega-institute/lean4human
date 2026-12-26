@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown,
-  Award, BadgeCheck, Code2, FileSearch, GitCommitHorizontal, ListFilter, Orbit, Search, SlidersHorizontal, X,
+  Award, BadgeCheck, Code2, FileSearch, FileText, GitCommitHorizontal, ListFilter, Orbit, Search, SlidersHorizontal, X,
 } from 'lucide-react'
 import { contributionTermsHref, paperHref } from './paperRoutes'
 import { MathText } from './MathText'
@@ -344,6 +344,8 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
         <a className="primary-button" href={settled ? '#' + action : contributeUrl}>
           {settled ? (disproof ? t.viewDisproof : t.viewProof) : contributeLabel}<ArrowRight size={16} aria-hidden="true" />
         </a>
+        {problem.acceptedSolution && canWritePaper(problem, location.origin) &&
+          <SolutionPaperLink problem={problem} locale={locale} />}
         {settled && <a className="catalog-text-link" href={contributeUrl}>{contributeLabel}</a>}
         {!settled && !problem.acceptedSolution && <DetailVote key={JSON.stringify(account.session?.user?.subject ?? null)} locale={locale}
               problemId={problem.problemId} title={problem.title} account={account} />}
@@ -354,8 +356,6 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
         <section><h2 id="statement" tabIndex={-1}>{t.statement}</h2><MathText text={problem.statement} /></section>
         {problem.assumptions && <section><h2>{t.assumptions}</h2><MathText text={problem.assumptions} /></section>}
         {formula && <section><h2>{t.formula}</h2><MathText text={String.raw`\[${formula}\]`} wrap /></section>}
-        {problem.acceptedSolution && canWritePaper(problem, location.origin) &&
-          <SolutionPaperLinks problem={problem} locale={locale} />}
         <section>
           <h2><Code2 size={19} aria-hidden="true" />{t.lean}</h2>
           <pre tabIndex={0}><LeanCode source={problem.leanStatement} /></pre>
@@ -427,41 +427,18 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   </main>
 }
 
-function SolutionPaperLinks({ problem, locale }: { problem: ProblemDetail; locale: Locale }) {
+function SolutionPaperLink({ problem, locale }: { problem: ProblemDetail; locale: Locale }) {
   const t = messages(locale, 'problems')
   const load = useMemo(() => (signal: AbortSignal) =>
     readSolutionPaper(problem.problemId, problem.repository.url, problem.target.digest, signal), [problem])
   const { result, retry } = useCatalogRequest(load)
-  if (result && 'error' in result) return <section className="problem-actions">
-    <span>{t.paperUnavailable}</span><button className="secondary-button" onClick={retry}>{t.retry}</button>
-  </section>
-  const paper = result?.data
-  if (!paper) return null
-  const service = paper.recordOrigin ? new URL(paper.recordOrigin).host + ' · ' : ''
-  const record = (doi: string) => paper.recordOrigin
-    ? paper.recordOrigin + '/records/' + doi.split('.').at(-1)
-    : 'https://doi.org/' + doi
-  return <section className="solution-paper">
-    <h2><BookOpen size={19} aria-hidden="true" />{t.solutionPaper}</h2>
-    <div className="problem-actions">
-      <a className="primary-button" href={paper.pdfUrl}>{t.downloadPaper}</a>
-      <a className="catalog-text-link" href={paper.sourceUrl}>{t.downloadSource}</a>
-      <a className="catalog-text-link" href={'https://github.com/' + paper.repository + '/releases/tag/' + paper.tag}
-        title={paper.commit}>GitHub <code>{paper.commit.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" /></a>
-      {paper.doi && <a className="catalog-text-link" href={record(paper.doi)}>
-        {service}DOI {paper.doi}
-      </a>}
-      {paper.conceptDoi && <a className="catalog-text-link" href={record(paper.conceptDoi)}>
-        {service}{locale === 'zh' ? '全部版本' : 'All versions'} {paper.conceptDoi}
-      </a>}
-    </div>
-    {!paper.doi && <details>
-      <summary>{t.archivePreview}</summary>
-      <p>{t.archiveLimits}</p>
-      <SkillInvocation locale={locale} label={t.archivePreview} skillLabel={t.archiveGuide}
-        prompt={{ skill: 'lean4human-paper-archive', site: location.origin, problem: problem.problemId, commit: paper.commit }} />
-    </details>}
-  </section>
+  if (result && 'error' in result) return <button className="secondary-button" onClick={retry}
+    title={t.paperUnavailable} aria-label={t.paperUnavailable + ' ' + t.retry}>{t.retry}</button>
+  if (!result?.data) return null
+  return <a className="secondary-button solution-paper" href={result.data}
+    aria-label={t.solutionPaper} title={t.solutionPaper}>
+    <FileText size={23} aria-hidden="true" />
+  </a>
 }
 
 function ProofReuse({ problem, locale, copy }: { problem: ProblemDetail; locale: Locale; copy: Record<string, string> }) {

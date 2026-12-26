@@ -2552,13 +2552,7 @@ async fn detail(
 
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(
-        list,
-        detail,
-        solution_paper::metadata,
-        solution_paper::pdf,
-        solution_paper::source
-    ),
+    paths(list, detail, solution_paper::metadata, solution_paper::refresh),
     components(schemas(
         CatalogOverview,
         CatalogGrowthDay,
@@ -2590,7 +2584,7 @@ async fn detail(
 )]
 pub struct ProblemCatalog;
 
-// verus-boundary 70493884f63dfdf7f4eaa1e45a145a4a7a076b196b21b12ebd7971baafb26421 Register the public problem catalog, taxonomy, overview and detail routes with Axum.
+// verus-boundary 5f0837d707fd00273a8744d64e3dd348ba0adc7ca388d166ee7e72181936e6bd Register the public problem catalog, taxonomy, overview and detail routes with Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems", get(list))
@@ -2605,13 +2599,5 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/v1/problems/{problemId}/solution-paper",
             get(solution_paper::metadata),
-        )
-        .route(
-            "/api/v1/problems/{problemId}/solution-paper/{commit}/paper.pdf",
-            get(solution_paper::pdf),
-        )
-        .route(
-            "/api/v1/problems/{problemId}/solution-paper/{commit}/source.zip",
-            get(solution_paper::source),
         )
 }

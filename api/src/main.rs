@@ -368,7 +368,7 @@ impl Application {
         Ok(app)
     }
 }
-// verus-boundary 8e7216d2f6c138a979067b801f9309eb10333a81a23d08b39d2d4f988f65e15c Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 668381cff8205f7a0a8e85832bb7d7fc87d11c5ae755137833f21bd1970a349a Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = Router::new()
         .route("/api/auth/nyxid/session", get(auth::session))
@@ -397,6 +397,10 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route("/api/v1/account/contributions", get(contributions::list))
         .route("/api/v1/account/honors", get(honors::read))
         .merge(proofs::routes())
+        .route(
+            "/api/v1/admin/problems/{problemId}/solution-paper/refresh",
+            post(problems::solution_paper::refresh),
+        )
         // Axum runs the last layer first. Browser disclosures need the
         // request-local session restored from the long-lived login cookie.
         .route_layer(axum::middleware::from_fn_with_state(

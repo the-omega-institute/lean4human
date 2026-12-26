@@ -3,7 +3,6 @@ import type { Locale } from './locale.ts'
 export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
 const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
-const archiveSkillSource = agentSkillsRepository + '/blob/aba33f88fe1f75ab3655c2574577249ef40c56ee/skills/lean4human-paper-archive/SKILL.md'
 const cmaResearchUrl = 'https://cma.nyxid.ai/api/v1/triggers/public/pub_e9ed71612d334cf58b839cd4cc8e2856/open/plc_bd19ee4ba13244999f0657e618a68e84'
 const accountSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/chrono-app-participate/SKILL.md'
 export const canonicalSiteOrigin = 'https://lean4human.org'
@@ -29,14 +28,8 @@ export type ResearchTask = {
 }
 
 export type SkillTask = ResearchTask | { skill: 'chrono-app-participate'; goal: string }
-  | { skill: 'lean4human-paper-archive'; site: string; problem: string; commit: string }
 
 export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
-  if (task.skill === 'lean4human-paper-archive') {
-    const args = 'site=' + task.site + ' problem=' + task.problem + ' commit=' + task.commit + ' mode=preview'
-    const text = ['/goal $' + task.skill + ' ' + args, copy.agentArchivePreview, archiveSkillSource].join('\n')
-    return { text, source: archiveSkillSource, cmaHref: undefined }
-  }
   const account = task.skill === 'chrono-app-participate'
   const source = account ? accountSkillSource : agentSkillsRepository
   const skill = !account && task.argument
