@@ -437,9 +437,9 @@ function SolutionPaperLinks({ problem, locale }: { problem: ProblemDetail; local
   </section>
   const paper = result?.data
   if (!paper) return null
-  const sandbox = paper.repository.startsWith('lean4human-staging/')
-  const record = (doi: string) => sandbox
-    ? 'https://sandbox.zenodo.org/records/' + doi.split('.').at(-1)
+  const service = paper.recordOrigin ? new URL(paper.recordOrigin).host + ' · ' : ''
+  const record = (doi: string) => paper.recordOrigin
+    ? paper.recordOrigin + '/records/' + doi.split('.').at(-1)
     : 'https://doi.org/' + doi
   return <section className="solution-paper">
     <h2><BookOpen size={19} aria-hidden="true" />{t.solutionPaper}</h2>
@@ -449,10 +449,10 @@ function SolutionPaperLinks({ problem, locale }: { problem: ProblemDetail; local
       <a className="catalog-text-link" href={'https://github.com/' + paper.repository + '/releases/tag/' + paper.tag}
         title={paper.commit}>GitHub <code>{paper.commit.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" /></a>
       {paper.doi && <a className="catalog-text-link" href={record(paper.doi)}>
-        {sandbox ? (locale === 'zh' ? 'Sandbox 测试 DOI' : 'Sandbox test DOI') : 'DOI'} {paper.doi}
+        {service}DOI {paper.doi}
       </a>}
       {paper.conceptDoi && <a className="catalog-text-link" href={record(paper.conceptDoi)}>
-        {sandbox && 'Sandbox · '}{locale === 'zh' ? '全部版本' : 'All versions'} {paper.conceptDoi}
+        {service}{locale === 'zh' ? '全部版本' : 'All versions'} {paper.conceptDoi}
       </a>}
     </div>
     {!paper.doi && <details>

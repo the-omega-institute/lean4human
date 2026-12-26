@@ -106,10 +106,7 @@ For a joint publication, end the TeX file with one comment starting with `% Lean
 
 The signed GitHub workflow notification starts the backend. Verify the accepted proof, merged PR and Release artifacts, then persist one operation per root repository and paper commit. Record the PR submitter separately from the creators and application owner. The latter obtains `deposit:write deposit:actions` via `client_credentials`. Keep the credentials in the API secret store. No personal token fallback.
 
-| Site | Confidential client secrets | Service and readback |
-|---|---|---|
-| Staging | `ZENODO_SANDBOX_CLIENT_ID`, `ZENODO_SANDBOX_CLIENT_SECRET` | sandbox.zenodo.org only. Link 10.5072 test records directly to Sandbox. |
-| Production | `ZENODO_CLIENT_ID`, `ZENODO_CLIENT_SECRET` | zenodo.org only. Require the 10.5281 version DOI and a matching findable DataCite record. |
+Configure `ZENODO_BASE_URL`, `ZENODO_CLIENT_ID` and `ZENODO_CLIENT_SECRET` together. Use `https://sandbox.zenodo.org` and its application on staging, and `https://zenodo.org` and its application in production. Missing configuration disables direct publication. Use the same origin for the token, upload, publication and public reads. The topic page uses `recordOrigin` to label and link to the issuing service. Sandbox records are for testing only.
 
 Verify the public parent, creators, license and both files before displaying the version DOI and concept DOI on the topic page. A revision creates a new version on the previous record. A repeated delivery reuses the operation. Reconcile an uncertain publication by reading the original record only. The existing account endpoints remain separate from this workflow.
 

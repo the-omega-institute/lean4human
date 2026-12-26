@@ -620,7 +620,7 @@ export async function readVerifiedExample(
 type SolutionPaper = {
   repository: string; commit: string; tag: string; targetDigest: string
   texSha256: string; pdfSha256: string; sourceSha256: string
-  pdfUrl: string; sourceUrl: string; doi?: string; conceptDoi?: string
+  pdfUrl: string; sourceUrl: string; doi?: string; conceptDoi?: string; recordOrigin?: string
 }
 
 export async function readSolutionPaper(
@@ -640,12 +640,15 @@ export async function readSolutionPaper(
       hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
     || paper.pdfUrl !== path + '/' + paper.commit + '/paper.pdf'
     || paper.sourceUrl !== path + '/' + paper.commit + '/source.zip') return null
-  const { doi, conceptDoi, ...edition } = paper
-  const pattern = paper.repository.startsWith('lean4human-staging/')
-    ? /^10\.5072\/zenodo\.[1-9]\d{0,19}$/ : /^10\.5281\/zenodo\.[1-9]\d{0,19}$/
+  const { doi, conceptDoi, recordOrigin, ...edition } = paper
+  const pattern = /^10\.\d{4,9}\/zenodo\.[1-9]\d{0,19}$/
   if (typeof doi !== 'string' || !pattern.test(doi)) return edition as SolutionPaper
+  if (recordOrigin !== undefined && (typeof recordOrigin !== 'string'
+    || !recordOrigin.startsWith('https://') || !URL.canParse(recordOrigin)
+    || new URL(recordOrigin).origin !== recordOrigin)) return edition as SolutionPaper
+  const version = { ...edition, doi, recordOrigin } as SolutionPaper
   return typeof conceptDoi === 'string' && conceptDoi !== doi && pattern.test(conceptDoi)
-    ? { ...edition, doi, conceptDoi } : { ...edition, doi } as SolutionPaper
+    ? { ...version, conceptDoi } : version
 }
 
 export async function readProblem(

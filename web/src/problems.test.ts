@@ -38,7 +38,15 @@ test('a solution paper belongs to the requested repository, target, commit and s
     targetDigest, signal, async () => Response.json({ ...edition, repository: production, doi }))
   assert.equal((await archived('10.5281/zenodo.123'))?.doi, '10.5281/zenodo.123')
   assert.equal((await archived('10.5281/zenodo.123?x'))?.doi, undefined)
-  assert.equal((await archived('10.5072/zenodo.123'))?.doi, undefined)
+  assert.equal((await archived('10.5072/zenodo.123'))?.doi, '10.5072/zenodo.123')
+  const doi = '10.12345/zenodo.123'
+  for (const recordOrigin of ['https://sandbox.zenodo.org', 'https://zenodo.org']) {
+    const conceptDoi = '10.12345/zenodo.121'
+    assert.deepEqual(await read({ recordOrigin, doi, conceptDoi }), { ...edition, recordOrigin, doi, conceptDoi })
+  }
+  for (const recordOrigin of ['javascript:bad', 'https://x.test/a', 'https://a@x.test', 'https://', null, 4]) {
+    assert.deepEqual(await read({ recordOrigin, doi }), edition)
+  }
 })
 
 test('staging papers use the requested repository and frozen target for each version DOI', async () => {
@@ -62,7 +70,7 @@ test('staging papers use the requested repository and frozen target for each ver
   }
   assert.equal(await read(id, digest, doi), doi)
   assert.equal(await read('L4H-20261202-111111-B0B0-SecondExample', 'a'.repeat(64), doi), doi)
-  for (const invalid of [undefined, null, '10.5281/zenodo.123', '10.5072/zenodo.0', [doi], doi + '/file', doi + '?x', '10.5281/zenodo.0']) {
+  for (const invalid of [undefined, null, '10.123/zenodo.123', '10.5072/zenodo.0', [doi], doi + '/file', doi + '?x', '10.5281/zenodo.0']) {
     assert.equal(await read(id, digest, invalid), undefined)
   }
 })

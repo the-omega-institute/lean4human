@@ -11,7 +11,20 @@ async fn attempt(mut journal: Journal, w: Value, server: LostPublish) -> rdm::Re
     tokio::task::spawn_blocking(move || {
         with_mock_http(
             move |req, limit| server.send(req, limit),
-            || rdm::deposit("mock", "77", &w, b"pdf", b"zip", &mut journal, &|_| Ok(())),
+            || {
+                rdm::deposit(
+                    rdm::Access {
+                        origin: "https://sandbox.zenodo.org",
+                        token: "mock",
+                    },
+                    "77",
+                    &w,
+                    b"pdf",
+                    b"zip",
+                    &mut journal,
+                    &|_| Ok(()),
+                )
+            },
         )
     })
     .await
@@ -22,7 +35,13 @@ async fn attempt(mut journal: Journal, w: Value, server: LostPublish) -> rdm::Re
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
     let (env, db) = mongo_fixture().await;
-    let env = env_with_representative(env);
+    let mut env = env_with_representative(env);
+    env.insert(
+        "ZENODO_BASE_URL".into(),
+        "https://sandbox.zenodo.org".into(),
+    );
+    env.insert("ZENODO_CLIENT_ID".into(), "test".into());
+    env.insert("ZENODO_CLIENT_SECRET".into(), "mock".into());
     let a = Application::new(defaults(), &env).await.unwrap();
     let b = Application::new(defaults(), &env).await.unwrap();
     prepare(&a).await.unwrap();
@@ -113,13 +132,21 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
         .unwrap();
     assert_eq!(
         read(&b).await.unwrap(),
-        Some((doi.into(), Some("10.5072/zenodo.40".into())))
+        Some((
+            doi.into(),
+            Some("10.5072/zenodo.40".into()),
+            Some("https://sandbox.zenodo.org".into())
+        ))
     );
     assert_eq!(
         lineage(&a, &next.approval.work).await.unwrap(),
         json!({"version":2,"previous":"42","parent":"40"})
     );
     assert_eq!(lineage(&a, &w).await.unwrap()["version"], 1);
+    env.insert("ZENODO_BASE_URL".into(), "https://example.org".into());
+    let switched = Application::new(defaults(), &env).await.unwrap();
+    assert!(lineage(&switched, &next.approval.work).await.is_err());
+    assert!(Journal::load(&switched, &batch, &id, &w).await.is_err());
     assert_eq!(
         readback(&a, &origin, text("first_merge"), source, pdf)
             .await

@@ -174,12 +174,26 @@ fn inherited(r: &Value, w: &Value, id: u64, owner: u64) -> bool {
         && account.as_u64().or_else(|| decimal(text(account))) == Some(owner)
 }
 
+// verus-boundary 0794921863fe8eaafb659f873b55375c140a259520834f2e33ca51a7eac66dbb Parse a Zenodo DOI from the configured service and bind it to a canonical numeric record.
+pub(super) fn record(doi: &str) -> Option<(&str, u64)> {
+    let (prefix, id) = doi.split_once("/zenodo.")?;
+    let digits = prefix.strip_prefix("10.")?;
+    if !(4..=9).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((prefix, decimal(id)?))
+}
+
+pub(super) struct Access<'a> {
+    pub origin: &'a str,
+    pub token: &'a str,
+}
 /// The caller owns version-specific consent, OAuth account binding, exclusion,
-/// subsequent public DataCite and artifact verification.
+/// subsequent public record and artifact verification.
 /// A published DOI is obtained only from the original, published RDM record.
-// verus-boundary 304beeb9132ac22f75c87168cd644dc0cd98d96789698e0c9d07308cd2abd7c6 Construct the blocking fixed-origin client for one OAuth grant and pass the host checkpoint adapter to run.
+// verus-boundary 324fd6004008fbdbccf34f0ce7e1c95ad0597845c886943965d8d2df24ae0cd2 Construct the blocking fixed-origin client for one OAuth grant and pass the host checkpoint adapter to run.
 pub fn deposit(
-    token: &str,
+    access: Access<'_>,
     uploader: &str,
     work: &Value,
     pdf: &[u8],
@@ -194,7 +208,7 @@ pub fn deposit(
         source,
         ledger,
         recheck,
-        &mut http::Client::new(token, work)?,
+        &mut http::Client::new(access.token, access.origin)?,
     )
 }
 
@@ -225,7 +239,7 @@ fn files_match(list: &Value, status: &str, files: &[(&str, &[u8]); 2]) -> bool {
         })
 }
 
-// verus-boundary 210d385cdcc2cb0c6f6e84f39ee3f3ebf4d84520d55e29a99f5e9be32ffb6eb7 GET only the original record, verify its RDM publication fields and extract the DataCite version identifier.
+// verus-boundary b812467bbe501f2abb89d832f906cc3b31787830bafe47387d80be120fa42189 GET only the original record, verify its RDM publication fields and extract the version DOI.
 fn published(
     id: u64,
     expected: &Value,
@@ -240,14 +254,13 @@ fn published(
     ensure(
         r["status"] == "published"
             && r["is_draft"] == false
-            && pid["provider"] == "datacite"
-            && doi == format!("{}{id}", super::registry(work).1),
+            && record(doi).is_some_and(|(_, n)| n == id),
         "no matching published version DOI",
     )?;
     Ok(doi.to_owned())
 }
 
-// verus-boundary 5d8f6bdcd042e251115ea71898a9081d285a2d9adeb0c12bad648f41aaf0a3d0 Decode durable checkpoints, apply may_write, recheck authorization and save intent before each RDM mutation.
+// verus-boundary 97823dc2d0989cfbe9eed7f8fe741bd486292c80e4f7299638484bd1a9874d69 Decode durable checkpoints, apply may_write, recheck authorization and save intent before each RDM mutation.
 fn run(
     uploader: &str,
     work: &Value,
@@ -322,7 +335,7 @@ fn run(
     };
     if cursor == plan.len() {
         ensure(
-            job["phase"] == "published" && job["doi"] == format!("{}{id}", super::registry(work).1),
+            job["phase"] == "published" && record(text(&job["doi"])).is_some_and(|(_, n)| n == id),
             "published receipt differs",
         )?;
         return Ok(text(&job["doi"]).to_owned());

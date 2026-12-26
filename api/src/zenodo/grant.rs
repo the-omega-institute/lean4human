@@ -10,11 +10,10 @@ use std::time::Duration;
 
 const GRANTS: &str = "zenodoClientGrants";
 const SCOPE: &str = "deposit:write deposit:actions";
-const TOKEN_URL: &str = "https://zenodo.org/oauth/token";
 
 pub(crate) struct OAuth {
     client: String,
-    sandbox: bool,
+    pub(super) origin: String,
     secret: String,
     http: reqwest::Client,
     #[cfg(test)]
@@ -22,37 +21,29 @@ pub(crate) struct OAuth {
 }
 
 impl OAuth {
-    // verus-boundary 40c3d19175c027b7344d3895bde3a8e4f3e9914da898d006419add629f4504c3 Isolate application grants by provider and client ID.
+    // verus-boundary 803fcd787911383bb07b327437d241f7edc2d90649d8085f7df265a380d09804 Isolate application grants by provider and client ID.
     fn cache_key(&self) -> String {
-        if self.sandbox {
-            auth::sha256(&format!("sandbox:{}", self.client))
-        } else {
-            auth::sha256(&self.client)
-        }
+        auth::sha256(&format!("{}/{}", self.origin, self.client))
     }
-    // verus-boundary b9216d5791d4e570d4d14623fb15cce7fa7c8b788ae48543ac6bfc1c1105f204 Read platform settings and build the no-proxy, no-redirect, no-retry client only with an available sealing key.
+    // verus-boundary f69474ff2bbeb5b481214a60e5835475f396769fa7320cfb69fbe91928f13aa0 Read platform settings and build the no-proxy, no-redirect, no-retry client only with an available sealing key.
     pub(crate) fn configured(
         env: &Settings,
         browser: Option<&Browser>,
     ) -> std::result::Result<Option<Self>, &'static str> {
         let setting = |key: &str| env.get(key).filter(|s| !s.trim().is_empty());
-        let sandbox =
-            browser.is_some_and(|b| b.public_origin() == "https://just-for-staging.lean4human.org");
-        let (Some(client), Some(secret), Some(_)) = (
-            setting(if sandbox {
-                "ZENODO_SANDBOX_CLIENT_ID"
-            } else {
-                "ZENODO_CLIENT_ID"
-            }),
-            setting(if sandbox {
-                "ZENODO_SANDBOX_CLIENT_SECRET"
-            } else {
-                "ZENODO_CLIENT_SECRET"
-            }),
+        let (Some(raw), Some(client), Some(secret), Some(_)) = (
+            setting("ZENODO_BASE_URL"),
+            setting("ZENODO_CLIENT_ID"),
+            setting("ZENODO_CLIENT_SECRET"),
             browser,
         ) else {
             return Ok(None);
         };
+        let url = identity::endpoint(raw, false).map_err(|_| "zenodo_base_url")?;
+        let origin = url.origin().ascii_serialization();
+        if raw != &origin && raw != &format!("{origin}/") {
+            return Err("zenodo_base_url");
+        }
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -61,7 +52,7 @@ impl OAuth {
             .build()
             .map_err(|_| "zenodo_http_client")?;
         Ok(Some(Self {
-            sandbox,
+            origin,
             client: client.clone(),
             secret: secret.clone(),
             http,
@@ -86,14 +77,10 @@ struct Token {
     user: User,
 }
 
-// verus-boundary 7150651b0ba50748cb22685a134d319c856f81ad06ff40ec65e356aad6d3a95c POST one client_credentials form, bound the JSON with body_fits and apply valid_oauth_grant to the owner, token, scopes and lifetime.
+// verus-boundary e7616b0791ee7b23582a5200e346f8f65ddaaa105c03710a0cc50766fd7eb36e POST one client_credentials form, bound the JSON with body_fits and apply valid_oauth_grant to the owner, token, scopes and lifetime.
 async fn exchange(oauth: &OAuth, expected: Option<&str>) -> Option<(String, String, u64, u64)> {
     #[cfg(not(test))]
-    let endpoint = if oauth.sandbox {
-        "https://sandbox.zenodo.org/oauth/token"
-    } else {
-        TOKEN_URL
-    };
+    let endpoint = format!("{}/oauth/token", oauth.origin);
     #[cfg(test)]
     let endpoint = oauth.endpoint.as_ref()?.as_str();
     let issued = identity::now();

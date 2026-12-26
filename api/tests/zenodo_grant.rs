@@ -89,6 +89,7 @@ async fn start_mock() -> (MockServer, Provider) {
 }
 
 fn configured(env: &mut Settings, client: &str) {
+    env.insert("ZENODO_BASE_URL".into(), "https://zenodo.org".into());
     env.insert("ZENODO_CLIENT_ID".into(), client.into());
     env.insert(
         "ZENODO_CLIENT_SECRET".into(),
@@ -111,7 +112,6 @@ async fn replica(env: &Settings, mock: &MockServer) -> App {
 async fn zenodo_grant_requires_platform_configuration_and_exact_response() {
     let mut env = settings();
     let browser = Browser::new(&env).unwrap().unwrap();
-    assert_eq!(TOKEN_URL, "https://zenodo.org/oauth/token");
     assert!(OAuth::configured(&env, Some(&browser)).unwrap().is_none());
     env.insert("ZENODO_CLIENT_ID".into(), "ok".into());
     assert!(OAuth::configured(&env, Some(&browser)).unwrap().is_none());
@@ -191,7 +191,7 @@ async fn zenodo_grant_is_shared_renewed_once_and_invalidated_across_replicas() {
     let foreign = replica(&other, &mock).await;
     assert!(access(&foreign, "42").await.is_none());
     assert!(!current(&foreign, "42", &first).await);
-    let key = auth::sha256("number");
+    let key = a.zenodo.as_ref().unwrap().cache_key();
     let grants = a.store.durable_collection(GRANTS);
     let row = grants.find_one(doc! {"_id":&key}).await.unwrap().unwrap();
     assert_eq!(row.get_str("phase").unwrap(), "ready");
@@ -271,7 +271,7 @@ async fn zenodo_grant_unknown_exchange_or_identity_conflict_cannot_be_replayed()
         let row = b
             .store
             .durable_collection(GRANTS)
-            .find_one(doc! {"_id":auth::sha256(client)})
+            .find_one(doc! {"_id":b.zenodo.as_ref().unwrap().cache_key()})
             .await
             .unwrap()
             .unwrap();
@@ -281,21 +281,29 @@ async fn zenodo_grant_unknown_exchange_or_identity_conflict_cannot_be_replayed()
 }
 
 #[tokio::test]
-async fn staging_never_borrows_a_production_grant() {
+async fn deployment_origin_alone_selects_the_service_and_isolates_grants() {
     let mut env = settings();
     configured(&mut env, "same");
-    let prod = Browser::new(&env).unwrap().unwrap();
-    let production = OAuth::configured(&env, Some(&prod)).unwrap().unwrap();
+    let browser = Browser::new(&env).unwrap().unwrap();
+    let configure = |env: &Settings| OAuth::configured(env, Some(&browser));
+    let a = configure(&env).unwrap().unwrap();
     env.insert(
-        "PUBLIC_BASE_URL".into(),
-        "https://just-for-staging.lean4human.org".into(),
+        "ZENODO_BASE_URL".into(),
+        "https://sandbox.zenodo.org/".into(),
     );
-    let stage = Browser::new(&env).unwrap().unwrap();
-    assert!(OAuth::configured(&env, Some(&stage)).unwrap().is_none());
-    env.insert("ZENODO_SANDBOX_CLIENT_ID".into(), "same".into());
-    assert!(OAuth::configured(&env, Some(&stage)).unwrap().is_none());
-    env.insert("ZENODO_SANDBOX_CLIENT_SECRET".into(), "other".into());
-    let sandbox = OAuth::configured(&env, Some(&stage)).unwrap().unwrap();
-    assert!(sandbox.sandbox && !production.sandbox && sandbox.secret == "other");
-    assert_ne!(production.cache_key(), sandbox.cache_key());
+    let b = configure(&env).unwrap().unwrap();
+    assert_eq!(b.origin, "https://sandbox.zenodo.org");
+    assert_ne!(a.cache_key(), b.cache_key());
+    env.remove("ZENODO_BASE_URL");
+    assert!(configure(&env).unwrap().is_none());
+    for bad in [
+        "http://zenodo.org",
+        "https://other@zenodo.org",
+        "https://x.test/a",
+        "https://x.test?x",
+        "https://x.test/#x",
+    ] {
+        env.insert("ZENODO_BASE_URL".into(), bad.into());
+        assert!(configure(&env).is_err());
+    }
 }

@@ -539,6 +539,7 @@ async fn delivery(early: Option<bool>) {
         ("NYXID_JWKS_URL", "https://issuer.test/keys"),
         ("NYXID_JWT_AUDIENCE", "portal"),
         ("NYXID_SERVICE_ID", "service"),
+        ("ZENODO_BASE_URL", "https://zenodo.org"),
         ("ZENODO_CLIENT_ID", "mock-client"),
         ("ZENODO_CLIENT_SECRET", "mock-secret"),
         ("GITHUB_REPOSITORY_WEBHOOK_SECRET", "github-test-secret"),
@@ -631,7 +632,7 @@ async fn delivery(early: Option<bool>) {
         assert_eq!(parts.headers["content-type"], content_type);
         assert_eq!(metadata[digest], hash(&bytes));
     }
-    assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 0);
     assert_eq!(get(format!("{url}/{FIRST}/source.zip")).await.0.status, 404);
     let row = problems
         .find_one(doc! {"problemId": NAME})
@@ -774,7 +775,7 @@ async fn delivery(early: Option<bool>) {
         .await
         .unwrap();
     register_joint(&app, &data, &db).await;
-    assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 0);
     records
         .update_one(
             doc! {"_id":receipt},

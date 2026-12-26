@@ -5,7 +5,6 @@ use reqwest::{header, Client, Method, Request, Response, Url};
 use serde_json::Value;
 use std::{future::Future, time::Duration};
 
-const DATACITE: &str = "https://api.datacite.org/dois";
 const RDM: &str = "application/vnd.inveniordm.v1+json";
 const CAP: usize = 2 * 1024 * 1024;
 const FILES: [(&str, &str); 2] = [("pdf", "paper.pdf"), ("source", "source.zip")];
@@ -67,14 +66,7 @@ fn draft(work: &Value) -> Option<Value> {
     rdm::metadata::draft(work, &rdm::operation_key(work).ok()?).ok()
 }
 
-// verus-boundary 2d16879d4e8932dbad52cbfa08a2a0d8574903c0ec133e63c87a984c65e84157 Decode the member DOI to a canonical positive record number before constructing either URL.
-fn number(doi: &str, prefix: &str) -> Option<u64> {
-    let digits = doi.strip_prefix(prefix)?;
-    let id = digits.parse::<u64>().ok()?;
-    (id > 0 && digits == id.to_string()).then_some(id)
-}
-
-// verus-boundary 3658acc3b238f4842fad6dfa363d927d559ba35af3270bdd3f60617f44ddb129 Bind the public RDM publication, version PID, distinct parent and exact file inventory to the approved draft.
+// verus-boundary 2049359f8df6c70d36596b99314f889119f9d9b85d4ae52eb92abd68e456c375 Bind the public RDM publication, version PID, distinct parent and exact file inventory to the approved draft.
 fn same_record(r: &Value, expected: &Value, work: &Value, id: u64, doi: &str) -> bool {
     let Some(parent) = r["parent"]["id"].as_str() else {
         return false;
@@ -85,15 +77,11 @@ fn same_record(r: &Value, expected: &Value, work: &Value, id: u64, doi: &str) ->
     rdm::metadata::verify(r, expected, work, id, true).is_ok()
         && r["status"] == "published"
         && r["is_draft"] == false
-        && r["pids"]["doi"]["provider"] == "datacite"
         && r["pids"]["doi"]["identifier"] == doi
         && parent
             .parse::<u64>()
             .is_ok_and(|n| n > 0 && n != id && n.to_string() == parent)
         && work.get("parent_record").is_none_or(|p| p == parent)
-        && r["parent"]["pids"]
-            .get("doi")
-            .is_none_or(|pid| pid["identifier"] == format!("{}{parent}", super::registry(work).1))
         && files.len() == FILES.len()
         && FILES.iter().all(|&(kind, name)| {
             files.get(name).is_some_and(|item| {
@@ -102,72 +90,6 @@ fn same_record(r: &Value, expected: &Value, work: &Value, id: u64, doi: &str) ->
                     && item["size"].as_f64() == work[kind]["bytes"].as_f64()
             })
         })
-}
-
-// verus-boundary 62859b7cec9781500ace58723f2ada68a73c8036993902da25091c1e4885cc25 Compare a DataCite creator with the same ordered RDM person or organization, including any personal name parts.
-fn same_creator(c: &Value, approved: &Value) -> bool {
-    let p = &approved["person_or_org"];
-    if let Some(ids) = c.get("nameIdentifiers") {
-        let Some(ids) = ids.as_array() else {
-            return false;
-        };
-        for identifier in ids {
-            if identifier["nameIdentifierScheme"] == "ORCID" {
-                let Some(value) = identifier["nameIdentifier"].as_str() else {
-                    return false;
-                };
-                if p["identifiers"][0]["identifier"]
-                    != value.strip_prefix("https://orcid.org/").unwrap_or(value)
-                {
-                    return false;
-                }
-            }
-        }
-    }
-    if p["type"] == "organizational" {
-        return c["nameType"] == "Organizational"
-            && c["name"] == p["name"]
-            && c["familyName"].is_null()
-            && c["givenName"].is_null();
-    }
-    let (Some(family), Some(given)) = (p["family_name"].as_str(), p["given_name"].as_str()) else {
-        return false;
-    };
-    c["nameType"] == "Personal"
-        && (c["name"] == format!("{family}, {given}") || c["name"] == format!("{given} {family}"))
-        && c.get("givenName").is_none_or(|v| v == given)
-        && c.get("familyName").is_none_or(|v| v == family)
-}
-
-// verus-boundary 8102cee012419334f67ee86e6fecedbbc566270c478e725f5729a44a5c83a78f Decode the findable DataCite DOI, edition, title, parent relation and ordered creators for the same published record.
-fn same_registration(d: &Value, expected: &Value, doi: &str, parent: &str) -> bool {
-    let a = &d["data"]["attributes"];
-    let m = &expected["metadata"];
-    let (Some(actual), Some(approved)) = (a["creators"].as_array(), m["creators"].as_array())
-    else {
-        return false;
-    };
-    d["data"]["id"] == doi
-        && d["data"]["type"] == "dois"
-        && a["doi"] == doi
-        && a["state"] == "findable"
-        && a["version"] == m["version"]
-        && a["titles"][0]["title"] == m["title"]
-        && a["relatedIdentifiers"].as_array().is_some_and(|relations| {
-            let mut parents = relations
-                .iter()
-                .filter(|rel| rel["relationType"] == "IsVersionOf");
-            !relations
-                .iter()
-                .any(|rel| rel["relationType"] == "HasVersion")
-                && parents.next().is_some_and(|rel| {
-                    rel["relatedIdentifierType"] == "DOI"
-                        && rel["relatedIdentifier"] == format!("10.5281/zenodo.{parent}")
-                })
-                && parents.next().is_none()
-        })
-        && actual.len() == approved.len()
-        && actual.iter().zip(approved).all(|(c, p)| same_creator(c, p))
 }
 
 // verus-boundary 7f85ce232f2b9d28d5729505a209307fbc59d17c3f67c7b4274e7952131de44c Stream the fixed file into SHA-256 and compare its length and lowercase digest with the frozen descriptor.
@@ -187,31 +109,22 @@ async fn same_file(r: Response, descriptor: &Value) -> bool {
     descriptor["sha256"] == hash
 }
 
-// verus-boundary 1c7fdb08421bbb66c516e03ab4c96794127524c2e202308ccda6d29117194603 Verify a fixed deployment's public version and both files. Only production registers a findable DOI at DataCite.
+// verus-boundary 150d1b8578f5ac50cda3fe9e68f6a7a35716c9fe293e5e9a4bf15e0fc366f929 Check the Zenodo version record and both files at the configured origin.
 async fn verified_parent<F: Future<Output = Option<Response>>>(
+    origin: &str,
     work: &Value,
     doi: &str,
     send: impl Fn(Request) -> F,
 ) -> Option<String> {
-    let (base, prefix) = super::registry(work);
-    let id = number(doi, prefix)?;
+    let base = format!("{origin}/api/records");
+    let (prefix, id) = rdm::record(doi)?;
     let expected = draft(work)?;
     let record: Value = read(&send, Url::parse(&format!("{base}/{id}")).ok()?, RDM).await?;
     if !same_record(&record, &expected, work, id, doi) {
         return None;
     }
     let parent = record["parent"]["id"].as_str()?;
-    if prefix == "10.5281/zenodo." {
-        let d: Value = read(
-            &send,
-            Url::parse(&format!("{DATACITE}/{doi}")).ok()?,
-            "application/json",
-        )
-        .await?;
-        if !same_registration(&d, &expected, doi, parent) {
-            return None;
-        }
-    } else if record["parent"]["pids"]["doi"]["identifier"] != format!("{prefix}{parent}") {
+    if record["parent"]["pids"]["doi"]["identifier"] != format!("{prefix}/zenodo.{parent}") {
         return None;
     }
     for (kind, name) in FILES {
@@ -233,13 +146,15 @@ async fn verify_with<F: Future<Output = Option<Response>>>(
     doi: &str,
     send: impl Fn(Request) -> F,
 ) -> bool {
-    verified_parent(work, doi, send).await.is_some()
+    verified_parent("https://zenodo.org", work, doi, send)
+        .await
+        .is_some()
 }
 
-// verus-boundary 148d770bcf9e7ca37cbc1632c8730a311e4fde4b17101044b859ca0539b68d1e Keep the production and sandbox registries separate and return only the verified concept identifier.
-pub(super) async fn verified(work: &Value, doi: &str) -> Option<String> {
+// verus-boundary 5057865a666fc7bf36ede1b0afa55af1739f25b6a07b008e755d1bc4722053b4 Use the original publishing service to verify the version and concept identifier.
+pub(super) async fn verified(origin: &str, work: &Value, doi: &str) -> Option<String> {
     let client = client()?;
-    verified_parent(work, doi, |req| {
+    verified_parent(origin, work, doi, |req| {
         let client = &client;
         async move { client.execute(req).await.ok() }
     })

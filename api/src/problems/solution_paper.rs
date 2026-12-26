@@ -118,6 +118,8 @@ pub(super) struct PaperMetadata {
     doi: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     concept_doi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_origin: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -504,7 +506,7 @@ impl Reader<'_> {
         Ok(tex)
     }
 
-    // verus-boundary 16cf86813902e30c518c7d8234f4f390f771f0a3174ab4a5bb42f4aeb7f27a77 Read cached immutable bytes after version revalidation, or apply paper_manifest and inspect the downloaded ZIP and PDF on the blocking pool.
+    // verus-boundary f9aa7042d1af5aabf384e05efc4f660725bda828b51d98ed7689f7031a158c10 Read cached immutable bytes after version revalidation, or apply paper_manifest and inspect the downloaded ZIP and PDF on the blocking pool.
     async fn load(&self, cache: &Cache, requested: Option<&str>) -> Result<Paper> {
         let version = self.version(requested).await?;
         if let Some((_, paper)) = cache
@@ -562,6 +564,7 @@ impl Reader<'_> {
                     source_url: format!("{url}/source.zip"),
                     doi: None,
                     concept_doi: None,
+                    record_origin: None,
                 },
             })
         })
@@ -742,7 +745,7 @@ pub(crate) async fn github_paper(
     params(("problemId"=String,Path)),responses(
         (status=200,description="Verified paper metadata and download URLs for the latest published merge.",body=PaperMetadata),
         (status=404,description="No verified paper"),(status=503,description="Provider unavailable")))]
-// verus-boundary 8bbe095a3a32630b5c61fd5f5f32dbded7131876daac8bca032b4611e497b51e Serialize verified version metadata with the optional Mathesis DOI looked up by both artifact hashes.
+// verus-boundary 21114307c09f5473c83977626b3790a1713c7a2ad643de85a92771f5006be966 Serialize verified version metadata with the optional Mathesis DOI looked up by both artifact hashes.
 pub(super) async fn metadata(
     State(app): State<App>,
     Path(problem): Path<String>,
@@ -767,11 +770,19 @@ pub(super) async fn metadata(
     )
     .await
     {
-        Ok(Some((doi, concept))) => {
+        Ok(Some((doi, concept, service))) => {
             paper.concept_doi = concept;
+            paper.record_origin = service;
             Some(doi)
         }
-        Ok(None) if origin.repository.starts_with("lean4human-staging/") => None,
+        Ok(None)
+            if verified
+                .tex
+                .split(|&b| b == b'\n')
+                .any(|line| line.starts_with(crate::zenodo::release::MARKER.as_bytes())) =>
+        {
+            None
+        }
         Ok(None) => {
             proofs::solution_doi(&app.http, origin, &paper.pdf_sha256, &paper.source_sha256).await
         }

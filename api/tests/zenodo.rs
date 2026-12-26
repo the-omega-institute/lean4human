@@ -24,7 +24,7 @@ const ACCOUNT_PATH: &str = "/api/v1/account/zenodo-submissions";
 pub(super) fn approved(seed: u8) -> Receipt {
     let mut work = rdm::tests::work(seed);
     let problem = format!("L4H-20990101-00000{seed}-ABCD-SyntheticTest");
-    let repository = format!("lean4human-staging/{problem}");
+    let repository = format!("lean4human/{problem}");
     let key = proofs::PaperOrigin {
         problem: &problem,
         repository: &repository,

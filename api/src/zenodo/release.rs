@@ -2,7 +2,7 @@
 use super::*;
 
 const RELEASES: &str = "zenodoReleases";
-const MARKER: &str = "% Lean4Human-Zenodo-v1 ";
+pub(crate) const MARKER: &str = "% Lean4Human-Zenodo-v1 ";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

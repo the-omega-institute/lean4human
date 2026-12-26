@@ -7,12 +7,12 @@ use std::time::Duration;
 pub(super) const RDM: &str = "application/vnd.inveniordm.v1+json";
 pub(super) struct Client {
     http: blocking::Client,
-    base: &'static str,
+    base: String,
     bearer: header::HeaderValue,
 }
 impl Client {
-    // verus-boundary 9e39edfc5ecd8d964946f7f951fb0223060985158860ac4b2a9f18f45f8f0293 Construct a sensitive bearer header and blocking HTTPS-only client without proxies, redirects or automatic retries.
-    pub(super) fn new(token: &str, work: &Value) -> Result<Self> {
+    // verus-boundary 28d71c0ab8e48f97a4ab5d887bb0ab4bbc852f2bc8486faf0dbe1f57780a76e0 Construct a sensitive bearer header and blocking HTTPS-only client without proxies, redirects or automatic retries.
+    pub(super) fn new(token: &str, origin: &str) -> Result<Self> {
         ensure(
             !token.is_empty()
                 && token.len() <= 4096
@@ -36,7 +36,7 @@ impl Client {
         Ok(Self {
             http,
             bearer,
-            base: crate::zenodo::registry(work).0,
+            base: format!("{origin}/api/records"),
         })
     }
     // verus-boundary 59d7a6c556a1088dc1588ce6ed7976ccc03f7d9b2e01fbd0ab2abf67207d1494 Build a fixed-origin RDM request with content-specific media types and no token in the URL.

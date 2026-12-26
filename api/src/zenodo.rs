@@ -15,17 +15,6 @@ mod rdm;
 pub(crate) mod release;
 pub(crate) use grant::OAuth;
 pub(crate) use ledger::readback;
-// verus-boundary c99c8b2274da0abce25e592bd3be09da759804053f95acb16a5137694c7ca0ca Select a fixed service pair from the verified root repository, never a user-provided URL.
-pub(super) fn registry(w: &Value) -> (&'static str, &'static str) {
-    if w["repository"]
-        .as_str()
-        .is_some_and(|r| r.starts_with("lean4human-staging/"))
-    {
-        ("https://sandbox.zenodo.org/api/records", "10.5072/zenodo.")
-    } else {
-        ("https://zenodo.org/api/records", "10.5281/zenodo.")
-    }
-}
 
 const EDITIONS: &str = "zenodoEditions";
 const BATCHES: &str = "zenodoSubmissions";
@@ -145,16 +134,12 @@ impl Receipt {
         self.validate_material(app)
     }
 
-    // verus-boundary 70efae0cb8f348199ac5469b176bca44b1ba35face4c112b318960a0d8e2294c Decode the byline and apply zenodo_joint_authority and zenodo_edition before any grant lookup.
+    // verus-boundary 9afd4f225437cd884bb68c6650444a9aafd3b58e59211397122cc074bff438c6 Decode the byline and apply zenodo_joint_authority and zenodo_edition before any grant lookup.
     fn validate_material(&self, app: &App) -> Result<()> {
         let a = &self.approval;
         let w = &a.work;
         let problem = w["problem"].as_str().ok_or(INVALID)?;
-        let owner = match self.origin.as_str() {
-            "https://lean4human.org" => "lean4human",
-            "https://just-for-staging.lean4human.org" => "lean4human-staging",
-            _ => return Err(DENIED),
-        };
+        let owner = crate::provisioning::repository_owner();
         let rep = self.representative.as_ref();
         let standing = w["authorship"].get("joint_policy");
         if self.origin != site(app)?

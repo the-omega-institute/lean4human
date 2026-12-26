@@ -135,8 +135,7 @@ impl Transport for Mock {
                 self.draft["is_published"] = json!(true);
                 self.draft["is_draft"] = json!(false);
                 self.draft["status"] = json!("published");
-                self.draft["pids"] =
-                    json!({"doi":{"provider":"datacite","identifier":"10.5281/zenodo.42"}});
+                self.draft["pids"] = json!({"doi":{"identifier":"10.5281/zenodo.42"}});
                 self.draft.clone()
             }
             ("GET", "/42") => {
@@ -448,12 +447,11 @@ fn ambiguous_create_acknowledgement_is_read_only_on_replay() {
 }
 mod request_builder {
     use super::http::{Client, RDM};
-    use super::work;
     use reqwest::header;
     #[test]
     fn constructs_requests_offline_no_credentials_in_diagnostics_or_url() {
         let fake = "mock-only-1234";
-        let c = Client::new(fake, &work(1)).unwrap();
+        let c = Client::new(fake, "https://zenodo.org").unwrap();
         for (method, path, body, accept) in [
             ("POST", "", b"{}".as_slice(), RDM),
             (
@@ -494,7 +492,7 @@ mod request_builder {
             assert!(c.build("GET", path, &[]).is_err());
         }
         for t in ["", "x\r\ny", "a b"] {
-            assert!(Client::new(t, &work(1)).is_err())
+            assert!(Client::new(t, "https://zenodo.org").is_err())
         }
     }
 }
@@ -586,10 +584,21 @@ fn blocking_deposit_recovers_only_original_record_for_same_platform() {
             let w = work(1);
             let checks = std::cell::Cell::new(0);
             let mut call = |token, uploader| {
-                deposit(token, uploader, &w, b"pdf", b"zip", &mut ledger, &|_| {
-                    checks.set(checks.get() + 1);
-                    Ok(())
-                })
+                deposit(
+                    Access {
+                        origin: "https://zenodo.org",
+                        token,
+                    },
+                    uploader,
+                    &w,
+                    b"pdf",
+                    b"zip",
+                    &mut ledger,
+                    &|_| {
+                        checks.set(checks.get() + 1);
+                        Ok(())
+                    },
+                )
             };
             assert!(matches!(call("mock-first", "77"), Err(Error::Uncertain(_))));
             assert_eq!(calls.borrow().len(), 11);

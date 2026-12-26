@@ -104,7 +104,7 @@ pub(crate) fn draft(w: &Value, key: &str) -> Result<Value> {
     )
 }
 
-// verus-boundary 7fa7112f1e5876ce9b6aaaaa0521d92f9fe1de62104f38f7c05a9cb2020ab01c Normalize RDM's personal display names and compare registry metadata, access, version and optional PID against the draft.
+// verus-boundary 7565c0abd62ac5adff0bacff90b8131dd5acf8a37e028bfaca5ab2d68ab240e2 Normalize RDM's personal display names and compare registry metadata, access, version and optional PID against the draft.
 pub(crate) fn verify(
     r: &Value,
     expected: &Value,
@@ -118,8 +118,8 @@ pub(crate) fn verify(
     // publish an external DOI or accept an unrelated pre-reservation.
     if let Some(pid) = r["pids"].get("doi") {
         ensure(
-            pid["provider"] == "datacite"
-                && pid["identifier"] == format!("{}{id}", crate::zenodo::registry(work).1),
+            pid["provider"] != "external"
+                && record(text(&pid["identifier"])).is_some_and(|(_, n)| n == id),
             "unexpected DOI binding",
         )?;
     }
