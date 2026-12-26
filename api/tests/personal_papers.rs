@@ -137,6 +137,93 @@ impl MockIdentity {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_preferences_follow_the_signed_person_and_are_read_only() {
+    let upstream = MockIdentity::new().await;
+    let app = upstream.app().await;
+    let path = "/api/v1/account/paper-preferences";
+    let mut web = browser(&app, PERSON, None);
+    web.insert("x-chrono-expected-subject", PERSON.parse().unwrap());
+    let input = json!({"revision":0,"mode":"paper","authorName":"Ada","orcidSource":"manual","orcid":"0000-0002-1825-0097"});
+    let saved = expect(&app, M::PUT, path, &web, input.clone(), 200).await;
+    for header in ["authorization", IDENTITY_HEADER, DELEGATION_HEADER] {
+        let mut invalid = web.clone();
+        invalid.insert(header, "token".parse().unwrap());
+        expect(&app, M::GET, path, &invalid, Value::Null, 401).await;
+    }
+    let (status, h, value) = call(&app, M::GET, path, personal(PERSON), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h["cache-control"], "no-store");
+    assert_eq!(value, saved);
+    for service_account in [false, true] {
+        let (mut identity, _) = proof(PERSON);
+        identity["nyx_service_id"] = json!("registered");
+        identity["aud"] = json!("registered-portal");
+        identity["sa"] = json!(service_account);
+        let mut catalog = HeaderMap::new();
+        catalog.insert(IDENTITY_HEADER, signed(&identity).parse().unwrap());
+        if service_account {
+            expect(&app, M::GET, path, &catalog, Value::Null, 403).await;
+        } else {
+            assert_eq!(
+                expect(&app, M::GET, path, &catalog, Value::Null, 200).await,
+                saved
+            );
+        }
+    }
+    expect(&app, M::PUT, path, &personal(PERSON), input, 401).await;
+    let mut changed = personal(PERSON);
+    changed.insert("x-chrono-expected-subject", PERSON.parse().unwrap());
+    expect(&app, M::GET, path, &changed, Value::Null, 409).await;
+    let mut incomplete = personal(PERSON);
+    incomplete.remove(DELEGATION_HEADER);
+    expect(&app, M::GET, path, &incomplete, Value::Null, 401).await;
+    upstream.profile.lock().unwrap()["id"] = json!(OTHER);
+    expect(&app, M::GET, path, &personal(PERSON), Value::Null, 403).await;
+    assert_eq!(
+        expect(&app, M::GET, path, &personal(OTHER), Value::Null, 200).await,
+        json!({"revision":0,"mode":"doi","authorName":"","orcidSource":"none","orcid":null})
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_preferences_resolve_the_current_binding_and_reject_corrupt_storage() {
+    let upstream = MockIdentity::new().await;
+    let app = upstream.app().await;
+    let path = "/api/v1/account/paper-preferences";
+    let key = crate::auth::account_key(ISSUER, PERSON);
+    let bindings = app.store.durable_collection("orcidBindings");
+    let id = "0000-0001-5109-3700";
+    bindings
+        .insert_one(doc! {"_id":&key, "orcid":id, "linkedAt":DateTime::now(), "reward":17})
+        .await
+        .unwrap();
+    let mut web = browser(&app, PERSON, None);
+    web.insert("x-chrono-expected-subject", PERSON.parse().unwrap());
+    let linked =
+        json!({"revision":0,"mode":"lean","authorName":"林","orcidSource":"linked","orcid":null});
+    let mut saved = expect(&app, M::PUT, path, &web, linked, 200).await;
+    assert_eq!(saved["orcid"], id);
+    let read = async || expect(&app, M::GET, path, &personal(PERSON), Value::Null, 200).await;
+    assert_eq!(read().await, saved);
+    bindings.delete_one(doc! {"_id":&key}).await.unwrap();
+    saved["orcid"] = Value::Null;
+    assert_eq!(read().await, saved);
+    app.store
+        .durable_collection("paperPreferences")
+        .update_one(doc! {"_id":key}, doc! {"$set":{"revision":0}})
+        .await
+        .unwrap();
+    assert_eq!(
+        expect(&app, M::GET, path, &personal(PERSON), Value::Null, 503).await["error"],
+        "invalid_paper_preferences"
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn research_identity_only_uses_the_verified_accounts_name() {
     use crate::auth::research_identity;
     let upstream = MockIdentity::new().await;

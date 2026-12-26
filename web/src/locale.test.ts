@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { buildGoalPrompt } from './agentPrompt.ts'
 import { readdirSync, readFileSync } from 'node:fs'
 import { contributorHref, formatEventTime, languageLocation, isPortalPath, organizationHref, pageHref, paperContributorHref, parseContributorId, portalPages, resolveRoute, transparencyHref, validGitHubId } from './locale.ts'
-import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, originByline, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
+import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, originByline, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, supplementPrompt, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail, ProofInscription } from './problems.ts'
@@ -494,102 +494,60 @@ test('the copied prompt uses the selected language for every field and preserves
   }
 })
 
-test('the staging portal cannot request a public paper on a mirrored production PR', () => {
-  for (const copy of [zhProblems, enProblems]) {
-    const home = catalog(copy === zhProblems ? 'zh' : 'en', 'home.json')
-    const url = 'https://github.com/lean4human/' + problem.problemId
-    const mirror: ProblemDetail = {
-      ...problem, status: 'disproved', repository: { ...problem.repository, url },
-      acceptedSolution: {
-        githubId: '42', login: 'ada', pullRequestNumber: '2', mergeSha: 'c'.repeat(40),
-        pullRequestUrl: url + '/pull/2', mergeUrl: url + '/commit/' + 'c'.repeat(40),
-      },
-    }
-    const render = (origin: string) => buildGoalPrompt(contributionPrompt(mirror, copy, {mode: 'doi', authorName: 'Private Byline'}, origin), home).text
-    assert.match(render('https://lean4human.org'), /lean4human-pr-paper/)
-    for (const origin of ['https://just-for-staging.lean4human.org', 'https://lean4human-lean4human-staging.apps.nyxid.ai']) {
-      assert.doesNotMatch(render(origin), /lean4human-pr-paper|\/pull\/2|paper\/note\.tex|solution-paper-|Private Byline/)
-    }
-  }
-})
-
-test('the default paper and DOI stay bound to one solution, including a disproof', () => {
-  const url = 'https://github.com/lean4human-staging/' + problem.problemId
-  const topic = { ...problem, repository: { ...problem.repository, url,
-    sourceUrl: url + '/blob/' + problem.target.baselineSha + '/' + problem.target.sourcePath,
-  } }
+test('new and accepted topics copy only the original proof task in either language', () => {
+  const url = 'https://github.com/lean4human/' + problem.problemId
+  const repository = { ...problem.repository, url, sourceUrl: url + '/blob/' + problem.target.baselineSha + '/Statement.lean' }
   const accepted = {
     githubId: '42', login: 'solver', pullRequestNumber: '37', mergeSha: 'e'.repeat(40),
     pullRequestUrl: url + '/pull/37', mergeUrl: url + '/commit/' + 'e'.repeat(40),
   }
   for (const copy of [enProblems, zhProblems]) {
     const home = catalog(copy === zhProblems ? 'zh' : 'en', 'home.json')
-    const render = (p: ProblemDetail, paper?: boolean) =>
-      buildGoalPrompt(contributionPrompt(p, copy, paper === undefined ? undefined : { mode: paper ? 'doi' : 'lean' }, 'https://staging.example'), home).text
-    const together = render(topic, true)
-    assert.equal(together, render(topic))
-    assert.notEqual(render(topic, false), render(topic))
-    assert.doesNotMatch(render(topic, false), /paper\/note\.tex|lean4human-pr-paper/)
-    assert.match(together, /lean4human-prove.*mode=auto/)
-    const written: ProblemDetail = { ...topic, tags: [{ category: 'form', key: 'proved-in-source', en: 'Proved in source', zh: '原文已证' }] }
-    assert.match(render(written, true), /lean4human-prove.*mode=formalize/)
-    assert.match(render(written, false), /lean4human-prove.*mode=auto/)
-    const packageRoot = together.match(/https:\/\/github\.com\/the-omega-institute\/lean4human-agent-skills\/blob\/[0-9a-f]{40}\/skills\//)?.[0]
-    assert.ok(packageRoot && together.includes(packageRoot + 'lean4human-prove/SKILL.md#submit-a-topic-paper'))
-    assert.match(together, /同一(?:个)?(?:解答)? PR|same (?:solution )?PR/i)
-    assert.ok(together.includes(problem.target.digest))
-    assert.ok(together.includes(topic.repository.url))
-    assert.doesNotMatch(together, /undefined|\{\w+\}|lean4human-paper-submit/)
-    for (const status of ['proved', 'disproved'] as const) {
-      const solved = { ...topic, status, acceptedSolution: accepted }
-      const note = render(solved, true)
-      assert.match(render(solved, false), /mode=update/)
-      assert.equal(render(solved), note)
-      const paperOnly = buildGoalPrompt(contributionPrompt(solved, copy, { mode: 'paper', authorName: 'Li 李', orcidSource: 'none', orcid: null }, 'https://staging.example'), home).text
-      assert.ok(paperOnly.includes('Li 李'))
-      assert.ok(paperOnly.includes(packageRoot + 'lean4human-pr-paper/SKILL.md'))
-      assert.doesNotMatch(paperOnly, /lean4human-paper-archive|mode=preview|mode=submit/)
-      assert.doesNotMatch(note, /mode=update|mode=auto|lean4human-paper-submit|undefined|\{\w+\}/)
-      for (const value of [problem.problemId, problem.target.digest, accepted.pullRequestUrl, accepted.mergeUrl, '@solver']) {
-        assert.ok(note.includes(value), value)
-      }
-      assert.ok(note.split('\n').some(line => line === 'https://staging.example/api/v1/problems/' + problem.problemId))
-      assert.match(note, /lean4human-pr-paper.*problem=L4H-/)
-      assert.match(note, /同一题仓.*另开.*PR|new PR.*same (?:topic |problem )?repository/i)
-      assert.match(note, /只(?:提交|改动) paper\/note\.tex|only paper\/note\.tex/i)
-      assert.match(note, /不修改证明|(?:do not change|leave).*proof/i)
-      assert.match(note, /首解作者.*写权限|first (?:accepted )?sol(?:ution author|ver).*write access/i)
-      assert.doesNotMatch(note, /公开回复|不另开|public reply|post .*original PR/i)
-      for (const prompt of [together, render(written, true), note]) {
-        assert.doesNotMatch(prompt, /用户自己选定本题并求解|user who chose this problem and worked out the solution/i)
-        assert.match(prompt, /选题和求解分开|selection and solving separately/i)
-        assert.match(prompt, /用户使用 Agent|user used agents/i)
-        assert.doesNotMatch(prompt, /算力|计算资源|AI compute|comput(?:ing|ational) resources/i)
-        assert.match(prompt, /不重复询问|without asking again/i)
-        assert.match(prompt, /docs\/layer-mathesis\/manuscript\/note\.tex/)
-        assert.ok(prompt.includes(home.agentTaskTerms))
-        assert.match(prompt, /不接受.*退出|decline.*exit/i)
-        assert.doesNotMatch(prompt, /委托|commissioning|自主选题|autonomous problem selection/i)
-        assert.match(prompt, /第一作者|first author/i)
-        assert.ok(prompt.includes(topic.repository.sourceUrl))
-        assert.match(prompt, /paper\/note\.tex/)
-        assert.match(prompt, /GitHub.*完整文件|full file.*GitHub/i)
-        assert.match(prompt, /Zenodo.*另行授权|Zenodo.*separate authorization/i)
-        assert.ok(prompt.includes(packageRoot + 'lean4human-pr-paper/SKILL.md'))
-        assert.ok(prompt.includes(packageRoot + 'lean4human-paper-archive/SKILL.md'))
-        assert.doesNotMatch(prompt, /\.agents\/skills\//)
-        assert.match(prompt, /mode=preview/)
-        assert.doesNotMatch(prompt, /mode=submit/)
-        assert.match(prompt, /solution-paper-.*paper\.pdf.*source\.zip.*manifest\.json/)
-      }
-      assert.doesNotMatch(note, /lean4human-prove/)
-      const beforeAcceptance = render({ ...topic, status }, true)
-      assert.match(beforeAcceptance, /lean4human-prove.*mode=auto/)
-      assert.match(beforeAcceptance, /paper\/note\.tex/)
-      assert.doesNotMatch(beforeAcceptance, /\/pull\/37|mode=update/)
+    for (const status of ['unproved', 'proved', 'disproved'] as const) {
+      const update = status !== 'unproved'
+      const task = contributionPrompt({ ...problem, repository, status, acceptedSolution: update ? accepted : null }, copy)
+      const header = home.agentGoal.replace('{skill}', 'lean4human-prove (mode=' + (update ? 'update' : 'auto') + ')')
+        .replace('{goal}', update ? home.agentGoal_update : home.agentGoal_target)
+      const fields = copy.promptFields.replace('{problemId}', problem.problemId).replace('{repository}', url)
+        .replace('{targetId}', problem.target.id).replace('{baselineSha}', problem.target.baselineSha)
+        .replace('{sourceUrl}', repository.sourceUrl).replace('{sourcePath}', 'Statement.lean').replace('{proofPath}', 'Proof.lean')
+      const details = update ? fields + '\n\n' + copy.updatePrompt.replace('{author}', '@solver').replace('{mergeUrl}', accepted.mergeUrl) : fields
+      const expected = ['/goal ' + header, details, home.agentUpdates, 'https://github.com/the-omega-institute/lean4human-agent-skills'].join('\n')
+      assert.equal(buildGoalPrompt(task, home).text, expected)
     }
-    const inconsistent = { ...topic, acceptedSolution: accepted }
-    assert.equal(render(inconsistent, false), render(inconsistent))
+  }
+})
+
+test('a separate supplement requires an accepted solution on the same site and includes only public evidence', () => {
+  const url = 'https://github.com/lean4human-staging/' + problem.problemId
+  const topic = { ...problem, repository: { ...problem.repository, url,
+    sourceUrl: url + '/blob/' + problem.target.baselineSha + '/' + problem.target.sourcePath,
+  } }
+  const acceptedSolution = {
+    githubId: '42', login: 'solver', pullRequestNumber: '37', mergeSha: 'e'.repeat(40),
+    pullRequestUrl: url + '/pull/37', mergeUrl: url + '/commit/' + 'e'.repeat(40),
+  }
+  const origin = 'https://just-for-staging.lean4human.org'
+  for (const copy of [enProblems, zhProblems]) {
+    const home = catalog(copy === zhProblems ? 'zh' : 'en', 'home.json')
+    assert.equal(supplementPrompt(topic, copy, origin), undefined)
+    assert.equal(supplementPrompt({ ...topic, acceptedSolution }, copy, origin), undefined)
+    for (const status of ['proved', 'disproved'] as const) {
+      const solved = { ...topic, status, acceptedSolution }
+      assert.equal(supplementPrompt(solved, copy, 'https://lean4human.org'), undefined)
+      const task = supplementPrompt(solved, copy, origin)
+      assert.ok(task)
+      const { text, source } = buildGoalPrompt(task, home)
+      assert.equal(source, 'https://github.com/the-omega-institute/lean4human-agent-skills')
+      assert.match(text, /lean4human-pr-paper.*problem=L4H-/)
+      for (const value of [topic.problemId, topic.target.digest, topic.repository.sourceUrl,
+        acceptedSolution.pullRequestUrl, acceptedSolution.mergeUrl, '@solver', home.agentUpdates]) {
+        assert.ok(text.includes(value), value)
+      }
+      assert.ok(text.split('\n').includes(origin + '/api/v1/problems/' + topic.problemId))
+      assert.match(text, /只提交 paper\/note\.tex|only paper\/note\.tex/i)
+      assert.doesNotMatch(text, /mode=|lean4human-prove|authorship=|authorName|orcid|lean4human-paper-archive/i)
+    }
   }
 })
 

@@ -1,6 +1,7 @@
 //! Private defaults for a single problem. A mode is never publication consent.
 use super::*;
 use crate::auth_policy::{self as policy, OrcidSource};
+use axum::http::Method;
 use mongodb::bson::{self, doc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -61,19 +62,23 @@ fn normalize(value: &mut PaperPreferences) -> Result<bool> {
     Ok(lookup)
 }
 
-/// Read private settings. Missing preferences default to doi with an empty byline.
-#[utoipa::path(get, path="/api/v1/account/paper-preferences", operation_id="getPaperPreferences", security(("BrowserSession"=[])),
-    params(("X-Chrono-Expected-Subject" = Option<String>, Header, description = "Percent-encoded account subject")),
+/// Read the current person's preferences. Missing settings default to doi with an empty byline.
+///
+/// Use a browser session or signed NyxID person identity. Personal custom connections
+/// require a matching account:read delegation. Preferences never grant publication rights.
+#[utoipa::path(get, path="/api/v1/account/paper-preferences", operation_id="getPaperPreferences", security(("NyxIDProxy"=[]),("BrowserSession"=[])),
+    params(("X-Chrono-Expected-Subject" = Option<String>, Header, description = "Browser only. Percent-encoded account subject. Omit for NyxID.")),
     responses((status=200, description="Current account's preferences", body=PaperPreferences),
-        (status=401, description="Browser sign-in required"), (status=409, description="Account changed"),
-        (status=503, description="Preferences or binding unavailable")))]
-// verus-boundary 02a6c2c47ad9d53ca9849b9cababff42f57369ec52d3717a7bb1632bd7092198 Read one issuer-scoped MongoDB document, validate its fields and fetch a linked iD only from the authenticated account receipt.
+        (status=401, description="Missing or invalid identity"), (status=403, description="Person or connection denied"),
+        (status=409, description="Account changed or browser subject header sent via proxy"),
+        (status=503, description="Identity, preferences or binding unavailable")))]
+// verus-boundary 39cb9ee4280b2d635406c7f2a666a577aa9902fec2fa657a776d0f04893ef18a Use the issuer and subject authenticated by paper_principal to read the MongoDB preferences and any linked iD for that same account.
 pub(crate) async fn read(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> Result<Json<PaperPreferences>> {
-    let (_, session) = orcid::browser_session(&app, &headers)?;
-    let key = auth::account_key(&session.issuer, &session.subject);
+    let (issuer, subject, _) = auth::paper_principal(&app, &headers, &Method::GET, false).await?;
+    let key = auth::account_key(&issuer, &subject);
     let Some(mut doc) = app
         .store
         .durable_collection(COLLECTION)

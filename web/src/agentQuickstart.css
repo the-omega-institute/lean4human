@@ -59,30 +59,8 @@
 .agent-modes button:hover { color: var(--fg); }
 .agent-modes button[aria-pressed='true'] { color: var(--text-accent); border-color: var(--accent); }
 .agent-command-hint { margin-top: 12px; color: var(--muted); font-size: .8125rem; line-height: 1.6; }
-.agent-paper-option {
-  display: flex;
-  align-items: start;
-  gap: 9px;
-  margin-block: 12px;
-  font-size: .875rem;
-  font-weight: 600;
-  line-height: 1.5;
-  cursor: pointer;
-}
-.agent-paper-option input { flex: none; margin: .2em 0 0; width: 16px; height: 16px; accent-color: var(--accent); }
-.agent-paper-option small { display: block; color: var(--muted); font-size: .8125rem; font-weight: 400; }
-.agent-authorship { min-width: 0; margin: 16px 0 12px; padding: 0; border: 0; font-size: .875rem; }
-.agent-authorship legend { padding: 0; font-weight: 600; }
-.agent-authorship label { display: inline-flex; align-items: center; gap: 7px; padding: 8px 16px 8px 0; cursor: pointer; }
-.agent-authorship input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
-.agent-authorship p { margin: 0; color: var(--muted); font-size: .8125rem; line-height: 1.6; }
-.agent-byline, .agent-settings-warning { color: var(--muted); font-size: .8125rem; line-height: 1.6; }
-.agent-byline { display: flex; flex-wrap: wrap; gap: 4px 14px; overflow-wrap: anywhere; }
-.agent-byline a, .agent-settings-warning button { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
-.agent-settings-warning button { background: none; border: 0; padding: 0; }
 .agent-workspace .skill-invocation { margin-top: 8px; }
 .agent-workspace .skill-invocation pre { font-size: .8125rem; }
-.agent-authorship a { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
 .agent-workspace .skill-invocation-actions { margin-top: 10px; }
 .research-sessions {
   grid-column: 1 / -1;
