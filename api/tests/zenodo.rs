@@ -1,0 +1,353 @@
+use super::*;
+use crate::auth::tests::{browser, defaults, settings};
+use crate::test_http::expect;
+use axum::http::Method;
+
+#[tokio::test]
+async fn platform_only_no_browser_authorization() {
+    let app = Application::new(defaults(), &settings()).await.unwrap();
+    let h = browser(&app, "ada", None);
+    for path in ["/api/openapi.json", "/api/nyxid/openapi.json"] {
+        let spec = expect(&app, Method::GET, path, &h, Value::Null, 200).await;
+        let paths = &spec["paths"];
+        assert!(paths.get("/api/auth/zenodo/start").is_none());
+        assert!(paths.get("/api/auth/zenodo/callback").is_none());
+        assert!(paths["/api/v1/account/zenodo-submissions"]["post"].is_object());
+        assert!(paths["/api/v1/account/zenodo-submissions"]["get"].is_object());
+    }
+}
+
+use crate::auth::tests::mongo_fixture;
+const ORIGIN: &str = "https://just-for-staging.lean4human.org";
+const ACCOUNT_PATH: &str = "/api/v1/account/zenodo-submissions";
+
+pub(super) fn approved(seed: u8) -> Receipt {
+    let mut work = rdm::tests::work(seed);
+    let problem = format!("L4H-20990101-00000{seed}-ABCD-SyntheticTest");
+    let repository = format!("lean4human/{problem}");
+    let key = proofs::PaperOrigin {
+        problem: &problem,
+        repository: &repository,
+        id: 42,
+        target: &"f".repeat(64),
+        proof: &"b".repeat(40),
+        commit: &"c".repeat(40),
+        tex: &"e".repeat(64),
+    }
+    .work()
+    .unwrap();
+    let mut fields = json!({"problem":problem,"work":key,"repository":repository,"repository_id":"42",
+        "target_sha256":"f".repeat(64),"proof_sha":"b".repeat(40),"first_merge":"d".repeat(40),
+        "commit":"c".repeat(40),"tex_sha256":format!("{seed:064x}"),
+        "first_github_id":"456","prior_publication_checked":true,
+        "authorize_publication":true,"authorize_zenodo":true});
+    work.as_object_mut()
+        .unwrap()
+        .append(fields.as_object_mut().unwrap());
+    work["authorship"]["corresponding_author"] = json!(0);
+    work["authorship"]["ai_use"] = json!("Used a test agent to prepare the manuscript");
+    work["authorship"]["contributions"] =
+        json!(["Developed the lemma", "Checked the construction"]);
+    Receipt {
+        origin: ORIGIN.to_owned(),
+        representative: Some(auth::account_key("https://issuer.test", "representative")),
+        approval: BoundApproval {
+            account: auth::account_key("https://issuer.test", "ada"),
+            uploader: "77".into(),
+            evidence: "d".repeat(64),
+            work,
+        },
+    }
+}
+
+async fn seed_edition(app: &App, r: &Receipt) -> String {
+    let id = r.id();
+    app.store
+        .durable_collection(EDITIONS)
+        .insert_one(doc! {"_id":&id,"receipt":bson::serialize_to_document(r).unwrap()})
+        .await
+        .unwrap();
+    id
+}
+pub(super) fn env_with_representative(mut env: Settings) -> Settings {
+    env.insert("PUBLIC_BASE_URL".into(), ORIGIN.into());
+    env.insert(
+        "ZENODO_REPRESENTATIVES".into(),
+        approved(1).representative.unwrap(),
+    );
+    env
+}
+
+#[tokio::test]
+async fn reject_self_approval_cross_site_and_missing_credit() {
+    let a = Application::new(defaults(), &env_with_representative(settings()))
+        .await
+        .unwrap();
+    let valid = approved(1);
+    valid.validate(&a).unwrap();
+    let mut r = valid.clone();
+    r.approval.account = r.representative.clone().unwrap();
+    assert!(r.validate(&a).is_err());
+    let mut r = valid.clone();
+    r.approval.work["repository"] = json!("lean4human/Other");
+    assert!(r.validate(&a).is_err());
+    for field in [
+        "ai_use",
+        "authors_approved",
+        "contributions",
+        "company_approval",
+        "track",
+    ] {
+        let mut r = valid.clone();
+        r.approval.work["authorship"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(r.validate(&a).is_err(), "{field}");
+    }
+    let mut r = valid.clone();
+    r.approval.work["authorize_zenodo"] = json!(false);
+    assert!(r.validate(&a).is_err());
+    let mut r = valid.clone();
+    r.approval
+        .work
+        .as_object_mut()
+        .unwrap()
+        .remove("first_github_id");
+    assert!(r.validate(&a).is_err());
+    let unconfigured = Application::new(defaults(), &settings()).await.unwrap();
+    assert!(valid.validate(&unconfigured).is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn two_accounts_cross_replica_scope_and_withdrawal() {
+    let (env, db) = mongo_fixture().await;
+    let mut env = env;
+    env.insert("PUBLIC_BASE_URL".into(), ORIGIN.into());
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let b = Application::new(defaults(), &env).await.unwrap();
+    let one = agent_edition(1);
+    let owner = one.approval.account.clone();
+    let first = seed_edition(&a, &one).await;
+    let second = seed_edition(&a, &agent_edition(2)).await;
+    let ids = vec![first.clone(), second.clone()];
+    for bad in [
+        vec![],
+        vec![first.clone(), first.clone()],
+        vec!["a".repeat(64)],
+        vec!["$bad".to_string()],
+    ] {
+        assert!(accept(&a, owner.clone(), bad).await.is_err());
+    }
+    assert!(accept(
+        &b,
+        auth::account_key("https://issuer.test", "eve"),
+        ids.clone()
+    )
+    .await
+    .is_err());
+    let start = std::time::Instant::now();
+    let (left, right) = tokio::join!(
+        accept(&a, owner.clone(), ids.clone()),
+        accept(&b, owner.clone(), ids.clone())
+    );
+    let batch = left.unwrap();
+    assert_eq!(batch, right.unwrap());
+    let initial = start.elapsed();
+    let start = std::time::Instant::now();
+    assert_eq!(batch, accept(&a, owner.clone(), ids.clone()).await.unwrap());
+    println!(
+        "two-edition concurrent={initial:?} duplicate={:?}",
+        start.elapsed()
+    );
+    assert!(
+        accept(&a, owner.clone(), vec![second.clone(), first.clone()])
+            .await
+            .is_err()
+    );
+    assert!(accept(&a, owner.clone(), vec![first.clone()])
+        .await
+        .is_err());
+    let third = seed_edition(&b, &agent_edition(3)).await;
+    assert!(
+        accept(&a, owner.clone(), vec![first.clone(), third.clone()])
+            .await
+            .is_err()
+    );
+    let col = a.store.durable_collection(EDITIONS);
+    col.update_one(doc! {"_id":&second}, doc! {"$set":{"revoked":true}})
+        .await
+        .unwrap();
+    assert!(!receipt(&b, &second, &owner).await.unwrap().1);
+    let request = b
+        .store
+        .durable_collection(BATCHES)
+        .clone_with_type::<Submission>()
+        .find_one(doc! {"_id":&batch})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(request.valid());
+    assert_eq!(request.editions, ids);
+    assert!(ledger::publish(&b, &request, &second).await.is_err());
+    assert!(b
+        .store
+        .durable_collection("zenodoDeposits")
+        .find_one(doc! {})
+        .await
+        .unwrap()
+        .is_none());
+    let mut h = browser(&a, "ada", None);
+    h.insert("x-chrono-expected-subject", "ada".parse().unwrap());
+    let response = expect(&a, Method::GET, ACCOUNT_PATH, &h, Value::Null, 200).await;
+    assert_eq!(response["batches"][0]["batch"], batch);
+    assert_eq!(response["batches"][0]["items"].as_array().unwrap().len(), 2);
+    assert!(!response.to_string().contains(&first));
+    let other = expect(
+        &b,
+        Method::GET,
+        ACCOUNT_PATH,
+        &browser(&b, "eve", None),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(other, json!({"batches":[]}));
+    col.update_one(
+        doc! {"_id":&first},
+        doc! {"$set":{"receipt.approval.work.title":"altered"}},
+    )
+    .await
+    .unwrap();
+    assert!(receipt(&a, &first, &owner).await.is_err());
+    assert!(accept(&b, owner, vec![third]).await.is_ok());
+    db.drop().await.unwrap();
+}
+#[tokio::test]
+async fn agent_registers_own_edition_without_a_representative() {
+    for path in ["/api/openapi.json", "/api/nyxid/openapi.json"] {
+        let app = Application::new(defaults(), &settings()).await.unwrap();
+        let spec = expect(
+            &app,
+            Method::GET,
+            path,
+            &browser(&app, "ada", None),
+            Value::Null,
+            200,
+        )
+        .await;
+        let schema = &spec["components"]["schemas"]["Approval"];
+        assert!(schema["properties"].get("account").is_none());
+        assert!(schema["properties"].get("uploader").is_none());
+    }
+    let item = approved(1);
+    let mut work = item.approval.work;
+    work["authorship"]
+        .as_object_mut()
+        .unwrap()
+        .remove("company_approval");
+    let input = json!({"evidence":"d".repeat(64),"work":work});
+    assert!(serde_json::from_value::<Approval>(input.clone()).is_ok());
+    for key in [
+        "account",
+        "uploader",
+        "representative",
+        "company_approval",
+        "joint_policy",
+    ] {
+        let mut spoofed = input.clone();
+        spoofed[key] = json!("42");
+        assert!(serde_json::from_value::<Approval>(spoofed).is_err());
+    }
+}
+
+fn agent_edition(seed: u8) -> Receipt {
+    let BoundApproval {
+        account,
+        uploader,
+        evidence,
+        mut work,
+    } = approved(seed).approval;
+    work["authorship"]
+        .as_object_mut()
+        .unwrap()
+        .remove("company_approval");
+    work.as_object_mut()
+        .unwrap()
+        .remove("prior_publication_checked");
+    let mut receipt = Receipt::agent(ORIGIN, account, Approval { evidence, work }).unwrap();
+    receipt.approval.uploader = uploader;
+    receipt
+}
+
+#[tokio::test]
+async fn standing_authority_is_server_bound_and_does_not_supply_rights() {
+    let mut env = settings();
+    env.insert("PUBLIC_BASE_URL".into(), ORIGIN.into());
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let r = agent_edition(1);
+    r.validate(&a).unwrap();
+    assert_ne!(r.id(), approved(1).id());
+    assert!(approved(1).validate(&a).is_err());
+    assert!(json!(r).get("representative").is_none());
+    assert!(r.approval.work["authorship"]
+        .get("company_approval")
+        .is_none());
+    let mut other = r.clone();
+    other.origin = "https://lean4human.org".into();
+    assert!(other.validate(&a).is_err());
+    for key in [
+        "company_approval",
+        "joint_policy",
+        "account",
+        "representative",
+        "uploader",
+        "archive_doi",
+    ] {
+        let mut work = r.approval.work.clone();
+        work["authorship"]
+            .as_object_mut()
+            .unwrap()
+            .remove("joint_policy");
+        work["authorship"][key] = json!("a".repeat(40));
+        assert!(Receipt::agent(
+            ORIGIN,
+            r.approval.account.clone(),
+            Approval {
+                work,
+                evidence: r.approval.evidence.clone()
+            }
+        )
+        .is_err());
+    }
+    for (path, value) in [
+        ("/authorship/track", json!("individual")),
+        ("/authorship/authors_approved", json!(false)),
+        ("/authorship/ai_use", json!("")),
+        ("/authorship/contributions/1", json!(" ")),
+        ("/authorship/joint_policy", json!("unknown")),
+        ("/authorize_publication", json!(false)),
+        ("/authorize_zenodo", json!(false)),
+    ] {
+        let mut bad = r.clone();
+        *bad.approval.work.pointer_mut(path).unwrap() = value;
+        assert!(bad.validate(&a).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn files_only_and_invalid_release_declarations_never_authorize_deposit() {
+    let mut w = json!({});
+    assert!(!release::byline(&mut w, b"\\end{document}").unwrap());
+    let marker = "% Lean4Human-Zenodo-v1 ";
+    let mut note = json!({"title":"Test","abstract":"Test","authors":[{"given":"Alex","family":"Example","contribution":"proof"}],"project_contribution":"research","ai_use":"none"});
+    let row = format!("{marker}{note}");
+    assert!(release::byline(&mut w, format!("{row}\n{row}").as_bytes()).is_err());
+    note["authors"][0]["orcid"] = json!("0000-0002-1825-0098");
+    assert!(release::byline(&mut w, format!("{marker}{note}").as_bytes()).is_err());
+    note["authors"][0].as_object_mut().unwrap().remove("orcid");
+    note["url"] = json!("https://example.invalid");
+    assert!(release::byline(&mut w, format!("{marker}{note}").as_bytes()).is_err());
+    assert_eq!(w, json!({}));
+}

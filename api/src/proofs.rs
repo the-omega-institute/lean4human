@@ -22,6 +22,7 @@ pub(crate) use acceptance::recover_accepted_solutions;
 pub(crate) use policy::{evidence_id, pinned_registry, Checker, EvidenceId};
 pub(crate) use policy::{retry_problem_input, source_review_head, SourceReviewHead};
 mod receipt;
+pub(crate) use receipt::{solution_doi, staging_byline, PaperOrigin};
 pub(crate) mod recheck;
 pub(crate) mod recheck_policy;
 
@@ -562,7 +563,7 @@ fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result
     hmac::verify(key, body, &signature).map_err(|_| BAD_SIGNATURE)
 }
 
-// verus-boundary e2d332da81f32daecaedd3a509e4fc22418638bbda493c51ff2dc2fd9cac0e9b Verifies the GitHub HMAC and passes workflow observations to source_review_wakeup and problem_input_wakeup before durable intake.
+// verus-boundary 94c8b34b5b53930e4da2df2059fa662163314c194f0f0c611fe235aaaf6f00bc Verifies the GitHub HMAC and passes workflow observations to source_review_wakeup and problem_input_wakeup before durable intake.
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     let received = std::time::Instant::now();
     if body.len() > MAX_WORKFLOW_BODY {
@@ -727,6 +728,28 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         if registration.installation_id != installation.id.to_string() {
             return Ok(StatusCode::NO_CONTENT);
         }
+    }
+    if run.path.as_deref() == Some(crate::problems::solution_paper::RELEASE_PATH) {
+        let commit = run.head_sha.as_deref().unwrap_or("");
+        if !crate::auth_policy::zenodo_release(
+            successful,
+            run.event.as_deref() == Some("push"),
+            run.head_branch.as_deref() == Some("main"),
+            head_repository == Some(repository_id),
+            commit.len() == 40 && sha(commit),
+        ) {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        receipt_storage(crate::zenodo::release::received(
+            &app,
+            &registration.problem_id,
+            repository_id,
+            commit,
+            run.id,
+            run.run_attempt,
+        ))
+        .await??;
+        return Ok(StatusCode::ACCEPTED);
     }
     let url = registered_repository_url(&problem)?;
     let attempt = receipt::Attempt {
@@ -1587,7 +1610,7 @@ async fn process(
     Ok(outcome)
 }
 
-// verus-boundary 7d5c5b023e9db20ea2f7b44e914ca9295516164dca329cc036513b270d63a58e Persists verified MongoDB evidence, notifies public statistics after a first durable decision, and delivers the resolved ID to Kameo.
+// verus-boundary 77c8d7078f402c58e70203306545de37f0dd0f12be9ac31d2ee66ecfa97c57d7 Persists verified MongoDB evidence, notifies public statistics after a first durable decision, and delivers the resolved ID to Kameo.
 async fn publish_receipt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1596,13 +1619,28 @@ async fn publish_receipt(
     let raw = citation.get_str("verdict").map_err(|_| CHANGED)?;
     let same_attempt = citation.get_str("runId").ok() == Some(&attempt.run.to_string())
         && citation.get_i64("runAttempt").ok() == Some(attempt.attempt);
+    let topic = citation.get_document("topicProof").ok();
+    let paper_only = topic
+        .and_then(|topic| topic.get("paperOnly"))
+        .map(|flag| flag.as_bool().ok_or(CHANGED))
+        .transpose()?
+        .unwrap_or(false);
     let verdict = match policy::publication(
         same_attempt,
         receipt::maintenance_verdict(raw).is_some(),
-        citation.get_document("topicProof").is_ok(),
+        topic.is_some(),
         raw == ProofVerdict::Proved.as_str(),
         raw == ProofVerdict::Disproved.as_str(),
+        paper_only,
     ) {
+        policy::Publication::Recheck => {
+            // The inbox retains the full original receipt for merge and replay.
+            // A manuscript author did not contribute another Lean proof.
+            return Ok(ReceiptStatus {
+                merge_pending: true,
+                ..policy::verified_receipt(policy::parse_verdict(raw).ok_or(CHANGED)?)
+            });
+        }
         policy::Publication::Maintenance => {
             return Ok(ReceiptStatus {
                 status: receipt::maintenance_verdict(raw).ok_or(CHANGED)?,

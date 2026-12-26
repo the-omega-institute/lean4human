@@ -1891,3 +1891,111 @@ pub(crate) fn replace_open_date(
         _ => false,
     }
 }
+
+/// GitHub can return the head of a fork for file history. Only the latest
+/// successful publication workflow pushed to this topic's main is a version.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    same_repository && main_push && workflow && success && git_sha && width == 40 && requested
+)))]
+pub(crate) fn paper_run(
+    same_repository: bool,
+    main_push: bool,
+    workflow: bool,
+    success: bool,
+    git_sha: bool,
+    width: usize,
+    requested: bool,
+) -> bool {
+    same_repository && main_push && workflow && success && git_sha && width == 40 && requested
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    registered && public && default_main && protected_main && git_sha && width == 40
+)))]
+pub(crate) fn paper_main(
+    registered: bool,
+    public: bool,
+    default_main: bool,
+    protected_main: bool,
+    git_sha: bool,
+    width: usize,
+) -> bool {
+    registered && public && default_main && protected_main && git_sha && width == 40
+}
+
+/// Later manuscripts cannot replace the accepted proof, or smuggle in another change.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    merge && changed_note && on_main && (if first { receipt_head } else { after_first && files == 1 })
+)))]
+pub(crate) fn paper_merge(
+    merge: bool,
+    changed_note: bool,
+    on_main: bool,
+    first: bool,
+    receipt_head: bool,
+    after_first: bool,
+    files: usize,
+) -> bool {
+    merge
+        && changed_note
+        && on_main
+        && if first {
+            receipt_head
+        } else {
+            after_first && files == 1
+        }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    lightweight && target && published && actions && assets == 3
+)))]
+pub(crate) fn paper_release(
+    lightweight: bool,
+    target: bool,
+    published: bool,
+    actions: bool,
+    assets: usize,
+) -> bool {
+    lightweight && target && published && actions && assets == 3
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    schema && repository && commit && target && tex && pdf && source
+)))]
+pub(crate) fn paper_manifest(
+    schema: bool,
+    repository: bool,
+    commit: bool,
+    target: bool,
+    tex: bool,
+    pdf: bool,
+    source: bool,
+) -> bool {
+    schema && repository && commit && target && tex && pdf && source
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    entries == 1 && root && regular && stored && size > 0 && size <= 262144 && size == expected
+)))]
+pub(crate) fn paper_source(
+    entries: usize,
+    root: bool,
+    regular: bool,
+    stored: bool,
+    size: u64,
+    expected: u64,
+) -> bool {
+    entries == 1 && root && regular && stored && size > 0 && size <= 262144 && size == expected
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (owner && repository && installation)))]
+pub(crate) fn paper_registration(owner: bool, repository: bool, installation: bool) -> bool {
+    owner && repository && installation
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (valid_utf8_note && ext_equal(note@, merged@)),
+))]
+pub(crate) fn paper_text(note: &[u8], merged: &[u8], valid_utf8_note: bool) -> bool {
+    valid_utf8_note && matches!(compare_text(note, merged), std::cmp::Ordering::Equal)
+}

@@ -24,6 +24,7 @@ mod orcid;
 mod orcid_store;
 mod pagination;
 mod paper_dispatch;
+mod paper_preferences;
 mod papers;
 mod permissions;
 mod presence;
@@ -48,6 +49,7 @@ mod telemetry;
 #[path = "../tests/http.rs"]
 mod test_http;
 mod votes;
+mod zenodo;
 
 use axum::{
     extract::State,
@@ -178,6 +180,10 @@ pub struct Application {
     browser: Option<auth::Browser>,
     github: github::GitHub,
     orcid: orcid::Orcid,
+    zenodo: Option<zenodo::OAuth>,
+    zenodo_representatives: Vec<String>,
+    zenodo_wakeup: tokio::sync::Notify,
+    zenodo_indexes: tokio::sync::OnceCell<()>,
     org_base: url::Url,
     organization_id: Option<String>,
     actions: &'static [&'static permissions::Action],
@@ -196,7 +202,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 32cee56ce06df12b561848bb32b1cabd6cbc0b85850d1437ef787a48db23c142 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
+    // verus-boundary 2697f0b18804cfdcd17e1cf02c2987f4d9f6da39b6766d19a82660fa1959c7a0 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -242,6 +248,7 @@ impl Application {
         let github =
             github::GitHub::new(env, browser.as_ref(), &store.db).map_err(|_| "github_config")?;
         let orcid = orcid::Orcid::new(env, browser.as_ref()).map_err(|_| "orcid_config")?;
+        let zenodo = zenodo::OAuth::configured(env, browser.as_ref())?;
         match organization_config {
             OrganizationConfig::ScopeMismatch => return Err("organization_scope_mismatch"),
             OrganizationConfig::InvalidOrganization => return Err("organization_id"),
@@ -304,6 +311,16 @@ impl Application {
             browser,
             github,
             orcid,
+            zenodo,
+            zenodo_wakeup: tokio::sync::Notify::new(),
+            zenodo_indexes: Default::default(),
+            zenodo_representatives: env
+                .get("ZENODO_REPRESENTATIVES")
+                .into_iter()
+                .flat_map(|v| v.split_ascii_whitespace())
+                .filter(|v| auth::valid_state(v))
+                .map(String::from)
+                .collect(),
             org_base,
             organization_id,
             actions: permissions::ACTIONS,
@@ -351,13 +368,18 @@ impl Application {
         Ok(app)
     }
 }
-// verus-boundary 4b104a860d7d18ab2ceba63f7b6619578cfb4ede39b95a99715806633bba6129 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 8e7216d2f6c138a979067b801f9309eb10333a81a23d08b39d2d4f988f65e15c Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = Router::new()
         .route("/api/auth/nyxid/session", get(auth::session))
         .route("/api/auth/nyxid/service", post(auth::service_setup::start))
         .merge(github::routes())
         .merge(orcid::routes())
+        .merge(zenodo::routes())
+        .route(
+            paper_preferences::PATH,
+            get(paper_preferences::read).put(paper_preferences::save),
+        )
         .merge(research_org::routes())
         .merge(discussions::routes())
         .merge(agent_disclosures::routes())
@@ -565,7 +587,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 0d6034451f9a6cffe3bd617107da877b40baebb6467e890dcef700bb08627d4c Starts the existing server and background workers, including the independent Paper search index preparation, and handles shutdown.
+// verus-boundary 9dee6010022f721e488ea9fdf91651292c412d806deb83a66928d31cfc38d1e3 Starts the existing server and background workers, including the independent Paper search index preparation, and handles shutdown.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -675,6 +697,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         _ = &mut publisher => unreachable!(),
         _ = provisioning::ProblemProvisioner::run_pending_publishers(&app) => unreachable!(),
         _ = proofs::run_pending(&app) => unreachable!(),
+        _ = zenodo::run_pending(&app) => unreachable!(),
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
     indexes.abort();

@@ -361,7 +361,7 @@ pub(super) async fn latest(
     Ok(next)
 }
 
-// verus-boundary d1d8718f22fac6f1fc1767f8598a48b8d17bbd71acf0504ffc7450622c5d200c Compares Git objects and modes for every path in the three complete trees. Only the registry and projected FILEMAP are decoded separately.
+// verus-boundary d7db975e9ae3e4ecf4da65a5ba5cbc44075a643177bc42e1979d457402c80f1f Compares Git objects and modes for every path in the three complete trees. Only the registry and projected FILEMAP are decoded separately.
 pub(super) fn latest_tree(base: &Value, candidate: &Value, release: &Value) -> Verification<()> {
     let (before, after, official) = (entries(base)?, entries(candidate)?, entries(release)?);
     let owns = |path: &str| {
@@ -372,6 +372,7 @@ pub(super) fn latest_tree(base: &Value, candidate: &Value, release: &Value) -> V
                 | "site.toml"
                 | "LICENSE"
                 | "problem.json"
+                | "paper/note.tex"
                 | ".chrono-harness/template-answers.yml"
                 | "lean/engineering/.chrono-harness/template-answers.yml"
         ) || [

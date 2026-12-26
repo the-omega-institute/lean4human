@@ -1,0 +1,585 @@
+//! Single authorized edition, with exclusive checkpoints supplied by the host.
+use serde_json::{json, Value};
+
+#[derive(Debug)]
+pub enum Error {
+    Invalid(&'static str),
+    Conflict(&'static str),
+    Dependency(&'static str),
+    Retryable(&'static str),
+    Read(&'static str, u16),
+    Uncertain(&'static str),
+    Rejected(u16),
+}
+impl std::fmt::Display for Error {
+    // verus-boundary ae74401f8b3288ff62292aca89c040d3fd188b75a5f38c8e926498881b1c3fb0 Format only a static diagnostic or an HTTP status, never the bearer or a remote response.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(reason) => write!(f, "invalid edition: {reason}"),
+            Self::Conflict(reason) => write!(f, "conflict: {reason}"),
+            Self::Dependency(reason) => write!(f, "unavailable: {reason}"),
+            Self::Retryable(reason) => write!(f, "read failed: {reason}"),
+            Self::Read(stage, status) => write!(f, "read failed: {stage} (HTTP {status})"),
+            Self::Uncertain(reason) => write!(f, "uncertain operation: {reason}"),
+            Self::Rejected(status) => write!(f, "Zenodo rejected request (HTTP {status})"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+pub type Result<T> = std::result::Result<T, Error>;
+/// Create must be exclusive. Save must durably replace the job before returning.
+/// The caller serializes the entire deposit for one work, including retries.
+pub trait Checkpoints {
+    fn get(&mut self, key: &str) -> Result<Option<Value>>;
+    fn create(&mut self, job: &Value) -> Result<()>;
+    fn save(&mut self, job: &Value) -> Result<()>;
+}
+// verus-boundary 868ce64141e9be47009c1a5af1b28c0bb6a56d2968531b144b06b4f649b59989 Compute the ring SHA-256 digest and encode its bytes as lowercase hexadecimal.
+fn sha(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(64);
+    for b in ring::digest::digest(&ring::digest::SHA256, bytes).as_ref() {
+        write!(s, "{b:02x}").expect("String writes cannot fail");
+    }
+    s
+}
+// verus-boundary 97be499d84586a8e8eb511f1a8e92ed5e55218a18f64d3992eef446e787fd391 Serialize recursively sorted serde_json objects before hashing the canonical bytes.
+pub(super) fn digest(v: &Value) -> String {
+    let mut copy = v.clone();
+    copy.sort_all_objects();
+    sha(copy.to_string().as_bytes())
+}
+// verus-boundary a050b730ca9ab9e0712ea460fb1472bf1fb05d9fe6eafc2672f80eab25e5c4de Map protocol validation results to the caller's static Invalid diagnostic.
+fn ensure(ok: bool, why: &'static str) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Invalid(why))
+    }
+}
+// verus-boundary f1f5ede374958ca7306e5def3e123115a4468361ee86d439d450f3c8e9e04058 Decode canonical decimal identifiers using a lossless positive u64 round trip.
+fn decimal(id: &str) -> Option<u64> {
+    id.parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0 && n.to_string() == id)
+}
+// verus-boundary 2339a8aca3e4b202b823835b3d39543b24997126ce536c4e37690b2b9f8ece1a Decode numeric or canonical string RDM user IDs and apply owner to the authenticated record.
+fn verify_record(
+    work: &Value,
+    record: &Value,
+    expected: &Value,
+    id: u64,
+    uploader: u64,
+    published: bool,
+) -> Result<()> {
+    let owner = record.pointer("/parent/access/owned_by/user");
+    let user = owner
+        .and_then(|v| v.as_u64().or_else(|| decimal(text(v))))
+        .unwrap_or(0);
+    ensure(
+        policy::zenodo_owner(uploader, user, owner.is_some(), published),
+        "RDM owner differs from uploader",
+    )?;
+    metadata::verify(record, expected, work, id, published)
+}
+// verus-boundary 4bb9e878f116ac7a05ffe1756805824cd58c6f099e01422b9a56d945a58cd5b1 Extract string fields from serde_json values, representing absent text by an empty string.
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+// verus-boundary cf52ab54ea0822c01c75fc5007c2fad105e84270d011ef9a8b76ea2c2590f906 Check the wire encoding of lowercase SHA-256 and approval revision strings.
+fn hex(s: &str, len: usize) -> bool {
+    s.len() == len
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+// verus-boundary acf455b5df20369492936eaab43367ca535529b1daff45edfbb29316d2ec3215 Decode the frozen edition JSON, apply descriptor to each file and encode the operation identity.
+fn identity(w: &Value) -> Result<Value> {
+    let version = w["current_version"].as_u64().unwrap_or(0);
+    ensure(
+        text(&w["work"])
+            .strip_prefix("lean4human-")
+            .is_some_and(|h| hex(h, 64))
+            && match version {
+                1 => w.get("previous_record").is_none() && w.get("parent_record").is_none(),
+                2.. => {
+                    decimal(text(&w["previous_record"])).is_some()
+                        && decimal(text(&w["parent_record"])).is_some()
+                        && w["previous_record"] != w["parent_record"]
+                }
+                _ => false,
+            },
+        "invalid version lineage",
+    )?;
+    let mut id = json!({"work":w["work"],"version":version});
+    for k in ["pdf", "source"] {
+        let f = &w[k];
+        ensure(
+            policy::zenodo_descriptor(
+                f["bytes"].as_u64().unwrap_or(0),
+                hex(text(&f["sha256"]), 64),
+            ),
+            "invalid descriptor",
+        )?;
+        id[k] = json!({"sha256":f["sha256"],"bytes":f["bytes"]});
+    }
+    Ok(id)
+}
+// verus-boundary 01ade7bb4dbffa032aedc5bc87038bcfd93d388cbb984381816d395a8df66a49 Prefix the canonical digest for the checkpoint key and RDM subject.
+fn key_for(edition: &Value) -> String {
+    format!("archive-{}", digest(edition))
+}
+// verus-boundary ec87b24c26d5a6fa933d788e18ddcb70a460017bb0a9aa4d963e90c1c154347a Project the host work JSON onto the stable first-edition checkpoint key.
+pub fn operation_key(work: &Value) -> Result<String> {
+    Ok(key_for(&identity(work)?))
+}
+#[cfg(test)]
+#[path = "../../tests/zenodo_rdm.rs"]
+pub(crate) mod tests;
+
+trait Transport {
+    fn request(&mut self, method: &str, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>>;
+}
+mod http;
+pub(super) use http::download;
+pub(crate) mod metadata;
+use crate::auth_policy as policy;
+const CAP: usize = 2 * 1024 * 1024;
+const STEPS: [&str; 7] = [
+    "create",
+    "init",
+    "put_pdf",
+    "commit_pdf",
+    "put_source",
+    "commit_source",
+    "publish",
+];
+const KIND: &str = "lean4human.rdm-joint.v1";
+const REVISION: [&str; 8] = [
+    "new_version",
+    "update",
+    STEPS[1],
+    STEPS[2],
+    STEPS[3],
+    STEPS[4],
+    STEPS[5],
+    STEPS[6],
+];
+
+// verus-boundary 7b4704d9209fc46cbc65d8ed7156932fb95aaa8716774d3fa15b3aabfe9dfb06 Validate the inherited draft before replacing its metadata with this revision.
+fn inherited(r: &Value, w: &Value, id: u64, owner: u64) -> bool {
+    let account = &r["parent"]["access"]["owned_by"]["user"];
+    number(r).ok() == Some(id)
+        && r["id"] != w["previous_record"]
+        && r["id"] != w["parent_record"]
+        && r["parent"]["id"] == w["parent_record"]
+        && r["versions"]["index"] == w["current_version"]
+        && r["is_published"] == false
+        && account.as_u64().or_else(|| decimal(text(account))) == Some(owner)
+}
+
+// verus-boundary 0794921863fe8eaafb659f873b55375c140a259520834f2e33ca51a7eac66dbb Parse a Zenodo DOI from the configured service and bind it to a canonical numeric record.
+pub(super) fn record(doi: &str) -> Option<(&str, u64)> {
+    let (prefix, id) = doi.split_once("/zenodo.")?;
+    let digits = prefix.strip_prefix("10.")?;
+    if !(4..=9).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((prefix, decimal(id)?))
+}
+
+pub(super) struct Access<'a> {
+    pub origin: &'a str,
+    pub token: &'a str,
+}
+/// The caller owns version-specific consent, OAuth account binding, exclusion,
+/// subsequent public record and artifact verification.
+/// A published DOI is obtained only from the original, published RDM record.
+// verus-boundary 324fd6004008fbdbccf34f0ce7e1c95ad0597845c886943965d8d2df24ae0cd2 Construct the blocking fixed-origin client for one OAuth grant and pass the host checkpoint adapter to run.
+pub fn deposit(
+    access: Access<'_>,
+    uploader: &str,
+    work: &Value,
+    pdf: &[u8],
+    source: &[u8],
+    ledger: &mut dyn Checkpoints,
+    recheck: &dyn Fn(bool) -> Result<()>,
+) -> Result<String> {
+    run(
+        uploader,
+        work,
+        pdf,
+        source,
+        ledger,
+        recheck,
+        &mut http::Client::new(access.token, access.origin)?,
+    )
+}
+
+// verus-boundary 25500decfbb7cba0485c12f537dbb1d25be9f2d740a48941753e2a62d748f7f6 Parse the RDM record identifier string for constructing fixed-origin paths.
+fn number(v: &Value) -> Result<u64> {
+    decimal(text(&v["id"])).ok_or(Error::Invalid("expected a numeric Zenodo record id"))
+}
+
+// verus-boundary 898c10b5b223eecc3a9566393d997d4c422ab9bb3178ec77246b8fe2e9112d6e Read a bounded RDM JSON response and discard private transport diagnostics.
+fn read(http: &mut dyn Transport, path: &str) -> Result<Value> {
+    let bytes = http.request("GET", path, &[], CAP)?;
+    serde_json::from_slice(&bytes).map_err(|_| Error::Retryable("invalid Zenodo read response"))
+}
+
+// verus-boundary 182378a460413baf4062ddc1613776c6fd69682f019e26661a53eae31a6ea94e Compare the two RDM file entries, wire statuses and completed sizes to the submitted byte slices.
+fn files_match(list: &Value, status: &str, files: &[(&str, &[u8]); 2]) -> bool {
+    let Some(entries) = list["entries"].as_array() else {
+        return false;
+    };
+    list["enabled"] == true
+        && entries.len() == 2
+        && files.iter().all(|(name, bytes)| {
+            entries.iter().any(|item| {
+                item["key"] == *name
+                    && item["status"] == status
+                    && (status == "pending" || item["size"].as_f64() == Some(bytes.len() as f64))
+            })
+        })
+}
+
+// verus-boundary b812467bbe501f2abb89d832f906cc3b31787830bafe47387d80be120fa42189 GET only the original record, verify its RDM publication fields and extract the version DOI.
+fn published(
+    id: u64,
+    expected: &Value,
+    work: &Value,
+    uploader: u64,
+    http: &mut dyn Transport,
+) -> Result<String> {
+    let r = read(http, &format!("/{id}"))?;
+    verify_record(work, &r, expected, id, uploader, true)?;
+    let pid = &r["pids"]["doi"];
+    let doi = text(&pid["identifier"]);
+    ensure(
+        r["status"] == "published"
+            && r["is_draft"] == false
+            && record(doi).is_some_and(|(_, n)| n == id),
+        "no matching published version DOI",
+    )?;
+    Ok(doi.to_owned())
+}
+
+// verus-boundary 91a54b620f375752d103d9626b6b859d5106d97fe050da08ccd86f44f38f8e95 Decode durable checkpoints, apply may_write, recheck authorization and save intent before each RDM mutation.
+fn run(
+    uploader: &str,
+    work: &Value,
+    pdf: &[u8],
+    source: &[u8],
+    ledger: &mut dyn Checkpoints,
+    recheck: &dyn Fn(bool) -> Result<()>,
+    http: &mut dyn Transport,
+) -> Result<String> {
+    let platform_id = decimal(uploader).ok_or(Error::Invalid("invalid platform uploader"))?;
+    let edition = identity(work)?;
+    let key = key_for(&edition);
+    for (k, bytes) in [("pdf", pdf), ("source", source)] {
+        ensure(
+            edition[k]["bytes"] == bytes.len() && edition[k]["sha256"] == sha(bytes),
+            "original file differs",
+        )?;
+    }
+    let expected = metadata::draft(work, &key)?;
+    let binding = digest(&json!({"work":work,"draft":expected,"uploader":uploader}));
+    let mut missing_publisher = None;
+    let mut job = match ledger.get(&key)? {
+        Some(job) => {
+            if job["binding"] != binding {
+                // Only a definitively rejected publish may amend the omitted
+                // publisher. Reconstruct the exact prior binding, including
+                // the approval and uploader, before reading its draft.
+                let mut previous = expected.clone();
+                previous["metadata"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("publisher");
+                if job["phase"] == "retry_required"
+                    && job["steps"]["publish"]["http_status"] == 400
+                    && job["binding"]
+                        == digest(&json!({"work":work,"draft":previous,"uploader":uploader}))
+                {
+                    missing_publisher = Some(previous);
+                }
+            }
+            if job["key"] != key
+                || job["kind"] != KIND
+                || job["identity"] != edition
+                || (job["binding"] != binding && missing_publisher.is_none())
+            {
+                return Err(Error::Conflict(
+                    "different edition or approval at original key",
+                ));
+            }
+            job
+        }
+        None => {
+            let job = json!({"key":key,"kind":KIND,"identity":edition,"binding":binding,
+                "phase":"prepared","steps":{},"cursor":0});
+            ledger.create(&job)?;
+            job
+        }
+    };
+    let revision = work["current_version"] != 1;
+    let plan: &[&str] = if revision { &REVISION } else { &STEPS };
+    let cursor = job["cursor"]
+        .as_u64()
+        .filter(|n| *n <= plan.len() as u64)
+        .ok_or(Error::Conflict("invalid operation state"))? as usize;
+    let steps = job["steps"]
+        .as_object()
+        .ok_or(Error::Conflict("missing operation history"))?;
+    let pending = matches!(text(&job["phase"]), "uncertain" | "retry_required");
+    ensure(
+        steps.len() == cursor + usize::from(pending)
+            && plan[..cursor]
+                .iter()
+                .all(|name| job["steps"][*name]["status"] == "confirmed")
+            && (!pending
+                || (cursor < plan.len() && job["steps"][plan[cursor]]["status"] == job["phase"])),
+        "inconsistent operation history",
+    )?;
+    let unresolved = job["phase"] == "uncertain";
+    if unresolved && cursor + 1 != plan.len() {
+        let step = plan[cursor];
+        if !matches!(step, "put_pdf" | "put_source")
+            || !hex(text(&job["steps"][step]["response_sha256"]), 64)
+        {
+            return Err(Error::Uncertain("original draft operation is unresolved"));
+        }
+    }
+    let mut id = if cursor == 0 {
+        ensure(job.get("deposit_id").is_none(), "unexpected draft id")?;
+        0
+    } else {
+        job["deposit_id"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or(Error::Conflict("lost original draft id"))?
+    };
+    if cursor == plan.len() {
+        ensure(
+            job["phase"] == "published" && record(text(&job["doi"])).is_some_and(|(_, n)| n == id),
+            "published receipt differs",
+        )?;
+        return Ok(text(&job["doi"]).to_owned());
+    }
+    ensure(
+        pending || job["phase"] == "prepared",
+        "unrecognized operation state",
+    )?;
+    let rejected_publish = job["steps"]["publish"]["http_status"] == 400;
+    if rejected_publish && !unresolved {
+        ensure(
+            missing_publisher.is_some()
+                && cursor + 1 == plan.len()
+                && job["steps"]["publish"]["request_sha256"]
+                    == digest(&json!([
+                        "POST",
+                        format!("/{id}/draft/actions/publish"),
+                        sha(&[])
+                    ])),
+            "unchanged rejected publication",
+        )?;
+    }
+    let files = [("paper.pdf", pdf), ("source.zip", source)];
+    let init = json!([{"key":"paper.pdf"},{"key":"source.zip"}]).to_string();
+    let metadata = expected.to_string();
+    for (i, step) in plan.iter().enumerate().skip(cursor) {
+        let step = *step;
+        let file_step = i.saturating_sub(usize::from(revision));
+        let draft = format!("/{id}/draft");
+        if i == cursor && i > 0 && step != "publish" {
+            let saved = read(http, &draft)?;
+            if step == "update" {
+                ensure(
+                    inherited(&saved, work, id, platform_id),
+                    "wrong version draft",
+                )?
+            } else {
+                verify_record(work, &saved, &expected, id, platform_id, false)?;
+            }
+        }
+        if step == "publish" {
+            if unresolved && i == cursor {
+                break;
+            }
+            let list = read(http, &format!("{draft}/files"))?;
+            ensure(
+                files_match(&list, "completed", &files),
+                "draft must contain exactly both completed files",
+            )?;
+            for (name, bytes) in files {
+                let data = http.request(
+                    "GET",
+                    &format!("{draft}/files/{name}/content"),
+                    &[],
+                    bytes.len(),
+                )?;
+                ensure(data == bytes, "draft content differs")?;
+            }
+            let mut saved = read(http, &draft)?;
+            if let Some(old) = &missing_publisher {
+                let update = digest(&json!(["PUT", draft, sha(metadata.as_bytes())]));
+                if let Some(intent) = job.get("publisher_update") {
+                    ensure(intent == &update, "publisher update differs")?;
+                    // A lost PUT reply is resolved only by the draft read above.
+                    if saved["metadata"]["publisher"] != expected["metadata"]["publisher"] {
+                        return Err(Error::Uncertain("publisher update unconfirmed"));
+                    }
+                } else {
+                    verify_record(work, &saved, old, id, platform_id, false)?;
+                    ensure(
+                        saved["metadata"].get("publisher").is_none(),
+                        "unexpected publisher",
+                    )?;
+                    recheck(true)?;
+                    job["publisher_update"] = json!(update);
+                    ledger.save(&job)?;
+                    let raw = http.request("PUT", &draft, metadata.as_bytes(), CAP)?;
+                    saved = serde_json::from_slice(&raw)
+                        .map_err(|_| Error::Uncertain("publisher update unreadable"))?;
+                }
+                job["binding"] = json!(binding);
+            }
+            verify_record(work, &saved, &expected, id, platform_id, false)?;
+        }
+        let (method, path, body): (&str, String, &[u8]) = match file_step {
+            0 if step == "new_version" => (
+                "POST",
+                format!("/{}/versions", text(&work["previous_record"])),
+                &[],
+            ),
+            0 if step == "update" => ("PUT", draft, metadata.as_bytes()),
+            0 => ("POST", String::new(), metadata.as_bytes()),
+            1 => ("POST", format!("{draft}/files"), init.as_bytes()),
+            2 | 4 => {
+                let (name, bytes) = files[(file_step - 2) / 2];
+                ("PUT", format!("{draft}/files/{name}/content"), bytes)
+            }
+            3 | 5 => (
+                "POST",
+                format!("{draft}/files/{}/commit", files[(file_step - 3) / 2].0),
+                &[],
+            ),
+            _ => ("POST", format!("{draft}/actions/publish"), &[]),
+        };
+        let request = digest(&json!([method, path, sha(body)]));
+        let prior = job["steps"].get(step);
+        // A prior worker received a successful JSON response but could not
+        // interpret the upload status. Reconcile that PUT by reading the
+        // exact bytes from the owner-checked draft. Never repeat the PUT.
+        if unresolved && i == cursor {
+            if method != "PUT"
+                || job["steps"][step]["request_sha256"] != request
+                || http.request("GET", &path, &[], body.len())? != body
+            {
+                return Err(Error::Uncertain("draft upload not confirmed"));
+            }
+            job["steps"][step]["status"] = json!("confirmed");
+            job["phase"] = json!("prepared");
+            job["cursor"] = json!(i + 1);
+            ledger.save(&job)?;
+            continue;
+        }
+        ensure(
+            policy::zenodo_may_write(
+                i,
+                plan.len(),
+                job["phase"] == "uncertain",
+                job["phase"] == "prepared",
+                job["phase"] == "retry_required"
+                    && prior.is_some_and(|p| {
+                        p["status"] == "retry_required"
+                            && p["http_status"]
+                                .as_u64()
+                                .and_then(|s| u16::try_from(s).ok())
+                                .is_some_and(policy::zenodo_rejected)
+                    }),
+                prior.is_some(),
+                prior.is_some_and(|p| p["request_sha256"] == request),
+            ),
+            "cannot replay an unresolved or changed request",
+        )?;
+        recheck(step == "publish")?;
+        job["phase"] = json!("uncertain");
+        job["steps"][step] = json!({"status":"uncertain","request_sha256":request});
+        ledger.save(&job)?;
+        let response = match http.request(method, &path, body, CAP) {
+            Ok(raw) => raw,
+            Err(Error::Rejected(status)) => {
+                job["phase"] = json!("retry_required");
+                job["steps"][step]["status"] = json!("retry_required");
+                job["steps"][step]["http_status"] = json!(status);
+                ledger.save(&job)?;
+                return Err(Error::Rejected(status));
+            }
+            Err(_) => return Err(Error::Uncertain("original request was not acknowledged")),
+        };
+        let r: Value = serde_json::from_slice(&response)
+            .map_err(|_| Error::Uncertain("unreadable mutation receipt"))?;
+        job["steps"][step]["response_sha256"] = json!(sha(&response));
+        if step == "publish" {
+            ledger
+                .save(&job)
+                .map_err(|_| Error::Uncertain("publication receipt persistence failed"))?;
+            if number(&r).ok() != Some(id) {
+                return Err(Error::Uncertain("publish receipt differs"));
+            }
+            break;
+        }
+        let valid = match file_step {
+            0 if step == "update" => {
+                verify_record(work, &r, &expected, id, platform_id, false).is_ok()
+            }
+            0 => {
+                id = number(&r).map_err(|_| Error::Uncertain("draft id unknown"))?;
+                job["deposit_id"] = json!(id);
+                if revision {
+                    inherited(&r, work, id, platform_id)
+                } else {
+                    verify_record(work, &r, &expected, id, platform_id, false).is_ok()
+                }
+            }
+            1 => files_match(&r, "pending", &files),
+            _ => {
+                let (name, bytes) = files[(file_step - 2) / 2];
+                policy::zenodo_file_receipt(
+                    r["key"] == name,
+                    file_step % 2 == 0,
+                    r["status"] == "pending",
+                    r["status"] == "completed",
+                    r["size"].as_f64() == Some(bytes.len() as f64),
+                )
+            }
+        };
+        if !valid {
+            ledger
+                .save(&job)
+                .map_err(|_| Error::Uncertain("receipt persistence failed"))?;
+            return Err(Error::Uncertain(
+                "mutation receipt differs from intended operation",
+            ));
+        }
+        job["steps"][step]["status"] = json!("confirmed");
+        job["phase"] = json!("prepared");
+        job["cursor"] = json!(i + 1);
+        ledger
+            .save(&job)
+            .map_err(|_| Error::Uncertain("receipt persistence failed"))?;
+    }
+    let doi = published(id, &expected, work, platform_id, http).map_err(|error| match error {
+        Error::Rejected(401 | 403) => error,
+        _ => Error::Uncertain("published version not yet verified"),
+    })?;
+    job["steps"]["publish"]["status"] = json!("confirmed");
+    job["phase"] = json!("published");
+    job["cursor"] = json!(plan.len());
+    job["doi"] = json!(doi);
+    ledger
+        .save(&job)
+        .map_err(|_| Error::Uncertain("publication receipt persistence failed"))?;
+    Ok(doi)
+}

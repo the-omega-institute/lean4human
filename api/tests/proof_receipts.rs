@@ -776,6 +776,12 @@ fn compiler_evidence_requires_the_registered_workflow_and_allowed_axioms() {
         assert_eq!(check(&plan, &receipt), rejected);
         receipt["receipt"]["axioms"] = json!(["propext"]);
         assert_eq!(check(&plan, &receipt), Ok(verdict));
+        let mut previous = plan.clone();
+        let mut prior_receipt = receipt.clone();
+        previous["identity"]["harness_revision"] = json!(crate::provisioning::SERIALIZED_PUBLISHER);
+        assert_eq!(check(&previous, &receipt), Err("receipt_identity_mismatch"));
+        prior_receipt["identity"] = previous["identity"].clone();
+        assert_eq!(check(&previous, &prior_receipt), Ok(verdict));
         for field in ["lean_kernel", "sandboxed"] {
             let mut altered = receipt.clone();
             altered["comparison"][field] = json!(true);
@@ -1010,6 +1016,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
             SIX_HOUR_PROOF_CHECKER,
             crate::provisioning::COMPILER_CHECKER,
             publisher,
+            crate::provisioning::SOLUTION_PAPER_CHECKER,
         ] {
             if !upgrades.contains(&(base, wrong)) {
                 let mut other = candidate.clone();
@@ -1051,6 +1058,256 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
 }
 
 #[test]
+fn staging_doi_binds_the_original_proof_and_the_exact_supplement() {
+    for (problem, id) in [
+        ("L4H-20261201-101010-A0A0-FirstExample", 101),
+        ("L4H-20261202-111111-B0B0-SecondExample", 202),
+    ] {
+        check_staging_edition(problem, id);
+    }
+}
+
+fn check_staging_edition(problem: &str, id: u64) {
+    let repo = format!("lean4human-staging/{problem}");
+    let mut origin = PaperOrigin {
+        problem,
+        repository: &repo,
+        id,
+        target: DIGEST,
+        proof: HEAD,
+        commit: LATER_HEAD,
+        tex: DIGEST,
+    };
+    let work = origin.work().unwrap();
+    assert_eq!(work, format!("lean4human-{}", hash(repo.as_bytes())));
+    origin.id = 0;
+    assert_eq!(origin.work(), None);
+    origin.id = id;
+    origin.target = HEAD;
+    assert_eq!(origin.work(), None);
+    origin.target = DIGEST;
+    origin.repository = "lean4human-staging/L4H-Another";
+    assert_eq!(origin.work(), None);
+    origin.repository = "lean4human-staging/L4H-20261203-111111-CCCC-OtherExample";
+    assert_eq!(origin.work(), None);
+    origin.problem = "../other";
+    origin.repository = "lean4human-staging/../other";
+    assert_eq!(origin.work(), None);
+    origin.problem = problem;
+    let production = format!("lean4human/{problem}");
+    origin.repository = &production;
+    assert_ne!(origin.work().unwrap(), work);
+    origin.repository = &repo;
+    let pdf = hash(b"pdf");
+    let source = hash(b"zip");
+    let doi = "10.5281/zenodo.51";
+    let mut record = json!({
+        "id":work, "revision":"1", "kind":"note", "license":"CC-BY-4.0",
+        "published_on":"2026-12-25T00:00:00Z",
+        "staging":{"repository_id":id.to_string(),"paper_commit":LATER_HEAD,"tex_sha256":DIGEST},
+        "problems":[{"name":problem,"source":{"kind":"url",
+            "locator":format!("https://just-for-staging.lean4human.org/api/v1/problems/{problem}")}}],
+        "lean":{"url":format!("https://github.com/{repo}/blob/{HEAD}/lean/proofs/proposition/Solution.lean"),"revision":HEAD},
+        "pdf":{"sha256":pdf},"source":{"sha256":source},
+        "authors":[{"name":"Alex Example"}],
+        "authorship":{"authors_approved":true,"platform":"Lean4Human","project":"The Omega Institute",
+            "company":"ChronoAI Pte. Ltd.","track":"individual","archive_doi":doi,
+            "contributions":["Checked the proof."],"corresponding_author":0,"ai_use":"Lean verification"},
+        "archive":{"doi":doi,"concept_doi":"10.5281/zenodo.50"}
+    });
+    let read = |r: &Value| archived_note(r, &work, &pdf, &source, Some(&origin)).map(str::to_owned);
+    assert_eq!(read(&record).as_deref(), Some(doi));
+    for (field, value) in [
+        (
+            "/id",
+            json!(format!("lean4human-{}", hash(problem.as_bytes()))),
+        ),
+        (
+            "/problems/0/name",
+            json!("L4H-20261203-111111-CCCC-OtherExample"),
+        ),
+        ("/staging/repository_id", json!("42")),
+        ("/staging/paper_commit", json!(HEAD)),
+        ("/staging/tex_sha256", json!(pdf)),
+        ("/lean/revision", json!(LATER_HEAD)),
+        (
+            "/lean/url",
+            json!(format!(
+                "https://github.com/{production}/blob/{HEAD}/lean/proofs/proposition/Solution.lean"
+            )),
+        ),
+        (
+            "/problems/0/source/locator",
+            json!(format!("https://lean4human.org/api/v1/problems/{problem}")),
+        ),
+        ("/archive/concept_doi", json!(doi)),
+        ("/authorship/authors_approved", json!(false)),
+        ("/authors", json!([])),
+        ("/authors/0/name", json!("The Omega Institute")),
+        ("/authorship/contributions", json!([])),
+        ("/authorship/corresponding_author", json!(1)),
+    ] {
+        let mut wrong = record.clone();
+        *wrong.pointer_mut(field).unwrap() = value;
+        assert_eq!(read(&wrong), None, "{field}");
+    }
+    let mut extra = record.clone();
+    extra["staging"]["host"] = json!("example.org");
+    assert_eq!(read(&extra), None);
+    record["authorship"]
+        .as_object_mut()
+        .unwrap()
+        .remove("archive_doi");
+    record["authorship"]["track"] = json!("joint");
+    record["authorship"]["company_approval"] = json!(BASE);
+    record["resolution_archive"] = json!({"marker":"lean4human-staging-zenodo-v1",
+        "version":1,"authorized_at":record["published_on"],"pdf_sha256":pdf,"source_sha256":source});
+    assert_eq!(read(&record), None);
+    record["authors"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"The Omega Institute",
+        "affiliation":"A project of ChronoAI Pte. Ltd., Singapore"}));
+    record["authorship"]["contributions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Derived the bound."));
+    assert_eq!(read(&record).as_deref(), Some(doi));
+    for (field, value) in [
+        ("/authors/1/affiliation", json!("Another organization")),
+        ("/authorship/corresponding_author", json!(1)),
+        (
+            "/authors/1",
+            json!({"name":"The Omega Institute",
+            "affiliation":"A project of ChronoAI Pte. Ltd., Singapore","orcid":"0000-0002-1825-0097"}),
+        ),
+    ] {
+        let mut wrong = record.clone();
+        *wrong.pointer_mut(field).unwrap() = value;
+        assert_eq!(read(&wrong), None, "{field}");
+    }
+    let mut pending = record.clone();
+    pending.as_object_mut().unwrap().remove("archive");
+    assert_eq!(read(&pending), None);
+    let mut legacy = record.clone();
+    legacy.as_object_mut().unwrap().remove("authorship");
+    assert_eq!(read(&legacy), None);
+    record["resolution_archive"]["marker"] = json!("lean4human-zenodo-v1");
+    assert_eq!(read(&record), None);
+}
+
+#[test]
+fn only_show_the_verified_mathesis_version_of_this_release() {
+    let work = "lean4human-53aeabca04060aed8341b5e6c2580b012472435f6d4f5eba6bd7ae13b3646ea0";
+    let pdf = hash(b"verified PDF");
+    let source = hash(b"verified ZIP");
+    let doi = "10.5281/zenodo.25522058";
+    let record = json!({
+        "id": work, "revision":"1", "kind":"note", "license":"CC-BY-4.0",
+        "published_on":"2026-12-22T08:18:52Z",
+        "pdf":{"sha256": pdf}, "source":{"sha256": source},
+        "archive":{"doi":doi,"concept_doi":"10.5281/zenodo.25522057"},
+        "resolution_archive":{"marker":"lean4human-zenodo-v1", "version":1,
+            "authorized_at":"2026-12-22T08:18:52Z","pdf_sha256":pdf,"source_sha256":source}
+    });
+    assert_eq!(archived_note(&record, work, &pdf, &source, None), Some(doi));
+    let mut individual = record.clone();
+    individual
+        .as_object_mut()
+        .unwrap()
+        .remove("resolution_archive");
+    individual["authorship"] = json!({
+        "track":"individual","platform":"Lean4Human","project":"The Omega Institute",
+        "company":"ChronoAI Pte. Ltd.","archive_doi":doi,"authors_approved":true,
+        "contributions":["Designed the study and reviewed the final proof."],
+        "corresponding_author":0, "ai_use":"Agent selected a problem and wrote the first draft."
+    });
+    assert_eq!(
+        archived_note(&individual, work, &pdf, &source, None),
+        Some(doi)
+    );
+    let mut joint = record.clone();
+    joint["authorship"] = individual["authorship"].clone();
+    joint["authorship"]
+        .as_object_mut()
+        .unwrap()
+        .remove("archive_doi");
+    joint["authorship"]["track"] = json!("joint");
+    joint["authorship"]["company_approval"] = json!("a".repeat(40));
+    joint["authorship"]["contributions"] = json!([
+        "Designed the study and reviewed the final proof.",
+        "Team developed the reduction."
+    ]);
+    assert_eq!(archived_note(&joint, work, &pdf, &source, None), Some(doi));
+    let mut mixed = joint.clone();
+    mixed["staging"] = json!({"repository_id":"101","paper_commit":HEAD,"tex_sha256":DIGEST});
+    assert_eq!(archived_note(&mixed, work, &pdf, &source, None), None);
+    for (valid, field, replacement) in [
+        (&individual, "track", json!("joint")),
+        (&individual, "archive_doi", json!("10.5281/zenodo.777")),
+        (&individual, "company_approval", json!("b".repeat(40))),
+        (&joint, "track", json!("invalid")),
+        (&joint, "company_approval", Value::Null),
+        (&joint, "company_approval", json!("self-approved")),
+        (&joint, "archive_doi", json!(doi)),
+    ] {
+        let mut wrong = valid.clone();
+        wrong["authorship"][field] = replacement;
+        assert_eq!(
+            archived_note(&wrong, work, &pdf, &source, None),
+            None,
+            "{field}"
+        );
+    }
+    for valid in [&individual, &joint] {
+        for pointer in [
+            "/authorship/authors_approved",
+            "/authorship/company",
+            "/published_on",
+            "/pdf/sha256",
+            "/source/sha256",
+            "/license",
+            "/authorship",
+        ] {
+            let mut wrong = valid.clone();
+            *wrong.pointer_mut(pointer).unwrap() = Value::Null;
+            assert_eq!(
+                archived_note(&wrong, work, &pdf, &source, None),
+                None,
+                "{pointer}"
+            );
+        }
+    }
+    individual["resolution_archive"] = record["resolution_archive"].clone();
+    assert_eq!(archived_note(&individual, work, &pdf, &source, None), None);
+    for (field, replacement) in [
+        ("/id", json!("another")),
+        ("/kind", json!("article")),
+        ("/revision", json!("2")),
+        ("/license", Value::Null),
+        ("/archive", Value::Null),
+        ("/archive/doi", json!("10.5281/zenodo.25522057")),
+        ("/archive/doi", json!("10.5281/zenodo.42?")),
+        ("/resolution_archive/marker", Value::Null),
+        ("/resolution_archive/version", json!(2)),
+        ("/resolution_archive/authorized_at", Value::Null),
+        ("/published_on", json!("2026-12-23T08:18:52Z")),
+        ("/resolution_archive/pdf_sha256", json!(source)),
+        ("/resolution_archive/source_sha256", json!(pdf)),
+        ("/pdf/sha256", json!(source)),
+        ("/source/sha256", json!(pdf)),
+    ] {
+        let mut wrong = record.clone();
+        *wrong.pointer_mut(field).unwrap() = replacement;
+        assert_eq!(
+            archived_note(&wrong, work, &pdf, &source, None),
+            None,
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn latest_official_overlay_preserves_the_topic_and_rejects_mixed_edits() {
     let tree = |rows: &[(&str, &str)]| {
         json!({"truncated":false,"tree":rows.iter().map(|(path,sha)|json!({
@@ -1058,6 +1315,7 @@ fn latest_official_overlay_preserves_the_topic_and_rejects_mixed_edits() {
         })).collect::<Vec<_>>()})
     };
     let frozen = [
+        ("paper/note.tex", BASE),
         ("lean/proofs/proposition/Solution.lean", BASE),
         ("lean/targets/proposition/Target.lean", BASE),
         ("lean/preparation/proposition/audit.json", BASE),
@@ -1080,6 +1338,7 @@ fn latest_official_overlay_preserves_the_topic_and_rejects_mixed_edits() {
     candidate.push((".github/problem-input.cjs", HEAD));
     let mut official = managed.map(|path| (path, HEAD)).to_vec();
     official.extend([
+        ("paper/note.tex", HEAD),
         (".github/problem-input.cjs", HEAD),
         ("README.md", HEAD),
         (".chrono-harness/template-answers.yml", HEAD),
@@ -1088,6 +1347,17 @@ fn latest_official_overlay_preserves_the_topic_and_rejects_mixed_edits() {
         book_template::latest_tree(&tree(&original), &tree(rows), &tree(&official))
     };
     assert!(check(&candidate).is_ok());
+    let mut replaced = candidate.clone();
+    replaced[0].1 = HEAD;
+    assert!(
+        check(&replaced).is_err(),
+        "a template cannot replace an author's manuscript"
+    );
+    assert!(
+        book_template::latest_tree(&tree(&original[1..]), &tree(&replaced), &tree(&official))
+            .is_err(),
+        "template maintenance cannot submit a manuscript"
+    );
     for index in 0..candidate.len() {
         let mut tampered = candidate.clone();
         tampered[index].1 = LATER_HEAD;
@@ -1217,6 +1487,11 @@ fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
 fn fork_precheck_upgrade_follows_the_verified_topic_history() {
     let compiled = crate::provisioning::COMPILER_CHECKER;
     let publisher = crate::provisioning::SERIALIZED_PUBLISHER;
+    let paper = crate::provisioning::SOLUTION_PAPER_CHECKER;
+    let same = doc! {"checkerRevision":paper,"nextCheckerRevision":paper,"bookTemplateRevision":"b".repeat(40)};
+    assert_eq!(next_policy_upgrade(Some(paper), &same), Ok(paper));
+    let legacy = doc! {"checkerRevision":publisher, "nextCheckerRevision":paper};
+    assert_eq!(next_policy_upgrade(None, &legacy), Err(OWNER_UNVERIFIED));
     let template = doc! {"checkerRevision": compiled, "nextCheckerRevision": compiled, "bookTemplateRevision": "a".repeat(40)};
     assert_eq!(next_policy_upgrade(None, &template), Ok(compiled));
     let upgraded = doc! {"checkerRevision":compiled,"nextCheckerRevision":publisher};
@@ -3227,6 +3502,97 @@ async fn receipt_delivery(verdict: &str) {
     app.store.db.drop().await.unwrap();
 }
 
+#[test]
+fn paper_only_requires_the_exact_base_and_a_single_added_or_modified_manuscript() {
+    let diff = |files: Value| json!({"base_commit":{"sha":BASE}, "merge_base_commit":{"sha":BASE}, "files":files});
+    let note = json!({"filename":"paper/note.tex", "status":"added"});
+    let lean = json!({"filename":"lean/proofs/proposition/Solution.lean", "status":"added"});
+    let actual = diff(json!([note]));
+    assert_eq!(paper_only_change(&actual, BASE), Ok(true));
+    assert_eq!(
+        paper_only_change(
+            &diff(json!([{"filename":"paper/note.tex","status":"modified"}])),
+            BASE
+        ),
+        Ok(true)
+    );
+    assert_eq!(
+        paper_only_change(&diff(json!([lean, note])), BASE),
+        Ok(false)
+    );
+    assert_eq!(paper_only_change(&diff(json!([lean])), BASE), Ok(false));
+    for invalid in [
+        Value::Null,
+        json!([]),
+        json!([{}]),
+        json!([{"filename":"paper/note.tex","status":"removed"}]),
+    ] {
+        assert!(paper_only_change(&diff(invalid), BASE).is_err());
+    }
+    for field in ["base_commit", "merge_base_commit"] {
+        let mut stale = actual.clone();
+        stale[field]["sha"] = json!(HEAD);
+        assert!(paper_only_change(&stale, BASE).is_err());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_only_rechecks_never_credit_another_proof_even_on_replay() {
+    let app = receipt_app(&receipt_settings(), "http://127.0.0.1:1/").await;
+    let problems = app.store.problems().await.unwrap();
+    problems.insert_one(registration_document()).await.unwrap();
+    let binding = registration();
+    let candidate = attempt(&binding);
+    let mut citation = doc! {
+        "verdict":"proved", "proofSha":HEAD, "runId":RUN.to_string(), "runAttempt":1_i64,
+        "pullRequestNumber":"4", "author":{"githubId":"234","login":"fixture-author"},
+        "topicProof":{"baseSha":BASE},
+        "receiptEvidence":{
+            "workflowRevision":BASE,"checkerRevision":UPDATE_CHECKER,"workflowKind":TOPIC_SOURCE,
+            "checkSuiteNodeId":"test","artifactId":"123","artifactDigest":format!("sha256:{DIGEST}"),
+            "inputDigest":DIGEST,"kernelLogSha256":DIGEST,
+        }
+    };
+    let records = app.store.proof_records().await.unwrap();
+    assert!(
+        publish_receipt(&app, &candidate, citation.clone())
+            .await
+            .unwrap()
+            .merge_pending
+    );
+    let before = problems.find_one(doc! {}).await.unwrap().unwrap();
+    assert_eq!(records.count_documents(doc! {}).await.unwrap(), 1);
+    citation.insert("pullRequestNumber", "5");
+    citation.insert("proofSha", LATER_HEAD);
+    citation.insert("author", doc! {"githubId":"999","login":"writer"});
+    citation.insert("topicProof", doc! {"baseSha":HEAD,"paperOnly":true});
+    citation.insert("runId", LATER_RUN.to_string());
+    let recheck = Attempt {
+        run: LATER_RUN,
+        ..candidate
+    };
+    for verdict in ["proved", "proved", "disproved"] {
+        citation.insert("verdict", verdict);
+        let result = publish_receipt(&app, &recheck, citation.clone())
+            .await
+            .unwrap();
+        assert_eq!(result.status, verdict);
+        assert!(result.merge_pending);
+        assert_eq!(records.count_documents(doc! {}).await.unwrap(), 1);
+        assert_eq!(
+            records
+                .count_documents(doc! {"author.githubId":"999"})
+                .await
+                .unwrap(),
+            0
+        );
+    }
+    let after = problems.find_one(doc! {}).await.unwrap().unwrap();
+    assert_eq!(after.get("proofDecision"), before.get("proofDecision"));
+    app.store.db.drop().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archive() {
@@ -3808,6 +4174,48 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             assert_eq!(inbox.count_documents(key.clone()).await.unwrap(), 1);
         }
         let initial = inbox.find_one(key.clone()).await.unwrap().unwrap();
+        // Reuse the exact checked provider history and permissions. An
+        // archived recheck cannot become a first solution or bypass access.
+        if matches!(
+            scenario,
+            "retry"
+                | "owner_update"
+                | "write_update"
+                | "outsider_update"
+                | "unverified_first_merge"
+        ) {
+            let binding = registration();
+            let attempt = attempt(&binding);
+            let mut citation = initial
+                .get_document("verifiedReceipt")
+                .unwrap()
+                .get_document("citation")
+                .unwrap()
+                .clone();
+            citation
+                .get_document_mut("topicProof")
+                .unwrap()
+                .insert("paperOnly", true);
+            let evidence = attempt.merge_evidence(&citation).unwrap();
+            let access = app
+                .problem_provisioner
+                .proof_access("20", REPOSITORY)
+                .await
+                .unwrap();
+            let current = attempt.fetch_pull(&access, 4).await.unwrap();
+            assert_eq!(
+                attempt
+                    .check_proof_author(&app, &access, &evidence, false, &current)
+                    .await,
+                match scenario {
+                    "retry" => Err("accepted_solution_required"),
+                    "outsider_update" => Err("proof_author_or_write_access_required"),
+                    "unverified_first_merge" => Err(OWNER_UNVERIFIED),
+                    _ => Ok(()),
+                },
+                "{scenario}"
+            );
+        }
         if scenario == "owner_update" {
             let citation = initial
                 .get_document("verifiedReceipt")

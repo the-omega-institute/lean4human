@@ -98,6 +98,18 @@ The same-origin form sends the current subject to `POST /api/auth/orcid/start?lo
 
 The orcidBindings document is the credit receipt. Both the Paper account key and canonical iD are unique. A new receipt stores the grant amount at binding. Later changes affect new bindings only. Receipts without a reward field count as 100 credits once. After an interruption, refresh the account page and authorize again only if the link is missing. Disabling the client preserves existing credits. Restore this collection with the account data without issuing additional credits.
 
+## Platform publication on Zenodo
+
+A GitHub contributor submits the proof and `paper/note.tex` in one pull request. Topic discovery is optional. The contributor can leave after opening the PR. No Lean4Human account, NyxID call, Zenodo login or browser callback is required. A paper-only supplement follows the topic repository's existing permissions.
+
+For a joint publication, end the TeX file with one comment starting with `% Lean4Human-Zenodo-v1 ` followed by one JSON object. Supply `title`, `abstract`, ordered personal `authors` (each with `given`, `family`, `contribution` and optional `orcid` and `affiliation`), `project_contribution` and `ai_use`. This declaration requests CC BY 4.0 publication of this edition by the platform under the [standing project byline](../docs/solution-paper-authorship.zh.md). Use self-reported names and optional ORCID iDs. Do not claim identity verification. Keep personal and files-only releases outside platform deposit.
+
+The signed GitHub workflow notification starts the backend. Verify the accepted proof, merged PR and Release artifacts, then persist one operation per root repository and paper commit. Record the PR submitter separately from the creators and application owner. The latter obtains `deposit:write deposit:actions` via `client_credentials`. Keep the credentials in the API secret store. No personal token fallback.
+
+Configure `ZENODO_BASE_URL`, `ZENODO_CLIENT_ID` and `ZENODO_CLIENT_SECRET` together. Use `https://sandbox.zenodo.org` and its application on staging, and `https://zenodo.org` and its application in production. Missing configuration disables direct publication. Use the same origin for the token, upload, publication and record reads. For file downloads only, a 302 from Zenodo may direct one anonymous HTTPS GET to its CERN download gateway. Never forward the platform token or log the temporary URL. Verify the bytes against the original release. The topic page uses `recordOrigin` to label and link to the issuing service. Sandbox records are for testing only.
+
+Verify the public parent, creators, license and both files before displaying the version DOI and concept DOI on the topic page. A revision creates a new version on the previous record. A repeated delivery reuses the operation. Reconcile an uncertain publication by reading the original record only. The existing account endpoints remain separate from this workflow.
+
 ## Link a GitHub account
 
 Register `PUBLIC_BASE_URL/api/auth/github/callback` on the GitHub App using the NyxID sign-in origin. Configure `GITHUB_APP_CLIENT_ID` on the API and inject `GITHUB_APP_CLIENT_SECRET` from the deployment secret store. The API uses [GitHub App user authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) and checks the account with `GET /user`.

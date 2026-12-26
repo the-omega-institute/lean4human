@@ -374,7 +374,7 @@ pub fn login_reply<T>(error: Option<bool>, code: Option<T>) -> LoginReply<T> {
     r matches LoginReply::Exchange(sent) ==> code == Some(sent),
     (r is Cancelled) == (claimed && denial == Some(true) && code.is_none()),
 ))]
-pub fn orcid_reply(claimed: bool, denial: Option<bool>, code: Option<&str>) -> LoginReply<&str> {
+pub fn claimed_reply(claimed: bool, denial: Option<bool>, code: Option<&str>) -> LoginReply<&str> {
     match (claimed, denial, code) {
         (true, None, Some(c)) if matches!(c.len(), 1..=2048) => LoginReply::Exchange(c),
         (true, Some(true), None) => LoginReply::Cancelled,
@@ -383,17 +383,30 @@ pub fn orcid_reply(claimed: bool, denial: Option<bool>, code: Option<&str>) -> L
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (!error && bearer && access && lifetime > 0 && authenticate && canonical_id),
+    ok == (!error && bearer && access && lifetime > 0 && exact_scopes && expected_identity),
 ))]
-pub fn orcid_token(
+pub fn valid_oauth_grant(
     error: bool,
     bearer: bool,
     access: bool,
     lifetime: u64,
-    authenticate: bool,
-    canonical_id: bool,
+    exact_scopes: bool,
+    expected_identity: bool,
 ) -> bool {
-    !error && bearer && access && lifetime > 0 && authenticate && canonical_id
+    !error && bearer && access && lifetime > 0 && exact_scopes && expected_identity
+}
+
+/// Only the frozen edition set for this approved uploader can receive a grant.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (count > 0 && distinct_digests && uploader && unchanged),
+))]
+pub fn zenodo_submission(
+    count: usize,
+    distinct_digests: bool,
+    uploader: bool,
+    unchanged: bool,
+) -> bool {
+    count != 0 && distinct_digests && uploader && unchanged
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(status => ensures
@@ -816,4 +829,197 @@ pub fn personal_token(
     timely: bool,
 ) -> bool {
     audience && !service_account && live_delegation && timely
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Deserialize, serde::Serialize, utoipa::ToSchema)
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "lowercase"))]
+pub(crate) enum OrcidSource {
+    None,
+    Linked,
+    Manual,
+}
+
+/// Only a manual byline can supply an identifier. A linked iD always comes
+/// from the signed-in account's immutable binding, never the submitted JSON.
+#[cfg_attr(verus_keep_ghost, verus_spec(plan => ensures
+    plan.is_some() == (if source is Manual { supplied && valid } else { !supplied }),
+    (plan == Some(true)) == (source is Linked && !supplied),
+))]
+pub(crate) fn paper_orcid_lookup(source: OrcidSource, supplied: bool, valid: bool) -> Option<bool> {
+    match source {
+        OrcidSource::Manual if supplied && valid => Some(false),
+        OrcidSource::None if !supplied => Some(false),
+        OrcidSource::Linked if !supplied => Some(true),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (length <= 100 && !forbidden),
+))]
+pub(crate) fn paper_author_name(length: usize, forbidden: bool) -> bool {
+    length <= 100 && !forbidden
+}
+
+/// Revision zero is the absent document. Only that revision may insert.
+/// Reserve one exact JSON integer for the successful write receipt.
+#[cfg_attr(verus_keep_ghost, verus_spec(plan => ensures
+    plan.is_some() == (0 <= expected < 9_007_199_254_740_991int),
+    plan matches Some((next, insert)) ==> next == expected + 1 && (insert == (expected == 0)),
+))]
+pub(crate) fn paper_preference_write(expected: i64) -> Option<(i64, bool)> {
+    if !(0..9_007_199_254_740_991).contains(&expected) {
+        return None;
+    }
+    Some((expected + 1, expected == 0))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (if initial { inserted && matched == 0 } else { !inserted && matched == 1 }),
+))]
+pub(crate) fn paper_preference_saved(initial: bool, inserted: bool, matched: u64) -> bool {
+    if initial {
+        inserted && matched == 0
+    } else {
+        !inserted && matched == 1
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (1 <= revision <= 9_007_199_254_740_991int),
+))]
+pub(crate) fn stored_paper_revision(revision: i64) -> bool {
+    (1..=9_007_199_254_740_991).contains(&revision)
+}
+
+/// Draft ownership is mandatory. A public GET can redact the owner.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (uploader > 0 && ((published && !disclosed) || (disclosed && owner == uploader))),
+))]
+pub fn zenodo_owner(uploader: u64, owner: u64, disclosed: bool, published: bool) -> bool {
+    uploader != 0
+        && if disclosed {
+            owner == uploader
+        } else {
+            published
+        }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (cc_by && uncited && joint && approved && company && no_personal_doi),
+))]
+pub fn zenodo_eligible(
+    cc_by: bool,
+    uncited: bool,
+    joint: bool,
+    approved: bool,
+    company: bool,
+    no_personal_doi: bool,
+) -> bool {
+    cc_by && uncited && joint && approved && company && no_personal_doi
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (n > 0 && n <= 31457280 && valid_digest),
+))]
+pub fn zenodo_descriptor(n: u64, valid_digest: bool) -> bool {
+    n != 0 && n <= 30 * 1024 * 1024 && valid_digest
+}
+
+/// A direct transfer can already be readable before its commit.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (same_file && ((upload && pending) || (completed && exact_size))),
+))]
+pub fn zenodo_file_receipt(
+    same_file: bool,
+    upload: bool,
+    pending: bool,
+    completed: bool,
+    exact_size: bool,
+) -> bool {
+    same_file && ((upload && pending) || (completed && exact_size))
+}
+
+/// Every earlier step must already be confirmed. An outstanding write
+/// blocks every subsequent write, including a second publish.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == ((length==7 || length==8) && cursor < length && !uncertain &&
+        ((prepared && !prior) || (rejected && prior && same_request))),
+))]
+pub fn zenodo_may_write(
+    cursor: usize,
+    length: usize,
+    uncertain: bool,
+    prepared: bool,
+    rejected: bool,
+    prior: bool,
+    same_request: bool,
+) -> bool {
+    (length == 7 || length == 8)
+        && cursor < length
+        && !uncertain
+        && ((prepared && !prior) || (rejected && prior && same_request))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (status == 400 || status == 401 || status == 403 || status == 413 ||
+           status == 415 || status == 422 || status == 429),
+))]
+pub fn zenodo_rejected(status: u16) -> bool {
+    matches!(status, 400 | 401 | 403 | 413 | 415 | 422 | 429)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (canonical && (!pinned || matches)),
+))]
+pub fn zenodo_grant_owner(canonical: bool, pinned: bool, matches: bool) -> bool {
+    canonical && (!pinned || matches)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (if historical { appointed && distinct && !standing } else { standing }),
+))]
+pub fn zenodo_joint_authority(
+    historical: bool,
+    appointed: bool,
+    distinct: bool,
+    standing: bool,
+) -> bool {
+    if historical {
+        appointed && distinct && !standing
+    } else {
+        standing
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (authority && account && evidence && publication && deposit && byline),
+))]
+pub fn zenodo_edition(
+    authority: bool,
+    account: bool,
+    evidence: bool,
+    publication: bool,
+    deposit: bool,
+    byline: bool,
+) -> bool {
+    authority && account && evidence && publication && deposit && byline
+}
+
+/// Only a successful push from the registered topic main may deliver a release.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (successful && push && main && same_repository && valid_commit),
+))]
+pub fn zenodo_release(
+    successful: bool,
+    push: bool,
+    main: bool,
+    same_repository: bool,
+    valid_commit: bool,
+) -> bool {
+    successful && push && main && same_repository && valid_commit
 }

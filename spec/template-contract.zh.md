@@ -50,6 +50,14 @@
 
 网站保留 84009d8 的独立工作流摘要。新模板同时固定登记、证明与归档工作流，旧题的运行和尝试仍按原版本核对。更新模板不会重放已有题仓的归档。
 
+## 预发布单题论文
+
+[预发布模板 #14](https://github.com/the-omega-institute/lean4human-prover-template-staging/issues/14) 与[网站 #1974](https://github.com/the-omega-institute/lean4human/issues/1974) 按本次 staging 授权，采用 [Mathesis 2013bfc6](https://github.com/the-omega-institute/mathesis/commit/2013bfc6f06d0a547d796402183209880f496026)。验收样本固定这组登记与两个工作流的 SHA-256。沿用原工具链、上游解析、第 18 步上传和 v1 编译回执。生产模板保持原版。已建题仓按各自原版本核验，保留 c3cc674c 的两份独立摘要。已解题按需通过官方模板维护 PR 升级，保留命题、证明和首解。回退时先停止新仓采用，保留已建仓的版本支持。
+
+- 单个已准入且允许更新的目标，从当前受保护的 main 提交。首解 PR 可附带一个普通文件 `paper/note.tex`，格式为自足的非空白 UTF-8，至多 262144 字节。首解合入后，原解答者或有题仓写权限者可另开仅改此文件的 PR。修改现有 Lean 解答须单独提交。
+- 检查器复验原 Lean 项目。网站对照固定 base 和 head 的差异、首解历史和权限。仅交稿的回执归档供合入与重放使用，不增加证明记录，不改变首解归属。
+- 含稿合入后，题仓隔离编译并以 `solution-paper-<合入 SHA>` 发布 `paper.pdf`、根文件为 `note.tex` 的 `source.zip` 和 `manifest.json`。网站验证对应提交、目标和文件摘要。缺证不交付，论文失败不改变证明结论。预发布仅预演归档，不申请 DOI。
+
 ## 固定输入与证据
 
 1. 新模板登记使用 `mathesis.paper-targets.v1`。仓名为 `the-omega-institute/lean4human-prover-template`，分支为 `main`，`targets` 是空对象，无 `primary`，`auto_merge` 为假。检查器 `harness_revision`、更新能力 `allow_solution_updates`、Lean 工具链与 Mathlib 提交见样本的 `registry`。禁止额外顶层字段。当前版本不在环境中预写 `libraries`。

@@ -2,13 +2,14 @@ import { startBrowserPresence } from './browserPresence.ts'
 import { assignmentOutcome, readAssignments, type Assignment } from './paperAssignmentModel.ts'
 import assert from 'node:assert/strict'
 import { dirname } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 import {
   ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, honorEvidenceHref, orcidAccountView,
   paperEvidenceHref, readAccountHonors, readContributions, readDisclosure, readOrcidAccount, requestGitHubAccount,
+  readPaperPreferences, savePaperPreferences, type PaperPreferences, readZenodoSubmissions,
   leaderboardEditor, requestLeaderboardParticipation, requestSession, signInHref, updateBrowserAccount, type AccountHonors,
 } from './account.ts'
 import { pageHref } from './locale.ts'
@@ -216,6 +217,89 @@ test('ORCID callback markers only select fixed notices for an unlinked account',
   }
 })
 
+const defaults: PaperPreferences = { revision: 0, mode: 'doi', authorName: '', orcidSource: 'none', orcid: null }
+const linkedId = '0000-0002-1825-0097'
+const manualId = '0000-0002-1694-233X'
+
+test('paper preferences use the signed-in subject and save only the chosen byline fields', async () => {
+  const signal = new AbortController().signal
+  const draft: PaperPreferences = { ...defaults, mode: 'paper', authorName: '　李 明  ' }
+  for (const value of [
+    defaults, { ...defaults, revision: 3 }, draft, { ...draft, mode: 'lean', orcidSource: 'linked', orcid: linkedId },
+    ...[manualId, '000000021694233x', ' https://orcid.org/' + manualId + ' '].map(orcid =>
+      ({ ...defaults, orcidSource: 'manual' as const, orcid })),
+    { ...draft, orcidSource: 'manual', orcid: manualId, authorName: '𐐀'.repeat(100) },
+  ] satisfies PaperPreferences[]) {
+    const expected = { ...value, authorName: value.authorName.trim(), orcid: value.orcidSource === 'manual' ? manualId : value.orcid }
+    const receipt = { ...expected, revision: value.revision + 1 }
+    const request = (method: 'PUT' | 'GET'): typeof fetch => async (url, init) => {
+      assert.equal(url, '/api/v1/account/paper-preferences')
+      assert.equal(init?.method ?? 'GET', method)
+      assert.equal(init?.credentials, 'same-origin')
+      assert.equal(init?.cache, 'no-store')
+      assert.equal(init?.signal, signal)
+      const headers = new Headers(init?.headers)
+      assert.equal(headers.get('X-Chrono-Expected-Subject'), 'Ada%2F%E7%94%B2')
+      assert.equal(headers.get('Authorization'), null)
+      if (method === 'PUT') {
+        assert.equal(init?.mode, 'same-origin')
+        assert.equal(headers.get('Content-Type'), 'application/json')
+        assert.deepEqual(JSON.parse(String(init?.body)), { ...expected, orcid: value.orcidSource === 'manual' ? manualId : null })
+      } else {
+        assert.equal(init?.body, undefined)
+      }
+      return Response.json(receipt)
+    }
+    assert.deepEqual(await savePaperPreferences('Ada/甲', value, signal, request('PUT')), receipt)
+    assert.deepEqual(await readPaperPreferences('Ada/甲', signal, request('GET')), receipt)
+  }
+  assert.deepEqual(await readPaperPreferences('a', signal, async () => Response.json(defaults)), defaults)
+})
+
+test('paper preferences reject unsafe names and invalid ORCID inputs before sending anything', async () => {
+  const signal = new AbortController().signal
+  const request: typeof fetch = async () => assert.fail('invalid draft reached the API')
+  for (const authorName of ['𐐀'.repeat(101), '\nAda', 'Ada\t', 'A\u0085', 'A\u061c', 'A\u200f', 'A\u2028', '\u202eA', 'A\u2069']) {
+    await assert.rejects(savePaperPreferences('a', { ...defaults, authorName }, signal, request), /invalidName/)
+  }
+  for (const orcid of ['', null, '0000-0002-1825-0098', '0000-00021825-0097', 'https://example.com/' + linkedId]) {
+    await assert.rejects(savePaperPreferences('a', { ...defaults, orcidSource: 'manual', orcid }, signal, request), /invalidOrcid/)
+  }
+  await assert.rejects(savePaperPreferences('a', { ...defaults, orcidSource: 'linked' }, signal, request), /orcidNotLinked/)
+})
+
+test('paper preferences reject invalid reads, stale or mismatched receipts and replies after account switches', async () => {
+  const signal = new AbortController().signal
+  const linked = { ...defaults, orcidSource: 'linked' as const, orcid: linkedId }
+  const receipt = { ...linked, revision: 1 }
+  const missing = { ...receipt, orcid: null }
+  assert.deepEqual(await readPaperPreferences('a', signal, async () => Response.json(missing)), missing)
+  for (const patch of [{ revision: -1 }, { revision: 0.5 }, { revision: 2 ** 53 }, { mode: 'other' }, { authorName: null },
+    { authorName: 'A\u202e' }, { orcidSource: 'none' }, { orcidSource: 'manual', orcid: null }, { orcid: '0000-0002-1825-0098' }]) {
+    await assert.rejects(readPaperPreferences('a', signal, async () => Response.json({ ...receipt, ...patch })))
+  }
+  for (const patch of [{ revision: 0 }, { revision: 2 }, { mode: 'lean' }, { authorName: 'Ada' },
+    { orcidSource: 'manual' }, { orcid: manualId }, { orcid: null }]) {
+    await assert.rejects(savePaperPreferences('a', linked, signal, async () => Response.json({ ...receipt, ...patch })), /unconfirmed/)
+  }
+  for (const operation of [readPaperPreferences, (subject: string, signal: AbortSignal, request: typeof fetch) =>
+    savePaperPreferences(subject, linked, signal, request)]) {
+    const controller = new AbortController()
+    await assert.rejects(operation('a', controller.signal, async () => {
+      controller.abort()
+      return Response.json(receipt)
+    }), { name: 'AbortError' })
+    for (const [status, message] of [[401, 'signedOut'], [403, 'denied'], [409, 'accountChanged'], [503, 'unavailable']] as const) {
+      await assert.rejects(operation('a', signal, async () => Response.json({ error: 'account_changed' }, { status })), { message })
+    }
+  }
+  for (const [status, error, message] of [[409, 'paper_preferences_revision_conflict', 'conflict'],
+    [400, 'invalid_author_name', 'invalidName'], [400, 'invalid_orcid', 'invalidOrcid'],
+    [400, 'orcid_not_linked', 'orcidNotLinked'], [422, 'invalid', 'invalidPreferences']] as const) {
+    await assert.rejects(savePaperPreferences('a', linked, signal, async () => Response.json({ error }, { status })), { message })
+  }
+})
+
 test('GitHub linking and unlinking use the current subject and same-origin API', async () => {
   const urls = { status: '/api/auth/github/identity', start: '/api/auth/github/start?lang=zh&delegate=true&renew=true', unlink: '/api/auth/github/identity', stop: '/api/auth/github/delegation' }
   const methods = { status: 'GET', start: 'POST', unlink: 'DELETE', stop: 'DELETE' }
@@ -400,12 +484,120 @@ test('leaderboard participation drops the former binding’s pending save and ta
   assert.deepEqual(states.at(-1), { phase: 'saved', value: { githubId: '77', participating: true, revision: 9 } })
 })
 
-test('leaderboard participation offers the confirmed switch or the right recovery action in both locales', async t => {
+const edition = {
+  problem: 'L4H-20990102-120000-A1B2-SyntheticAlpha', commit: 'a'.repeat(40), title: 'A < B',
+  state: 'verified', doi: '10.5281/zenodo.123',
+}
+const submission = { batch: 'private-batch', phase: 'completed', items: [edition] }
+
+test('Zenodo progress uses one private GET and discards stale or unsupported responses', async () => {
+  const controller = new AbortController()
+  const subject = 'a/b 账户'
+  let calls = 0
+  const progress = await readZenodoSubmissions(subject, controller.signal, async (url, init) => {
+    calls++
+    assert.equal(url, '/api/v1/account/zenodo-submissions')
+    assert.equal(init?.mode, 'same-origin')
+    assert.equal(init?.redirect, 'error')
+    assert.equal(init?.method ?? 'GET', 'GET')
+    assert.equal(init?.body, undefined)
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(init?.signal, controller.signal)
+    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+    return Response.json({ batches: [submission, { ...submission, batch: 'empty', items: [] }] })
+  })
+  assert.equal(calls, 1)
+  assert.deepEqual(progress, [submission])
+  await assert.rejects(readZenodoSubmissions(subject, controller.signal, async () =>
+    Response.json({ batches: [submission] }, { status: 202 })))
+  const read = (batches: unknown) => readZenodoSubmissions(subject, controller.signal, async () => Response.json({ batches }))
+  assert.deepEqual(await read([]), [])
+  for (const patch of [{ phase: 'authorized' }, { batch: '' }, { items: [{ ...edition, state: 'unknown' }] },
+    { items: [{ ...edition, problem: '../other' }] }, { items: [{ ...edition, commit: 'old' }] }]) {
+    await assert.rejects(read([{ ...submission, ...patch }]))
+  }
+  for (const [status, message] of [[401, 'signedOut'], [403, 'denied'], [409, 'accountChanged'], [503, 'unavailable']] as const) {
+    await assert.rejects(readZenodoSubmissions(subject, controller.signal, async () => Response.json({}, { status })), { message })
+  }
+  await assert.rejects(readZenodoSubmissions(subject, controller.signal, async () => {
+    controller.abort()
+    return Response.json({ batches: [submission] })
+  }), { name: 'AbortError' })
+})
+
+test('Zenodo progress shows only the topic and verified version links, in both languages', async t => {
+  const vite = await accountRenderer(t)
+  const { ZenodoSubmissionList } = await vite.ssrLoadModule('/src/AccountPage.tsx')
+  const states = ['pending', 'publishing', 'blocked', 'duplicate', 'uncertain', 'checking', 'verified'] as const
+  const phases = ['submitted', 'paused', 'completed'] as const
+  const batches = phases.map((phase, i) => ({
+    batch: 'private-batch-' + i, phase,
+    items: i === 0 ? states.map((state, index) => ({ ...edition, state, commit: String(index).repeat(40) }))
+      : [{ ...edition, doi: i === 1 ? '10.5281/zenodo.123?redirect' : '10.5281/zenodo.0' }],
+  }))
+  const data = await readZenodoSubmissions('a', new AbortController().signal, async () => Response.json({ batches }))
+  for (const [locale, copy] of [['en', en], ['zh', zh]] as const) {
+    const render = (batches: typeof data) => renderToStaticMarkup(createElement(ZenodoSubmissionList, { locale, batches }))
+    assert.equal(render([]), '')
+    const html = render(data)
+    assert.ok(html.includes(copy.zenodoTitle))
+    for (const state of [...states, ...phases]) assert.ok(html.includes(copy[`zenodo-${state}`]), state)
+    assert.ok(html.includes('href="' + problemHref(locale, edition.problem) + '"'))
+    assert.ok(html.includes('A &lt; B'))
+    assert.ok(html.includes('href="https://doi.org/' + edition.doi + '"'))
+    assert.equal(html.match(/https:\/\/doi\.org\//g)?.length, 1)
+    assert.doesNotMatch(html, /<form|<button|<input|\/api\/|private-batch|redirect|zenodo\.0/)
+  }
+})
+
+async function accountRenderer(t: TestContext) {
   const vite = await createServer({
     root: dirname(import.meta.dirname), configFile: false, envDir: false,
     server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
   })
   t.after(() => vite.close())
+  return vite
+}
+
+test('paper preferences show only confirmed binding choices and recoverable outcomes in both locales', async t => {
+  const vite = await accountRenderer(t)
+  const { PaperPreferencesForm } = await vite.ssrLoadModule('/src/OrcidAccount.tsx')
+  for (const copy of [en, zh]) {
+    const render = (state: unknown, linkedOrcid: string | null = null) =>
+      renderToStaticMarkup(createElement(PaperPreferencesForm, { copy, state, linkedOrcid, change() {} }))
+    const empty = render({ phase: 'ready', value: defaults })
+    assert.match(empty, /id="paper-preferences"/)
+    assert.match(empty, /name="authorName"[^>]*value=""/)
+    assert.match(empty, /checked="" value="doi"/)
+    assert.match(empty, /disabled=""[^>]*value="linked"/)
+    assert.ok(empty.includes(copy.paperModeLean) && empty.includes(copy.paperModePaper) && empty.includes(copy.paperModeDoi))
+    const linked = render({ phase: 'ready', value: { ...defaults, orcidSource: 'linked', orcid: linkedId } }, linkedId)
+    assert.ok(linked.includes(linkedId))
+    assert.doesNotMatch(linked, /disabled=""[^>]*value="linked"|name="orcid"/)
+    const missing = render({ phase: 'ready', value: { ...defaults, orcidSource: 'linked' } })
+    assert.ok(missing.includes(copy.paperNoLink))
+    assert.match(missing, /<button[^>]*disabled/)
+    const manual = { ...defaults, authorName: 'Ada', orcidSource: 'manual', orcid: manualId }
+    for (const phase of ['saving', 'saved', 'invalidOrcid', 'conflict', 'saveError']) {
+      const html = render({ phase, value: manual })
+      assert.ok(html.includes(manualId) && html.includes('Ada'))
+      assert.equal(html.includes(copy.paperSaved), phase === 'saved')
+      assert.equal(html.includes(copy.paperReload), phase === 'conflict' || phase === 'saveError')
+      assert.equal(html.includes('role="alert"'), !['saved', 'saving'].includes(phase))
+      if (phase === 'saving') assert.match(html, /<button[^>]*disabled/)
+    }
+    for (const state of ['loading', 'sessionChanged', 'readError']) {
+      const html = render(state, linkedId)
+      assert.doesNotMatch(html, /<input/)
+      assert.ok(!html.includes(linkedId) && !html.includes(copy.paperSaved))
+      if (state !== 'loading') assert.ok(html.includes(state === 'sessionChanged' ? copy.check : copy.paperReload))
+    }
+  }
+})
+
+test('leaderboard participation offers the confirmed switch or the right recovery action in both locales', async t => {
+  const vite = await accountRenderer(t)
   const { LeaderboardControl } = await vite.ssrLoadModule('/src/GitHubAccount.tsx')
   for (const copy of [en, zh]) {
     const render = (state: unknown, disabled = false) =>

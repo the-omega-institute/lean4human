@@ -98,6 +98,18 @@ NyxID 换发时不返回新 ID 令牌。API 将 [UserInfo](https://github.com/Ch
 
 orcidBindings 按 Paper 账号键和规范 iD 分别保证唯一。该记录同时是奖励凭据。首次绑定时保存当次读取的奖励，之后改配置不会改变已发奖励。早期没有 reward 字段的记录按 100 分计一次。回调中断后先刷新账号页，尚未绑定再重新授权。停用客户端可暂停新绑定，保留原记录与积分。恢复数据时一并恢复该集合，不要重发积分。
 
+## 平台向 Zenodo 直发联署稿
+
+投稿人只需在原题仓提交一次含证明与 `paper/note.tex` 的 GitHub PR。选题技能可选。提交后可以退出，无需注册 Lean4Human、调用 NyxID、登录 Zenodo 或等待回调。补稿沿用原仓权限。
+
+联署稿在 TeX 末行写一行 `% Lean4Human-Zenodo-v1 ` 和一个 JSON 对象。字段为 `title`、`abstract`、按序的个人 `authors`、`project_contribution` 和 `ai_use`。个人写 `given`、`family`、`contribution`，可选 `orcid` 和 `affiliation`。姓名和 iD 为自报信息。这条声明表示按[项目常设联署规则](../docs/solution-paper-authorship.zh.md)委托平台以 CC BY 4.0 公开归档本版。个人稿和只交文件的稿件省略声明。
+
+原站收到 GitHub 签名的构建完成事件后，核对已接收的证明、合入 PR 和题仓 Release，按根仓与含稿提交持久化一次操作。分别记录 PR 提交人、论文作者和上传人。上传人是平台机密应用的所有者。后端用 `client_credentials` 申请 `deposit:write deposit:actions`。客户端凭据只存入 API 服务密钥，不回退个人令牌。
+
+两站用相同的 `ZENODO_BASE_URL`、`ZENODO_CLIENT_ID` 和 `ZENODO_CLIENT_SECRET`。预发布配 `https://sandbox.zenodo.org` 及该应用的凭据，正式站配 `https://zenodo.org` 及其凭据。缺少配置时关闭直发。授权、上传、发布与记录读取始终使用同一地址。仅下载文件时，按 Zenodo 返回的 302 到其 CERN 网关匿名读取一次。不得转发平台凭据或记录临时链接。下载结果与原发布文件逐字节核对。题页通过 `recordOrigin` 展示服务域名并直达记录。沙箱记录仅供测试。
+
+核实公开记录的父号、作者、许可和两份文件后，原题展示版本号与概念号。修订从上一版建立新版本。重送沿用原操作，发布结果未明只读回原记录。已有账号接口独立于此流程。
+
 ## 绑定 GitHub 账户
 
 将 GitHub App 的回调配置为 `PUBLIC_BASE_URL/api/auth/github/callback`，与 NyxID 登录使用相同来源。在 API 服务上设置 `GITHUB_APP_CLIENT_ID`，从部署密钥存储注入 `GITHUB_APP_CLIENT_SECRET`。API 通过 [GitHub App 用户授权](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) 取得令牌，并用 `GET /user` 核对账户。

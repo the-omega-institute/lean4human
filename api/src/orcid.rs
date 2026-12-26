@@ -103,8 +103,8 @@ pub(crate) fn routes() -> Router<App> {
         .route(CALLBACK, get(callback).head(|| async { METHOD }))
 }
 
-// verus-boundary 90a3770b0fa66e457733285dc39425917891ba5bc8e80b0af528f6cce18dd33f Rejects non-browser credential headers via channel and opens the issuer-bound session with the expected subject check.
-fn browser_session<'a>(
+// verus-boundary cb6a9fbb459d80ed536f9d1d92cdb3cf85b4095a990ccf36bace35ff479e8f8a Rejects non-browser credential headers via channel and opens the issuer-bound session with the expected subject check.
+pub(crate) fn browser_session<'a>(
     app: &'a App,
     headers: &HeaderMap,
 ) -> Result<(&'a Browser, VerifiedBrowserSession)> {
@@ -219,7 +219,7 @@ fn account(locale: Option<&str>, result: &str) -> Response {
 #[utoipa::path(get, path = "/api/auth/orcid/callback", operation_id = "orcidCallback", security(("BrowserSession" = [])),
     params(("state" = String, Query), ("code" = Option<String>, Query), ("error" = Option<String>, Query)),
     responses((status = 302, description = "Return to the account page with the authorization outcome")))]
-// verus-boundary 46403fdea25004772870fd783009606a8a35a22ff722c511ec3fde64adafd2c8 Claims one unexpired MongoDB state for this login, uses orcid_reply before exchanging a code and reports the durable binding via orcid_result.
+// verus-boundary 5430c1b6ead46f50de7363421b705cfae74ec9651945ed2de4f97eb4829c0c99 Claims one unexpired MongoDB state for this login, uses claimed_reply before exchanging a code and reports the durable binding via orcid_result.
 pub(crate) async fn callback(
     State(app): State<App>,
     headers: HeaderMap,
@@ -255,7 +255,7 @@ pub(crate) async fn callback(
     };
     let locale = claim.as_ref().and_then(|flow| flow.locale.as_deref());
     let denied = query.error.as_deref().map(|error| error == "access_denied");
-    let code = match policy::orcid_reply(claim.is_some(), denied, query.code.as_deref()) {
+    let code = match policy::claimed_reply(claim.is_some(), denied, query.code.as_deref()) {
         LoginReply::Exchange(code) => code,
         LoginReply::Cancelled => return account(locale, "cancelled"),
         LoginReply::Failed => return account(locale, "failed"),
@@ -278,7 +278,7 @@ struct Token {
     orcid: String,
 }
 
-// verus-boundary d3a46a5f28e1c2007cf0bcce77e30a5c0fa939661d9b7ef0462f50f3e34218a3 Posts the code with the shared non-redirecting HTTP client, bounds the JSON response and checks orcid_token against the canonical Paper iD.
+// verus-boundary e623ec9878ce402917991c417cfc8a8cb87ad65793221cff2cde6bf8180c3b06 Posts the code with the shared non-redirecting HTTP client, bounds the JSON response and checks valid_oauth_grant against the canonical Paper iD.
 async fn exchange(
     http: &reqwest::Client,
     oauth: &OAuth,
@@ -310,7 +310,7 @@ async fn exchange(
         bytes.extend_from_slice(&chunk);
     }
     let reply: Token = serde_json::from_slice(&bytes).map_err(|_| "failed")?;
-    if !policy::orcid_token(
+    if !policy::valid_oauth_grant(
         reply.error.is_some(),
         reply.token_type.eq_ignore_ascii_case("bearer"),
         policy::valid_text(policy::Text::Bearer, reply.access_token.as_bytes()),

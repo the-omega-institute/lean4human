@@ -560,7 +560,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary f5dd1f4774a6d714341307421487a7e74b47737aa3f90b884d8849bce2450053 Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
+    // verus-boundary 5eb2e4b178625645b815f65ab0f7aac00e35cca1bc68df6fb0eaca4c48393cac Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -660,9 +660,25 @@ impl Attempt<'_> {
         let number = evidence.identity.pull_request;
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let (topic, created_at) = if run.topic_workflow() {
-            let (topic, canonical) = self
+            let (mut topic, canonical) = self
                 .check_topic(access, run, pull, &evidence.identity, &upload)
                 .await?;
+            // The v1 contributor is the PR writer. Only the verified checker
+            // and the immutable base/head diff can distinguish a recheck.
+            let identity = &evidence.identity;
+            if migration_checker(&identity.harness_revision) == policy::Checker::SolutionPaper
+                && identity.base != self.registration.baseline_sha
+            {
+                let comparison: Value = json(access.request(
+                    Method::GET,
+                    &format!(
+                        "repos/{}/compare/{}...{}?per_page=1",
+                        self.slug, identity.base, identity.head
+                    ),
+                ))
+                .await?;
+                topic.paper_only = paper_only_change(&comparison, &identity.base)?;
+            }
             (Some(topic), canonical.pull.created_at)
         } else if let Some(original) = pull {
             (None, original.created_at.clone())
@@ -709,7 +725,7 @@ impl Attempt<'_> {
         Ok((citation, bytes))
     }
 
-    // verus-boundary 4f51242455147a3f3e771bb7619c9718c2a2d5d647e2626f6e79374d478194cb Reads the canonical pull and protected workflow and returns the same provider response for permission checks.
+    // verus-boundary 7a203b12dddfdb4e3b599901701e39ed69c0daef437024e6b949fbb1953d9cc3 Reads the canonical pull and protected workflow and returns the same provider response for permission checks.
     async fn check_topic(
         &self,
         access: &ProofAccess<'_>,
@@ -732,23 +748,26 @@ impl Attempt<'_> {
                 head_branch: canonical.pull.head.branch.clone(),
                 author_id: canonical.user.id.to_string(),
                 base_sha: Some(identity.base.clone()),
+                paper_only: false,
             },
             canonical,
         ))
     }
 
-    // verus-boundary 9680afaf9269e8b60971be36c3153b0dd17ded0cd0dcb837ff6a31f9d8c37c21 Rechecks the current contributor and GitHub write access for recovery and the stored first solution for ordinary updates.
+    // verus-boundary de0200b5b451ff9bef69986752093b969171413b196e26df3ad0e6b8988fa8ec Rechecks the current contributor and GitHub write access for recovery and the stored first solution for ordinary updates.
     async fn check_proof_author(
         &self,
         app: &App,
         access: &ProofAccess<'_>,
-        base: &str,
+        evidence: &MergeEvidence,
         policy_upgrade: bool,
-        recovery: bool,
         current: &CanonicalPull,
     ) -> Verification<()> {
+        let base = evidence.base.as_str();
+        let recovery = evidence.recovery;
+        let paper_only = evidence.topic.paper_only;
         let template = policy_upgrade && requested_template(&current.pull.head.branch).is_some();
-        if !template && !recovery && base == self.registration.baseline_sha {
+        if !template && !recovery && !paper_only && base == self.registration.baseline_sha {
             return Ok(());
         }
         let inbox = app
@@ -773,7 +792,7 @@ impl Attempt<'_> {
             if !current.user.can_update(access, self.slug, &owner).await? {
                 return Err("proof_author_or_write_access_required");
             }
-        } else if template {
+        } else if template || paper_only {
             return Err("accepted_solution_required");
         }
         Ok(())
@@ -1149,7 +1168,7 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary cc440820c1c9bbb94971c8d20ba119f90b8abe7d9bce53bc04f55bd9b46c91b4 Checks the GitHub candidate and head commits, recovery tree, protected base, pull and contributor permission.
+    // verus-boundary 11e93e34f70e2dae6211766d78dae44d7119998f13f6dd83412a31d40a504202 Checks the GitHub candidate and head commits, recovery tree, protected base, pull and contributor permission.
     pub(super) async fn current_merge_candidate(
         &self,
         app: &App,
@@ -1206,7 +1225,7 @@ impl Attempt<'_> {
             return Err("topic_main_mismatch");
         }
         topic.check(&current, self, number, base, head)?;
-        self.check_proof_author(app, access, base, policy_upgrade, *recovery, &current)
+        self.check_proof_author(app, access, evidence, policy_upgrade, &current)
             .await?;
         if current.test_merge_sha()? != merge {
             return Err("merge_candidate_pending");
@@ -1570,7 +1589,7 @@ impl Registration {
             .map(|solution| solution.owner))
     }
 
-    // verus-boundary 4a260cf43fc2d231b540ece949e00dbd299fa2ad8708bf64649af8d5da02bb59 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
+    // verus-boundary 2fbee81524d5bb78e6970c7f8a52a95bccc273e89a4cd024d9a0386ea2eaa353 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
     pub(super) async fn first_solution(
         &self,
         access: &ProofAccess<'_>,
@@ -1633,6 +1652,7 @@ impl Registration {
             proof.extend(doc! {
                 "problemId": &self.problem_id,
                 "verifiedReceipt.citation.proofSha": &head,
+                "verifiedReceipt.citation.topicProof.paperOnly": {"$ne":true},
                 "verifiedReceipt.citation.receiptEvidence.workflowKind": TOPIC_SOURCE,
                 "verifiedReceipt.citation.receiptEvidence.workflowRevision": &previous,
                 "verifiedReceipt.citation.verdict": {"$in": ["proved", "disproved", POLICY_UPGRADE, TITLE_ERRATUM]},
@@ -2201,6 +2221,31 @@ struct TopicProof {
     author_id: String,
     #[serde(default)]
     base_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    paper_only: bool,
+}
+
+// verus-boundary 6d1227a7a8684749a27837996c7375c7c77b7f911b735a1b59a6f002752a7c7c Projects the pinned GitHub comparison and its file names and statuses into paper_supplement.
+fn paper_only_change(comparison: &Value, base: &str) -> Verification<bool> {
+    let files = comparison["files"]
+        .as_array()
+        .ok_or("paper_change_unverified")?;
+    let single = match files.as_slice() {
+        [file] => Some(file),
+        _ => None,
+    };
+    policy::paper_supplement(
+        comparison["base_commit"]["sha"] == base && comparison["merge_base_commit"]["sha"] == base,
+        !files.is_empty()
+            && files.iter().all(|file| {
+                file["filename"]
+                    .as_str()
+                    .is_some_and(|name| !name.is_empty())
+            }),
+        single.is_some_and(|file| file["filename"] == "paper/note.tex"),
+        single.is_some_and(|file| matches!(file["status"].as_str(), Some("added" | "modified"))),
+    )
+    .ok_or("paper_change_unverified")
 }
 
 impl TopicProof {
@@ -2777,6 +2822,196 @@ fn download_host(url: &url::Url) -> bool {
                 || host.ends_with(".actions.githubusercontent.com")
         }),
     )
+}
+
+pub(crate) struct PaperOrigin<'a> {
+    pub problem: &'a str,
+    pub repository: &'a str,
+    pub id: u64,
+    pub target: &'a str,
+    pub proof: &'a str,
+    pub commit: &'a str,
+    pub tex: &'a str,
+}
+
+impl PaperOrigin<'_> {
+    // verus-boundary 88d06478a1b701bece48aea5a98be760b39327f6f9bfe8fe8b14da6ed15c9cd6 Project the saved GitHub and Lean identifiers to staging_paper before deriving the Catalog key.
+    pub(crate) fn work(&self) -> Option<String> {
+        let key = match self.repository.strip_prefix("lean4human/") {
+            Some(problem) => problem,
+            None if policy::staging_paper(
+                self.repository.strip_prefix("lean4human-staging/") == Some(self.problem)
+                    && crate::problem_ids::valid(self.problem),
+                self.id != 0,
+                self.target.len() == 64 && sha(self.target),
+            ) =>
+            {
+                self.repository
+            }
+            None => return None,
+        };
+        Some(format!("lean4human-{}", hash(key.as_bytes())))
+    }
+}
+
+// verus-boundary 3a0293c5b806a7602acf35622ec9ab6e187384abeb3d71f54c969f94ab308531 Check the public byline shape for paper_origin. Catalog verifies contributor identities, contributions and permissions.
+pub(crate) fn staging_byline(record: &Value) -> bool {
+    let credit = &record["authorship"];
+    let (Some(authors), Some(contributions), Some(contact)) = (
+        record["authors"].as_array(),
+        credit["contributions"].as_array(),
+        credit["corresponding_author"].as_u64(),
+    ) else {
+        return false;
+    };
+    let people = match credit["track"].as_str() {
+        Some("joint") => {
+            let Some((team, people)) = authors.split_last() else {
+                return false;
+            };
+            if team
+                != &json!({"name":"The Omega Institute",
+                "affiliation":"A project of ChronoAI Pte. Ltd., Singapore"})
+            {
+                return false;
+            }
+            people
+        }
+        Some("individual") => authors.as_slice(),
+        _ => return false,
+    };
+    let present = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+    contact < people.len() as u64
+        && contributions.len() == authors.len()
+        && contributions.iter().all(present)
+        && present(&credit["ai_use"])
+        && people.iter().all(|p| {
+            p["name"].as_str().is_some_and(|s| {
+                let name = s.trim();
+                !name.is_empty()
+                    && !["Lean4Human", "The Omega Institute", "ChronoAI Pte. Ltd."]
+                        .iter()
+                        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+            })
+        })
+}
+
+/// This historical lookup never requests a deposit. The fixed Mathesis origin is trusted
+/// for publication, authorization and verification of the Zenodo files.
+// verus-boundary 20cabb40f58913b19138becf6b8d4ffe6ba3746bc195aeab6017ea4607d62c57 Read bounded, anonymous Mathesis metadata only for an eligible work and delegate verification to archived_note.
+pub(crate) async fn solution_doi(
+    http: &reqwest::Client,
+    origin: PaperOrigin<'_>,
+    pdf: &str,
+    source: &str,
+) -> Option<String> {
+    let work = origin.work()?;
+    let staging = origin.repository.starts_with("lean4human-staging/");
+    let query = if staging { "?version=1" } else { "" };
+    let response = http
+        .get(format!(
+            "https://mathesis-omega-research.apps.chrono-ai.fun/api/v1/collected-papers/{work}{query}"
+        ))
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await
+        .ok()?;
+    if response.status() != StatusCode::OK {
+        return None;
+    }
+    let bytes = read_bounded(response, MAX_JSON).await.ok()?;
+    let record: Value = serde_json::from_slice(&bytes).ok()?;
+    archived_note(&record, &work, pdf, source, staging.then_some(&origin)).map(str::to_owned)
+}
+
+// verus-boundary 1cc93fec5fe00f0a41de27e69ffd8906d14823ca11ae03337784de5fa3ffe6a0 Project the Mathesis edition, original proof and publication fields to paper_origin, archive_route and published_note.
+fn archived_note<'a>(
+    record: &'a Value,
+    work: &str,
+    pdf: &str,
+    source: &str,
+    staging: Option<&PaperOrigin<'_>>,
+) -> Option<&'a str> {
+    let authorization = &record["resolution_archive"];
+    let doi = record["archive"]["doi"].as_str()?;
+    let authorship = &record["authorship"];
+    let marker = if staging.is_some() {
+        "lean4human-staging-zenodo-v1"
+    } else {
+        "lean4human-zenodo-v1"
+    };
+    let binding = staging.is_some_and(|s| {
+        record["staging"]
+            == json!({
+                "repository_id": s.id.to_string(), "paper_commit": s.commit, "tex_sha256": s.tex
+            })
+    });
+    let original = staging.is_some_and(|s| {
+        record["problems"].as_array().is_some_and(|problems| {
+            let [problem] = problems.as_slice() else {
+                return false;
+            };
+            let url = format!(
+                "https://just-for-staging.lean4human.org/api/v1/problems/{}",
+                s.problem
+            );
+            problem["name"] == s.problem
+                && problem["source"]["kind"] == "url"
+                && problem["source"]["locator"] == url
+        })
+    });
+    let proof = staging.is_some_and(|s| {
+        let url = format!(
+            "https://github.com/{}/blob/{}/lean/proofs/proposition/Solution.lean",
+            s.repository, s.proof
+        );
+        record["lean"]["revision"] == s.proof && record["lean"]["url"] == url
+    });
+    if !policy::paper_origin(
+        staging.is_some(),
+        record.get("staging").is_some(),
+        binding,
+        original,
+        proof,
+        staging.is_some() && staging_byline(record),
+    ) {
+        return None;
+    }
+    let route = policy::archive_route(
+        record.get("authorship").is_none(),
+        authorship["authors_approved"] == true
+            && authorship["company"] == "ChronoAI Pte. Ltd."
+            && authorship["platform"] == "Lean4Human"
+            && authorship["project"] == "The Omega Institute",
+        authorship["track"] == "individual"
+            && authorship["archive_doi"] == doi
+            && authorship.get("company_approval").is_none(),
+        record.get("resolution_archive").is_some(),
+        authorship["track"] == "joint"
+            && authorship.get("archive_doi").is_none()
+            && authorship["company_approval"]
+                .as_str()
+                .is_some_and(|id| id.len() == 40 && sha(id)),
+        authorization["marker"] == marker
+            && authorization["version"] == 1
+            && record["published_on"] == authorization["authorized_at"]
+            && authorization["pdf_sha256"] == pdf
+            && authorization["source_sha256"] == source,
+    );
+    policy::published_note(
+        record["id"] == work,
+        record["kind"] == "note" && record["revision"] == "1",
+        route
+            && record["license"] == "CC-BY-4.0"
+            && record["published_on"]
+                .as_str()
+                .is_some_and(|s| OffsetDateTime::parse(s, &Rfc3339).is_ok()),
+        record["pdf"]["sha256"] == pdf,
+        record["source"]["sha256"] == source,
+        doi.strip_prefix("10.5281/zenodo.").is_some_and(decimal)
+            && record["archive"]["concept_doi"] != doi,
+    )
+    .then_some(doi)
 }
 
 #[derive(Deserialize)]
@@ -3517,7 +3752,7 @@ fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     Ok((plan, receipt, hash(&log)))
 }
 
-// verus-boundary 49620d57df560b840ae489ec27481bd2a0d7b7a1bb92437ca19ae478613cd335 Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
+// verus-boundary 791f21d31bd2c2ced006912ae7bd039c1ef366b6766c726222f5f10c56f5c6ad Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
 fn check_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -3591,7 +3826,9 @@ fn check_archive(
     let comparison = &receipt.comparison;
     let compiler_only = matches!(
         migration_checker(&identity.harness_revision),
-        policy::Checker::Compiler | policy::Checker::SerializedPublisher
+        policy::Checker::Compiler
+            | policy::Checker::SerializedPublisher
+            | policy::Checker::SolutionPaper
     );
     if receipt.schema != SCHEMA
         || !policy::kernel_evidence(policy::KernelReceipt {
@@ -3865,6 +4102,10 @@ mod availability_tests {
             );
             assert_eq!(
                 check(&compiled, crate::provisioning::SERIALIZED_PUBLISHER),
+                Ok(())
+            );
+            assert_eq!(
+                check(&compiled, crate::provisioning::SOLUTION_PAPER_CHECKER),
                 Ok(())
             );
             assert_eq!(check(&jobs, CHECKER), Err(UPLOAD_UNAVAILABLE));

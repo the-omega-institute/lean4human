@@ -7,7 +7,8 @@ import type { Locale } from './locale'
 import { messages } from './messages'
 import { allProblems, catalogHref } from './problems'
 import { readResearchPresence, type ResearchPresence } from './researchPresence'
-import { SkillInvocation } from './SkillInvocation'
+import { TopicInvocation } from './SkillInvocation'
+import type { BrowserAccount } from './useBrowserAccount'
 import { usePaperRefresh } from './usePaperRefresh'
 
 const modeCopy: Record<AgentPromptMode, readonly [string, string]> = {
@@ -67,10 +68,9 @@ function ResearchSessions({ locale, copy }: { locale: Locale, copy: Record<strin
   </div>
 }
 
-export function AgentQuickstart({ locale }: { locale: Locale }) {
+export function AgentQuickstart({ locale, account }: { locale: Locale; account: BrowserAccount }) {
   const copy = messages(locale, 'home')
   const [mode, setMode] = useState<AgentPromptMode>(agentPromptModes[0])
-  const prompt = buildAgentParticipationPrompt(mode)
   const [label, hint] = modeCopy[mode]
 
   useLayoutEffect(() => {
@@ -94,7 +94,8 @@ export function AgentQuickstart({ locale }: { locale: Locale }) {
         </button>)}
       </div>
       <p id="agent-mode-hint" className="agent-command-hint">{copy[hint]}</p>
-      <SkillInvocation key={mode} locale={locale} prompt={prompt} label={copy[label]} />
+      <TopicInvocation locale={locale} account={account} label={copy[label]} scope={mode}
+        task={choice => buildAgentParticipationPrompt(mode, choice, location.origin)} />
     </div>
     <ResearchSessions locale={locale} copy={copy} />
   </section>

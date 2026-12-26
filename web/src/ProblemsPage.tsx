@@ -8,13 +8,13 @@ import {
 import { contributionTermsHref, paperHref } from './paperRoutes'
 import { MathText } from './MathText'
 import { LeanCode } from './LeanCode'
-import { SkillInvocation } from './SkillInvocation'
+import { SkillInvocation, TopicInvocation } from './SkillInvocation'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
   addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, attributionCorrectionHref, citedDeclarations, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
-  problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
+  canWritePaper, problemFormula, problemHref, problemRoute, readProblem, readSolutionPaper, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
 import { CategoryIcon, OriginByline, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
@@ -319,14 +319,14 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
     </main>
   }
   const problem = result.data
-  if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} />
+  if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} account={account} />
   const formula = problemFormula(problem, problemFormulas)
   const action = problemAction(problem.status !== 'unproved', problem.status === 'disproved')
   const disproof = action === 'disproofs'
   const settled = action !== 'contribute'
   const evidence = contributionEvidence(problem)
   const contributeUrl = contributionHref(locale, problem.problemId)
-  const contributeLabel = problem.acceptedSolution ? t.updateSolution : t.contributeProof
+  const contributeLabel = contributionTitle(problem, t)
   const hasSources = Boolean(problem.source || problem.references.length > 0)
   const plaque = !settled ? <UnclaimedVeinBanner locale={locale} />
     : problem.inscription ? <DetailInscriptionPlaque locale={locale} status={problem.status}
@@ -354,6 +354,8 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
         <section><h2 id="statement" tabIndex={-1}>{t.statement}</h2><MathText text={problem.statement} /></section>
         {problem.assumptions && <section><h2>{t.assumptions}</h2><MathText text={problem.assumptions} /></section>}
         {formula && <section><h2>{t.formula}</h2><MathText text={String.raw`\[${formula}\]`} wrap /></section>}
+        {problem.acceptedSolution && canWritePaper(problem, location.origin) &&
+          <SolutionPaperLinks problem={problem} locale={locale} />}
         <section>
           <h2><Code2 size={19} aria-hidden="true" />{t.lean}</h2>
           <pre tabIndex={0}><LeanCode source={problem.leanStatement} /></pre>
@@ -425,6 +427,43 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   </main>
 }
 
+function SolutionPaperLinks({ problem, locale }: { problem: ProblemDetail; locale: Locale }) {
+  const t = messages(locale, 'problems')
+  const load = useMemo(() => (signal: AbortSignal) =>
+    readSolutionPaper(problem.problemId, problem.repository.url, problem.target.digest, signal), [problem])
+  const { result, retry } = useCatalogRequest(load)
+  if (result && 'error' in result) return <section className="problem-actions">
+    <span>{t.paperUnavailable}</span><button className="secondary-button" onClick={retry}>{t.retry}</button>
+  </section>
+  const paper = result?.data
+  if (!paper) return null
+  const service = paper.recordOrigin ? new URL(paper.recordOrigin).host + ' · ' : ''
+  const record = (doi: string) => paper.recordOrigin
+    ? paper.recordOrigin + '/records/' + doi.split('.').at(-1)
+    : 'https://doi.org/' + doi
+  return <section className="solution-paper">
+    <h2><BookOpen size={19} aria-hidden="true" />{t.solutionPaper}</h2>
+    <div className="problem-actions">
+      <a className="primary-button" href={paper.pdfUrl}>{t.downloadPaper}</a>
+      <a className="catalog-text-link" href={paper.sourceUrl}>{t.downloadSource}</a>
+      <a className="catalog-text-link" href={'https://github.com/' + paper.repository + '/releases/tag/' + paper.tag}
+        title={paper.commit}>GitHub <code>{paper.commit.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" /></a>
+      {paper.doi && <a className="catalog-text-link" href={record(paper.doi)}>
+        {service}DOI {paper.doi}
+      </a>}
+      {paper.conceptDoi && <a className="catalog-text-link" href={record(paper.conceptDoi)}>
+        {service}{locale === 'zh' ? '全部版本' : 'All versions'} {paper.conceptDoi}
+      </a>}
+    </div>
+    {!paper.doi && <details>
+      <summary>{t.archivePreview}</summary>
+      <p>{t.archiveLimits}</p>
+      <SkillInvocation locale={locale} label={t.archivePreview} skillLabel={t.archiveGuide}
+        prompt={{ skill: 'lean4human-paper-archive', site: location.origin, problem: problem.problemId, commit: paper.commit }} />
+    </details>}
+  </section>
+}
+
 function ProofReuse({ problem, locale, copy }: { problem: ProblemDetail; locale: Locale; copy: Record<string, string> }) {
   const revision = problem.acceptedSolution?.mergeSha ?? problem.target.baselineSha
   return <div>
@@ -450,9 +489,13 @@ function SolutionAcceptance({ problem, copy, locale }: { problem: ProblemDetail;
   </div>
 }
 
-function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
+function contributionTitle(problem: ProblemDetail, t: Record<string, string>) {
+  if (!problem.acceptedSolution) return t.contributeProof
+  return canWritePaper(problem, location.origin) ? t.updateOrWrite : t.updateSolution
+}
+
+function ProofContribution({ locale, problem, account }: { locale: Locale; problem: ProblemDetail; account: BrowserAccount }) {
   const t = messages(locale, 'problems')
-  const prompt = contributionPrompt(problem, t)
   const cloneCommands = [
     'git clone YOUR_FORK_URL lean4human-proof',
     'cd lean4human-proof',
@@ -466,7 +509,7 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <ArrowLeft size={15} aria-hidden="true" />{t.backToProblem}
     </a>
     <header className="problem-title">
-      <h1>{problem.acceptedSolution ? t.updateSolution : t.contributeProof}</h1>
+      <h1>{contributionTitle(problem, t)}</h1>
       <p className="contribution-problem-name">{problem.title}</p>
       <OriginByline locale={locale} literature={problem.literature} articleHref={problemHref(locale, problem.problemId)} />
       <span className="catalog-identifier">{problem.problemId}</span>
@@ -486,7 +529,11 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <section className="contribution-panel" aria-labelledby="agent-heading">
         <h2 id="agent-heading">{t.agentHeading}</h2>
         <p>{t.agentDescription}</p>
-        <SkillInvocation locale={locale} label={t.agentHeading} prompt={prompt} />
+        {canWritePaper(problem, location.origin)
+          ? <TopicInvocation locale={locale} label={t.agentHeading} account={account} scope={problem.problemId}
+              accepted={Boolean(problem.acceptedSolution)} task={choice => contributionPrompt(problem, t, choice, location.origin)} />
+          : <SkillInvocation locale={locale} label={t.agentHeading}
+              prompt={contributionPrompt(problem, t, { mode: 'lean' }, location.origin)} />}
       </section>
       <section className="contribution-panel" aria-labelledby="local-heading">
         <h2 id="local-heading">{t.localHeading}</h2>

@@ -239,6 +239,9 @@
 .problem-title h1 { max-width: 48ch; }
 .problem-title .problem-origin { margin-block: 10px 12px; font-size: 1.125rem; }
 .problem-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 12px; }
+.solution-paper details { margin-top: 12px; }
+.solution-paper summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+.solution-paper .skill-invocation pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .solution-acceptance { margin-block-start: 10px; color: var(--muted); overflow-wrap: anywhere; }
 .solution-evidence { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 4px; }
 .solution-evidence strong { color: var(--fg); }

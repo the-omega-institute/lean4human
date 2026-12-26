@@ -24,6 +24,7 @@ use utoipa::ToSchema;
 pub(crate) mod overview_view;
 #[path = "problems/public_evidence.rs"]
 pub(crate) mod public_evidence;
+pub(crate) mod solution_paper;
 
 const INVALID_QUERY: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_catalog_query");
 const INVALID_LIMIT: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_catalog_limit");
@@ -112,6 +113,7 @@ impl IntoResponse for CatalogFailure {
 
 #[derive(Default)]
 pub struct PublicProblems {
+    paper_cache: solution_paper::Cache,
     pub(crate) receipts: crate::live::receipts::Changes,
     tags_prepared: OnceCell<()>,
     pub(super) evidence_prepared: OnceCell<()>,
@@ -2550,7 +2552,13 @@ async fn detail(
 
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(list, detail),
+    paths(
+        list,
+        detail,
+        solution_paper::metadata,
+        solution_paper::pdf,
+        solution_paper::source
+    ),
     components(schemas(
         CatalogOverview,
         CatalogGrowthDay,
@@ -2560,6 +2568,7 @@ async fn detail(
         ProblemPage,
         ProblemSummary,
         ProblemDetail,
+        solution_paper::PaperMetadata,
         ChartedWorkRef,
         AcceptedSolution,
         AcceptedSolutionReceipt,
@@ -2581,7 +2590,7 @@ async fn detail(
 )]
 pub struct ProblemCatalog;
 
-// verus-boundary dee33f129faa00aa22423b10afe52a1ec339f25714c6a4eb0c23e1050e58d8d9 Register the public problem catalog, taxonomy, overview and detail routes with Axum.
+// verus-boundary 70493884f63dfdf7f4eaa1e45a145a4a7a076b196b21b12ebd7971baafb26421 Register the public problem catalog, taxonomy, overview and detail routes with Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems", get(list))
@@ -2593,4 +2602,16 @@ pub fn routes() -> Router<App> {
         .route("/api/v1/problems/subjects", get(subjects))
         .route("/api/v1/problems/tags", get(tags))
         .route("/api/v1/problems/{problemId}", get(detail))
+        .route(
+            "/api/v1/problems/{problemId}/solution-paper",
+            get(solution_paper::metadata),
+        )
+        .route(
+            "/api/v1/problems/{problemId}/solution-paper/{commit}/paper.pdf",
+            get(solution_paper::pdf),
+        )
+        .route(
+            "/api/v1/problems/{problemId}/solution-paper/{commit}/source.zip",
+            get(solution_paper::source),
+        )
 }

@@ -37,7 +37,7 @@ mathesis-verifier = { git = "https://github.com/the-omega-institute/mathesis", r
 mathesis-proof-harness = { git = "https://github.com/the-omega-institute/mathesis", rev = "823039f81f40306bc9598ff6a7b7f120f5102cc2" }
 mongodb = { version = "3", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
 redis = { version = "1", default-features = false, features = ["connection-manager", "tokio-rustls-comp", "tls-rustls-webpki-roots"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 rmp-serde = "1"

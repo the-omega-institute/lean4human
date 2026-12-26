@@ -492,6 +492,7 @@ export default function PapersPage({ locale, account, route, hash }: {
     {!mine && !nominations && <PaperRules locale={locale} copy={copy} />}
     {!mine && !nominations && <section className="contribution-terms" aria-labelledby="contribution-terms">
       <h2 id="contribution-terms" tabIndex={-1}>{copy.contributionTerms}</h2>
+      <p>{copy.topicTaskTerms}</p>
       <p>{copy.grantTerms}{' '}<a href={ccBy}>{copy.licenseText}</a></p>
       <p>{copy.reuseTerms}</p>
       <p>{copy.creditTerms}</p>

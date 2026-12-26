@@ -31,9 +31,12 @@ export function pageHref(locale: Locale, page: StaticPage): string {
   return '/' + locale + '/' + (page === 'home' ? '' : page)
 }
 
+export function isProductionSite(hostname: string): boolean {
+  return ['lean4human.org', 'www.lean4human.org', 'lean4human-lean4human.apps.nyxid.ai'].includes(hostname)
+}
+
 export function transparencyHref(hostname: string): string {
-  const production = ['lean4human.org', 'www.lean4human.org', 'lean4human-lean4human.apps.nyxid.ai'].includes(hostname)
-  return production ? 'https://transparency.lean4human.org/explorer/' : 'https://transparency-staging.lean4human.org/explorer/'
+  return isProductionSite(hostname) ? 'https://transparency.lean4human.org/explorer/' : 'https://transparency-staging.lean4human.org/explorer/'
 }
 
 const contributorPath = /^(paper-)?contributors\/([^/]+)$/
