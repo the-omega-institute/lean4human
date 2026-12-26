@@ -9,6 +9,7 @@ use mongodb::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     convert::Infallible,
     sync::{Arc, Weak},
     time::Duration,
@@ -85,6 +86,8 @@ impl Offers {
 struct Request {
     route: Route,
     events: Vec<String>,
+    #[serde(default)]
+    confirmed: HashMap<String, i32>,
     #[cfg(all(test, feature = "dispatch-load"))]
     #[serde(skip)]
     enqueued: Option<std::time::Instant>,
@@ -131,7 +134,7 @@ impl Message<Request> for Scheduler {
     }
 }
 
-// verus-boundary f53eb9e1df14aa22e0f0a8a1842eed38246b9f174eded48e150a714497202354 Renew the conditional MongoDB owner lease and decode Kameo event identifiers for the time-fenced ledger call.
+// verus-boundary dfb4ae68e9d1ecfe33ef30acb1c24b9817d47efa7b08b52bfff56b3aac68e12a Renew the conditional MongoDB owner lease and decode Kameo event identifiers for the time-fenced ledger call.
 async fn execute(
     app: Weak<Application>,
     id: String,
@@ -174,7 +177,7 @@ async fn execute(
     }
     #[cfg(all(test, feature = "dispatch-load"))]
     let _ledger = sample::start("ledger");
-    ledger::fenced_offer(&app, &msg.route, &choices, until)
+    ledger::offer_with_findings(&app, &msg.route, &choices, &msg.confirmed, until)
         .await
         .map_err(|_| ())
 }
@@ -252,7 +255,7 @@ impl Node {
         }
     }
 
-    // verus-boundary 02677b63a4c23774c3eb4262db0370dbd28adc3701c936d86be9b2f2cd527c63 Send directly or decode and dial the MongoDB-selected Kameo reference and relay the reply.
+    // verus-boundary 7b1ed97ec3cccc1de03d93b8d4641692b3cf6c40f738df768c85085056ae8549 Send directly or decode and dial the MongoDB-selected Kameo reference and relay the reply.
     async fn send(&self, app: &App, owner: &Document, msg: &Request) -> Result<Option<Delivery>> {
         if owner.get_str("instance").map_err(|_| DOWN)? == self.id {
             return self
@@ -260,6 +263,7 @@ impl Node {
                 .ask(Request {
                     route: msg.route.clone(),
                     events: msg.events.clone(),
+                    confirmed: msg.confirmed.clone(),
                     #[cfg(all(test, feature = "dispatch-load"))]
                     enqueued: Some(std::time::Instant::now()),
                 })
@@ -285,11 +289,12 @@ impl Node {
 const UNREACHABLE: ApiError =
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "research_host_unreachable");
 
-// verus-boundary f14b2a18b6878f72c7af78d2065682cdabce2bf1862406d4bf60f4a25bfb6821 Initialize a single mailbox, relay offers, and read the durable ledger after an uncertain transport reply.
+// verus-boundary 4e073eb8b9e20a4acb83479a03887604a5cf6991adc7b451386cbeb606dd8fa4 Initialize a single mailbox, relay offers, and read the durable ledger after an uncertain transport reply.
 pub(super) async fn offer(
     app: &App,
     route: &Route,
     choices: Vec<Candidate>,
+    confirmed: HashMap<String, i32>,
 ) -> Result<Option<Delivery>> {
     let cell = &app.research_coordinator.0;
     if cell.get().is_none() {
@@ -303,6 +308,7 @@ pub(super) async fn offer(
     let msg = Request {
         route: route.clone(),
         events: choices.into_iter().map(|c| c.event_id).collect(),
+        confirmed,
         #[cfg(all(test, feature = "dispatch-load"))]
         enqueued: None,
     };
@@ -498,7 +504,10 @@ mod tests {
                                     .await
                                     .unwrap();
                                 let start = Instant::now();
-                                let result = offer(app, &route, proofs()).await.unwrap().unwrap();
+                                let result = offer(app, &route, proofs(), HashMap::new())
+                                    .await
+                                    .unwrap()
+                                    .unwrap();
                                 let elapsed = start.elapsed().as_micros();
                                 assert_eq!(
                                     ledger::current(app, &route).await.unwrap().as_ref(),
@@ -527,15 +536,20 @@ mod tests {
                         }
                         // Exercise full-size remote input while recovering a real delivery.
                         json!(
-                            offer(&app, &ledger::test_route("user-0"), choices)
-                                .await
-                                .unwrap()
-                                .unwrap()
-                                .delivery_id
+                            offer(
+                                &app,
+                                &ledger::test_route("user-0"),
+                                choices,
+                                (0..4096).map(|i| (format!("{i:024x}"), 1)).collect()
+                            )
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .delivery_id
                         )
                     }
                     account => json!(
-                        offer(&app, &ledger::test_route(account), proofs())
+                        offer(&app, &ledger::test_route(account), proofs(), HashMap::new())
                             .await
                             .unwrap()
                             .unwrap()

@@ -47,8 +47,7 @@ pub(super) use policy::{maintenance_verdict, POLICY_UPGRADE, TITLE_ERRATUM};
 const TARGET_REGISTRY: &str = "lean/targets.json";
 const RECOVERY_WORKFLOW: &str = ".github/workflows/paper-proof-recovery.yml";
 const RECOVERY_FILEMAP: &str = ".chrono-harness/filemap.project.json";
-const RECOVERY_PUBLISHER: &str = "d832787af26e4f2ea4a262b93ab60abdcec4e8cf";
-// The registered Mathesis 0.8.11 -> 0.8.13 update in the reviewed 6285 tree.
+// The registered Mathesis 0.8.11 -> 0.8.13 update in each registered tree.
 const RECOVERY_LAYER_FILES: [&str; 8] = [
     "docs/layer-mathesis/CHANGELOG.md",
     "docs/layer-mathesis/LAYOUT.md",
@@ -178,7 +177,7 @@ struct PullAuthor {
 #[derive(Debug, PartialEq, Eq)]
 enum MaintenanceSource {
     BookTemplate(String),
-    RecoveryPublisher,
+    RecoveryPublisher(&'static str),
 }
 
 impl PullAuthor {
@@ -560,7 +559,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary 5eb2e4b178625645b815f65ab0f7aac00e35cca1bc68df6fb0eaca4c48393cac Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
+    // verus-boundary 0d6a9878ab4ff51c0306d45db05187c40458df09be44c568d749bef4a8827033 Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -635,7 +634,7 @@ impl Attempt<'_> {
                     MaintenanceSource::BookTemplate(revision) => {
                         evidence.insert("bookTemplateRevision", revision);
                     }
-                    MaintenanceSource::RecoveryPublisher => {
+                    MaintenanceSource::RecoveryPublisher(revision) => {
                         topic.check(
                             &canonical,
                             self,
@@ -646,7 +645,7 @@ impl Attempt<'_> {
                         if !canonical.user.has_write_access(access, self.slug).await? {
                             return Err("proof_author_or_write_access_required");
                         }
-                        evidence.insert("recoveryPublisherRevision", RECOVERY_PUBLISHER);
+                        evidence.insert("recoveryPublisherRevision", revision);
                     }
                 }
             }
@@ -798,7 +797,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary 2b9bf646d02af38560386c37eddbe636c125d78d48d70bbe3a7974701c40cb7b Reads GitHub comparisons, recursive trees and pinned bytes for the applicable recovery, template or migration policy.
+    // verus-boundary a160c9f307449ccbcab4558ad285ca831834d41ee8cb41cecb9dd18efc844690 Reads GitHub comparisons, recursive trees and pinned bytes for the applicable recovery, template or migration policy.
     async fn check_policy_change(
         &self,
         app: &App,
@@ -847,10 +846,11 @@ impl Attempt<'_> {
                 raw_file(access, &prefix, RECOVERY_FILEMAP, head),
             )?;
             check_recovery_delta(&comparison, &before, &tree, base, head, &workflow, &filemap)?;
+            let pin = policy::recovery(base).ok_or(INVALID_UPGRADE)?;
             let paper = paper_policy(&identity.harness_revision).ok_or(INVALID_UPGRADE)?;
             return Ok((
                 paper.checker,
-                Some(MaintenanceSource::RecoveryPublisher),
+                Some(MaintenanceSource::RecoveryPublisher(pin.publisher.revision)),
                 None,
             ));
         }
@@ -1120,7 +1120,7 @@ impl Attempt<'_> {
         Ok(merge)
     }
 
-    // verus-boundary 563be9dccec2fa34af63a3f6bb9463942e9e73e602cc0b9805c232fa05363428 Decodes archived PR, attempt and workflow bindings for recovery_maintenance and recovery_repository before merge preflight.
+    // verus-boundary 2cf80432552d1d88bbabb64aacafd4fbe3b59e831bff235aaf71f8cc3078101d Decodes archived PR, attempt and workflow bindings for recovery_maintenance and recovery_repository before merge preflight.
     pub(super) fn merge_evidence(&self, citation: &Document) -> Verification<MergeEvidence> {
         let topic: TopicProof = mongodb::bson::deserialize_from_document(
             citation
@@ -1155,7 +1155,7 @@ impl Attempt<'_> {
             && (!recovery_maintenance(citation)
                 || citation.get_str("runId").ok() != Some(self.run.to_string().as_str())
                 || citation.get_i64("runAttempt").ok() != Some(self.attempt)
-                || !policy::recovery_repository(self.repository, self.slug))
+                || !policy::recovery_repository(self.repository, self.slug, &base))
         {
             return Err(INVALID_UPGRADE);
         }
@@ -1589,7 +1589,7 @@ impl Registration {
             .map(|solution| solution.owner))
     }
 
-    // verus-boundary 2fbee81524d5bb78e6970c7f8a52a95bccc273e89a4cd024d9a0386ea2eaa353 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
+    // verus-boundary d6efc0597c9e30602ce5c2b0df7a70ece79a219aa1242750626882cc7fc84743 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
     pub(super) async fn first_solution(
         &self,
         access: &ProofAccess<'_>,
@@ -1679,6 +1679,7 @@ impl Registration {
                     "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision": 1,
                     "verifiedReceipt.citation.receiptEvidence.bookTemplateRevision": 1,
                     "verifiedReceipt.citation.receiptEvidence.recoveryPublisherRevision": 1,
+                    "verifiedReceipt.citation.receiptEvidence.workflowRevision": 1,
                     "verifiedReceipt.citation.officialTemplateRevision": 1,
                     "verifiedReceipt.citation.topicProof.headRepository": 1,
                 })
@@ -1723,7 +1724,7 @@ impl Registration {
                             .map_err(|_| OWNER_UNVERIFIED)?;
                         if citation.contains_key("officialTemplateRevision")
                             || source != self.repository_id
-                            || !policy::recovery_repository(repository, slug)
+                            || !policy::recovery_repository(repository, slug, &previous)
                             || !policy::recovery_origin(
                                 repository,
                                 &previous,
@@ -3336,9 +3337,10 @@ pub(super) fn recovery_maintenance(citation: &Document) -> bool {
     )
 }
 
-// verus-boundary eb4c0668d3e63b15e952d7fcd65104c34613ebf85518c95b377cfc12321b5335 Decodes the GitHub commit's parent list and tree reference for recovery_commit at admission and merge.
+// verus-boundary 8f281d7d886efcb678839b0e36bb332452e44e12f3263f96c4bf5c58b45ba1d4 Decodes the GitHub commit's parent list and tree reference for recovery_commit at admission and merge.
 fn recovery_head(parents: &Value, tree: &Value, base: &str) -> bool {
     policy::recovery_commit(
+        base,
         tree["sha"].as_str().unwrap_or_default(),
         matches!(parents.as_array().map(Vec::as_slice), Some([parent]) if parent["sha"] == base),
     )
@@ -3407,7 +3409,7 @@ fn recovery_additions(comparison: &Value) -> Verification<Option<(&str, &str)>> 
         .ok_or(INVALID_UPGRADE)
 }
 
-// verus-boundary 428f86cfdf7b776a6c688cd1ca7cc5289856bdbe37648c29c1855bb8d1765684 Joins GitHub comparison paths to ordinary blobs in both recursive trees and passes the commit, layer changes and raw file digests to recovery policy.
+// verus-boundary df968e5a0a90b805e5a56ff215a6b5c50fd1adcc3eacba041ae26d2960cf54f8 Joins GitHub comparison paths to ordinary blobs in both recursive trees and passes the commit, layer changes and raw file digests to recovery policy.
 fn check_recovery_delta(
     comparison: &Value,
     before: &Value,
@@ -3461,7 +3463,7 @@ fn check_recovery_delta(
             && [TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW]
                 .iter()
                 .all(|path| matches!(old.get(path), Some(("blob", "100644", _)))),
-        policy::recovery_workflow_digest(&hash(workflow)),
+        policy::recovery_workflow_digest(base, &hash(workflow)),
         policy::recovery_filemap_digest(&hash(filemap)),
     )
     .then_some(())
@@ -3501,7 +3503,7 @@ fn check_upgrade_paths(
     Ok(())
 }
 
-// verus-boundary afe9461285aa1e834c51820003a5ce2bd94b95192bb3a00b61015a465fa4e4ec Normalizes stored publisher and checker revisions for recovery_history, managed_template_receipt and migration.
+// verus-boundary fd8444a86dd0e6b837fc8906bb52dd69baa3f0768ff4905ac990c9997c8359a7 Normalizes stored publisher and checker revisions for recovery_history, managed_template_receipt and migration.
 fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification<&'static str> {
     let checker = evidence
         .get_str("checkerRevision")
@@ -3512,10 +3514,14 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         .map(|value| value.as_str().ok_or(OWNER_UNVERIFIED))
         .transpose()?;
     if let Some(publisher) = evidence.get("recoveryPublisherRevision") {
+        let base = evidence
+            .get_str("workflowRevision")
+            .map_err(|_| OWNER_UNVERIFIED)?;
+        let pin = policy::recovery(base).ok_or(OWNER_UNVERIFIED)?;
         let paper = paper_policy(checker).ok_or(OWNER_UNVERIFIED)?;
         return policy::recovery_history(
             migration_checker(checker),
-            publisher.as_str() == Some(RECOVERY_PUBLISHER),
+            publisher.as_str() == Some(pin.publisher.revision),
             !evidence.contains_key("bookTemplateRevision"),
             next == Some(checker),
             prior.is_none_or(|pin| pin == checker),
