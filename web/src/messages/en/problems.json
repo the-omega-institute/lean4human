@@ -74,7 +74,6 @@
   "updateSolution": "Update the accepted solution",
   "updateOrWrite": "Update the solution or write a paper",
   "writeOnly": "Open a separate PR for the TeX paper",
-  "paperGuide": "Paper writing guide",
   "writeOnlyHint": "Submit only paper/note.tex in a new public PR in the same repository. The proof and first solver credit stay unchanged.",
   "targetDigest": "Target digest (SHA-256) {digest}",
   "firstAcceptedBy": "First accepted solution by {author}",

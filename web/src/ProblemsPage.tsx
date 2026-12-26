@@ -8,13 +8,13 @@ import {
 import { contributionTermsHref, paperHref } from './paperRoutes'
 import { MathText } from './MathText'
 import { LeanCode } from './LeanCode'
-import { SkillInvocation, TopicInvocation } from './SkillInvocation'
+import { SkillInvocation } from './SkillInvocation'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
   addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, attributionCorrectionHref, citedDeclarations, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
-  canWritePaper, problemFormula, problemHref, problemRoute, readProblem, readSolutionPaper, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
+  canWritePaper, problemFormula, problemHref, problemRoute, readProblem, readSolutionPaper, readTags, removeTagFilter, selectedTag, sameTag, supplementPrompt, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
 import { CategoryIcon, OriginByline, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
@@ -319,7 +319,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
     </main>
   }
   const problem = result.data
-  if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} account={account} />
+  if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} />
   const formula = problemFormula(problem, problemFormulas)
   const action = problemAction(problem.status !== 'unproved', problem.status === 'disproved')
   const disproof = action === 'disproofs'
@@ -471,8 +471,9 @@ function contributionTitle(problem: ProblemDetail, t: Record<string, string>) {
   return canWritePaper(problem, location.origin) ? t.updateOrWrite : t.updateSolution
 }
 
-function ProofContribution({ locale, problem, account }: { locale: Locale; problem: ProblemDetail; account: BrowserAccount }) {
+function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
   const t = messages(locale, 'problems')
+  const supplement = supplementPrompt(problem, t, location.origin)
   const cloneCommands = [
     'git clone YOUR_FORK_URL lean4human-proof',
     'cd lean4human-proof',
@@ -506,11 +507,12 @@ function ProofContribution({ locale, problem, account }: { locale: Locale; probl
       <section className="contribution-panel" aria-labelledby="agent-heading">
         <h2 id="agent-heading">{t.agentHeading}</h2>
         <p>{t.agentDescription}</p>
-        {canWritePaper(problem, location.origin)
-          ? <TopicInvocation locale={locale} label={t.agentHeading} account={account} scope={problem.problemId}
-              accepted={Boolean(problem.acceptedSolution)} task={choice => contributionPrompt(problem, t, choice, location.origin)} />
-          : <SkillInvocation locale={locale} label={t.agentHeading}
-              prompt={contributionPrompt(problem, t, { mode: 'lean' }, location.origin)} />}
+        <SkillInvocation locale={locale} label={t.agentHeading} prompt={contributionPrompt(problem, t)} />
+        {supplement && <details>
+          <summary>{t.writeOnly}</summary>
+          <p>{t.writeOnlyHint}</p>
+          <SkillInvocation locale={locale} label={t.writeOnly} prompt={supplement} />
+        </details>}
       </section>
       <section className="contribution-panel" aria-labelledby="local-heading">
         <h2 id="local-heading">{t.localHeading}</h2>
