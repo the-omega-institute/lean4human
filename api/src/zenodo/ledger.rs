@@ -263,12 +263,21 @@ async fn active(app: &App, b: &Submission, id: &str, token: &str, publishing: bo
 
 pub(super) enum Outcome {
     Stop(&'static str),
+    Unauthorized,
     Pause,
     Verified(String),
 }
 
-// verus-boundary ff927eecfa00e2d7d510b0a251a677895ba7c138d9fb0a740217f150eece72ba Resolve approved originals, reconcile the one durable operation, then persist a public citation only after complete verification.
+// verus-boundary 4de2c37f1397a5fed3771e5364452a3fe4b939173c9e84741ca83c4eb8a52ca1 Reopen the same durable journal at most once after a definite bearer rejection, revalidating the grant, receipt and originals.
 pub(super) async fn publish(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
+    match publish_once(app, b, id).await? {
+        Outcome::Unauthorized => publish_once(app, b, id).await,
+        outcome => Ok(outcome),
+    }
+}
+
+// verus-boundary e74afafc4eb4db808b3d08142645808e4846b4febfb8e67881199c0f9512cdd8 Resolve approved originals, reconcile the one durable operation, then persist a public citation only after complete verification.
+async fn publish_once(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
     let (r, enabled) = receipt(app, id, &b.account).await?;
     if !enabled || r.approval.uploader != b.uploader {
         return Err(DENIED);
@@ -329,9 +338,13 @@ pub(super) async fn publish(app: &App, b: &Submission, id: &str) -> Result<Outco
         }
         let doi = match result {
             Ok(doi) => doi,
-            Err(rdm::Error::Rejected(401 | 403)) => {
-                grant::invalidate(app, &token).await;
-                return Ok(Outcome::Pause);
+            Err(rdm::Error::Rejected(status @ (401 | 403))) => {
+                let invalidated = grant::invalidate(app, &token, status).await;
+                return Ok(if invalidated && policy::zenodo_bearer_rejected(status) {
+                    Outcome::Unauthorized
+                } else {
+                    Outcome::Pause
+                });
             }
             Err(rdm::Error::Uncertain(_)) => return Ok(Outcome::Stop("uncertain")),
             Err(rdm::Error::Conflict(_)) => return Ok(Outcome::Stop("duplicate")),
@@ -381,7 +394,7 @@ async fn state(
     Ok(updated.matched_count == 1)
 }
 
-// verus-boundary a1ac42cdcd82a0064ce02b9428bcd115db33ba896668a49dcc537a74efd07520 Consume a durable submission once, preserving untouched items on platform failure and the original handle on restart.
+// verus-boundary 20861cfe02c712814610a981b838df4536caca5ce5a41e14d8d7acdcd49a4eac Consume a durable submission once, preserving untouched items on platform failure and the original handle on restart.
 async fn process(app: &App, b: Submission) -> Result<()> {
     if !b.valid() || b.origin != site(app)? {
         return Err(CONFLICT);
@@ -402,7 +415,7 @@ async fn process(app: &App, b: Submission) -> Result<()> {
         };
         let (label, doi) = match outcome {
             Outcome::Verified(doi) => ("verified", Some(doi)),
-            Outcome::Pause => {
+            Outcome::Pause | Outcome::Unauthorized => {
                 paused = true;
                 ("blocked", None)
             }

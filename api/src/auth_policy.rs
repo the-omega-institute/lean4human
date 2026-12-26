@@ -980,6 +980,32 @@ pub fn zenodo_grant_owner(canonical: bool, pinned: bool, matches: bool) -> bool 
     canonical && (!pinned || matches)
 }
 
+/// A positive rejection ends the old exchange. Only a revalidated failed
+/// GitHub release may supersede a pre-upgrade, unbound first claim.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (same_owner && (rejected || (witnessed_redelivery && unbound_initial))),
+))]
+pub fn zenodo_reacquire(
+    same_owner: bool,
+    rejected: bool,
+    witnessed_redelivery: bool,
+    unbound_initial: bool,
+) -> bool {
+    same_owner && (rejected || (witnessed_redelivery && unbound_initial))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == ((status == 400 || status == 401) && invalid_client),
+))]
+pub fn zenodo_client_rejected(status: u16, invalid_client: bool) -> bool {
+    (status == 400 || status == 401) && invalid_client
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (status == 401)))]
+pub fn zenodo_bearer_rejected(status: u16) -> bool {
+    status == 401
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (if historical { appointed && distinct && !standing } else { standing }),
 ))]

@@ -18,6 +18,49 @@ async fn platform_only_no_browser_authorization() {
 }
 
 use crate::auth::tests::mongo_fixture;
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn release_batch_survives_both_finish_orders_and_failed_link_refresh() {
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let inbox = db.collection::<Document>("zenodoReleases");
+    for before in [true, false] {
+        let id = before.to_string();
+        let row = doc! {"_id":&id,"origin":site(&app).unwrap(),"attempt":1i64,"queued":true,"state":"waiting"};
+        inbox.insert_one(&row).await.unwrap();
+        if before {
+            release::finish(&app, &row, Err(UNAVAILABLE)).await.unwrap();
+        }
+        release::finish(&app, &row, Ok(Some("accepted".into())))
+            .await
+            .unwrap();
+        release::finish(&app, &row, Err(UNAVAILABLE)).await.unwrap();
+        let accepted = doc! {"_id":&id,"queued":false,"state":"submitted","batch":"accepted"};
+        assert_eq!(inbox.count_documents(accepted.clone()).await.unwrap(), 1);
+        inbox
+            .update_one(
+                doc! {"_id":&id},
+                doc! {"$set":{"queued":true,"attempt":2i64}},
+            )
+            .await
+            .unwrap();
+        release::finish(&app, &row, Ok(Some("accepted".into())))
+            .await
+            .unwrap();
+        let next = inbox
+            .find_one(doc! {"_id":&id,"queued":true})
+            .await
+            .unwrap()
+            .unwrap();
+        release::finish(&app, &next, Err(UNAVAILABLE))
+            .await
+            .unwrap();
+        assert_eq!(inbox.count_documents(accepted).await.unwrap(), 1);
+    }
+    db.drop().await.unwrap();
+}
+
 const ORIGIN: &str = "https://just-for-staging.lean4human.org";
 const ACCOUNT_PATH: &str = "/api/v1/account/zenodo-submissions";
 

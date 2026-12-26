@@ -52,6 +52,29 @@ async fn issue(
     let mut reply = json!({"scope":SCOPE,"token_type":"Bearer","user":{"id":"42"},
         "access_token":format!("mock-grant-{seq}"),"expires_in":300});
     match fields["client_id"].as_str() {
+        "invalid_scope" => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"invalid_scope"})),
+            )
+                .into_response()
+        }
+        "server_error" => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error":"invalid_client"})),
+            )
+                .into_response()
+        }
+        "corrected" | "owner_changed" if seq == 1 => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"invalid_client"})),
+            )
+                .into_response();
+        }
+        "corrected" => (),
+        "owner_changed" => reply["user"]["id"] = json!(43),
         "ok" => (),
         "number" => {
             reply["user"]["id"] = json!(42);
@@ -75,6 +98,96 @@ async fn issue(
         _ => panic!("unexpected mock client"),
     }
     Json(reply).into_response()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn zenodo_grant_three_replicas_recover_a_definitive_client_rejection_once() {
+    let (mut env, db) = mongo_fixture().await;
+    configured(&mut env, "corrected");
+    let (mock, provider) = start_mock().await;
+    let (a, b, c) = tokio::join!(
+        replica(&env, &mock),
+        replica(&env, &mock),
+        replica(&env, &mock)
+    );
+    assert!(owner(&a, None).await.is_none());
+    assert_eq!(provider.requests.load(Ordering::SeqCst), 1);
+    let start = Instant::now();
+    let results = tokio::join!(owner(&a, None), owner(&b, None), owner(&c, None));
+    let elapsed = start.elapsed();
+    assert_eq!(provider.requests.load(Ordering::SeqCst), 2);
+    assert_eq!(results.0.or(results.1).or(results.2).as_deref(), Some("42"));
+    let mut times = vec![];
+    for peer in [&a, &b, &c].into_iter().cycle().take(30) {
+        let t = Instant::now();
+        assert!(access(peer, "42").await.as_deref() == Some("mock-grant-2"));
+        times.push(t.elapsed().as_micros());
+    }
+    times.sort_unstable();
+    assert_eq!(provider.requests.load(Ordering::SeqCst), 2);
+    let row = a
+        .store
+        .durable_collection(GRANTS)
+        .find_one(doc! {})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_str("phase").unwrap(), "ready");
+    assert!(!row.to_string().contains("mock-grant"));
+    assert!(!row.to_string().contains("synthetic-confidential"));
+    println!(
+        "mock OAuth peers=3 recovery_us={} hits=30 p95_us={} exchanges=2",
+        elapsed.as_micros(),
+        times[28]
+    );
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn zenodo_grant_recovery_preserves_the_pinned_uploader() {
+    let (mut env, db) = mongo_fixture().await;
+    configured(&mut env, "owner_changed");
+    let (mock, provider) = start_mock().await;
+    let app = replica(&env, &mock).await;
+    assert!(access(&app, "42").await.is_none());
+    assert!(access(&app, "43").await.is_none());
+    assert_eq!(provider.requests.load(Ordering::SeqCst), 1);
+    assert!(owner(&app, None).await.is_none());
+    assert!(access(&app, "42").await.is_none());
+    assert_eq!(provider.requests.load(Ordering::SeqCst), 2);
+    let row = app
+        .store
+        .durable_collection(GRANTS)
+        .find_one(doc! {})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_str("uploader").unwrap(), "42");
+    assert!(!row.contains_key("grant"));
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn zenodo_grant_reacquires_only_for_the_same_owner_after_bearer_rejection() {
+    let (mut env, db) = mongo_fixture().await;
+    configured(&mut env, "ok");
+    let (mock, provider) = start_mock().await;
+    let app = replica(&env, &mock).await;
+    let stale = access(&app, "42").await.unwrap();
+    assert!(invalidate(&app, &stale, 401).await);
+    let mut foreign = env.clone();
+    foreign.insert("PUBLIC_BASE_URL".into(), "https://other.example".into());
+    assert!(owner(&replica(&foreign, &mock).await, None).await.is_none());
+    assert!(access(&app, "43").await.is_none());
+    let fresh = access(&app, "42").await.expect("reacquire after HTTP 401");
+    assert_ne!(fresh, stale);
+    assert!(!invalidate(&app, &stale, 401).await);
+    assert!(current(&app, "42", &fresh).await);
+    assert_eq!(provider.requests.load(Ordering::SeqCst), 2);
+    db.drop().await.unwrap();
 }
 
 async fn start_mock() -> (MockServer, Provider) {
@@ -148,7 +261,10 @@ async fn zenodo_grant_requires_platform_configuration_and_exact_response() {
             "{client}"
         );
         assert_eq!(provider.requests.load(Ordering::SeqCst), before + 1);
-        let discovered = exchange(&oauth, None).await.map(|r| r.0);
+        let discovered = exchange(&oauth, None).await.map(|reply| match reply {
+            Exchange::Granted(id, ..) => id,
+            Exchange::InvalidClient => panic!("unexpected OAuth error"),
+        });
         assert_eq!(
             discovered.as_deref(),
             match client {
@@ -179,7 +295,7 @@ async fn zenodo_grant_is_shared_renewed_once_and_invalidated_across_replicas() {
     let initial = start.elapsed();
     assert!(first == "mock-grant-1");
     assert!(current(&b, "42", &first).await);
-    assert_eq!(owner(&b).await.as_deref(), Some("42"));
+    assert_eq!(owner(&b, None).await.as_deref(), Some("42"));
     let started = Instant::now();
     assert!(access(&b, "42").await.as_deref() == Some(first.as_str()));
     let hit = started.elapsed();
@@ -217,14 +333,14 @@ async fn zenodo_grant_is_shared_renewed_once_and_invalidated_across_replicas() {
     let second = left.or(right).unwrap();
     let renewal = started.elapsed();
     assert!(second == "mock-grant-2");
-    invalidate(&b, &first).await;
+    invalidate(&b, &first, 403).await;
     assert!(current(&a, "42", &second).await);
     assert!(!current(&a, "42", &first).await);
-    invalidate(&a, &second).await;
+    invalidate(&a, &second, 403).await;
     assert!(!current(&b, "42", &second).await);
     assert!(access(&b, "42").await.is_none());
     let row = grants.find_one(doc! {"_id":&key}).await.unwrap().unwrap();
-    assert!(owner(&b).await.is_none());
+    assert!(owner(&b, None).await.is_none());
     assert_eq!(row.get_str("phase").unwrap(), "paused");
     assert!(!row.contains_key("grant") && !row.contains_key("renew"));
     assert_eq!(provider.requests.load(Ordering::SeqCst), 2);
@@ -244,9 +360,9 @@ async fn zenodo_owner_discovery_is_pinned_across_replicas() {
     let (mock, provider) = start_mock().await;
     let a = replica(&env, &mock).await;
     let b = replica(&env, &mock).await;
-    let (x, y) = tokio::join!(owner(&a), owner(&b));
+    let (x, y) = tokio::join!(owner(&a, None), owner(&b, None));
     assert_eq!(x.or(y).as_deref(), Some("42"));
-    assert_eq!(owner(&b).await.as_deref(), Some("42"));
+    assert_eq!(owner(&b, None).await.as_deref(), Some("42"));
     assert!(access(&a, "43").await.is_none());
     assert!(access(&b, "42").await.is_some());
     assert_eq!(provider.requests.load(Ordering::SeqCst), 1);
@@ -264,6 +380,7 @@ async fn zenodo_grant_unknown_exchange_or_identity_conflict_cannot_be_replayed()
         let before = provider.requests.load(Ordering::SeqCst);
         assert!(access(&a, "42").await.is_none());
         let b = replica(&env, &mock).await;
+        assert!(owner(&b, Some(&doc! {"state":"failed"})).await.is_none());
         assert!(!current(&b, "42", "none").await);
         assert!(access(&b, "42").await.is_none());
         assert!(access(&b, "43").await.is_none());
@@ -278,6 +395,27 @@ async fn zenodo_grant_unknown_exchange_or_identity_conflict_cannot_be_replayed()
         assert_eq!(row.get_str("phase").unwrap(), "pending");
         assert!(!row.contains_key("grant"));
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn signed_redelivery_does_not_reopen_a_current_unconfirmed_exchange() {
+    let (mut env, db) = mongo_fixture().await;
+    let (mock, provider) = start_mock().await;
+    for client in [
+        "interrupted",
+        "unavailable",
+        "invalid_scope",
+        "server_error",
+    ] {
+        configured(&mut env, client);
+        let app = replica(&env, &mock).await;
+        let before = provider.requests.load(Ordering::SeqCst);
+        assert!(owner(&app, None).await.is_none());
+        assert!(owner(&app, Some(&doc! {"state":"failed"})).await.is_none());
+        assert_eq!(provider.requests.load(Ordering::SeqCst), before + 1);
+    }
+    db.drop().await.unwrap();
 }
 
 #[tokio::test]
