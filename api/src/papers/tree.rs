@@ -630,11 +630,12 @@ async fn resolve_targets(a: &App, items: &mut Vec<Value>) -> Result<bool> {
     Ok(complete)
 }
 
-// verus-boundary 2c45f6e144a7e4ecfc806adab70ba475a43c1e5d63a8c7aa0a92c917cd5f9208 Encodes the actual review inputs bottom-up and binds each premise digest supplied by relations::analyze.
+// verus-boundary 885d03ff2e6b0791589fb3f87418cb3d24062ff3afcac358449126f5fe6d83a7 Encodes the actual review inputs bottom-up and binds each premise digest supplied by relations::analyze.
 fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonError> {
     let graph = relations::analyze(items)?;
     let mut points = BTreeMap::<&str, Vec<&Value>>::new();
-    for p in items {
+    for (index, p) in items.iter().enumerate() {
+        points::validate_proposal(p, &format!("/points/{index}"))?;
         let node = p["node"]
             .as_str()
             .ok_or_else(|| inventory_error("/points", "Missing leaf key."))?;

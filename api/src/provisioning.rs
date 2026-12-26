@@ -4,7 +4,10 @@ pub(crate) mod github;
 mod quota;
 mod target;
 pub(crate) use target::FailedReviewEvidence;
-pub(crate) use target::{complete_review_packets, publication_manuscript};
+pub(crate) use target::{
+    complete_review_packets, lean_input, publication_manuscript, validate_review_proposal,
+    ReviewInputError,
+};
 
 use crate::{problem_ids, publishing::Frozen};
 use futures_util::TryStreamExt;

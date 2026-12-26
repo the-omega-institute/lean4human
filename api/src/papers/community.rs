@@ -207,13 +207,13 @@ struct ReviewedFindings {
     credits: Vec<String>,
 }
 
-// verus-boundary 0103f69962eb45cd37b38f621a1ca3630f8290c7f535264290ed6c18fb37ca33 Matches responses against stored round-scoped IDs, decodes evidence and material ownership, and assembles the BSON records for the verified ballot.
+// verus-boundary a5698bad2256ff48d5bbf669597fe18c70b9d3c78deb4acc13bb96f5b1cebd8e Matches responses against stored round-scoped IDs, decodes evidence and material ownership, and assembles the BSON records for the verified ballot.
 fn review_findings(
     row: &Document,
     report: &PaperReport,
     reviewer: &str,
     digest_matches: bool,
-) -> Result<ReviewedFindings> {
+) -> std::result::Result<ReviewedFindings, provisioning::ReviewInputError> {
     let material = report.material_unavailable == Some(true);
     let supports = if material {
         if !workflow::material_handback(
@@ -223,19 +223,19 @@ fn review_findings(
             checked_text(&report.coverage, 8192),
             report.source_sha256.as_deref().is_none_or(sha256),
         ) {
-            return Err(BAD);
+            return Err(BAD.into());
         }
         false
     } else {
         if !digest_matches {
-            return Err(BAD);
+            return Err(BAD.into());
         }
         approves(true, report, row, reviewer, digest_matches)?
     };
     let mut replies = BTreeMap::new();
     for reply in &report.responses {
         if replies.insert(reply.id.as_str(), reply).is_some() {
-            return Err(BAD);
+            return Err(BAD.into());
         }
     }
     let mut records = Vec::new();
@@ -249,7 +249,7 @@ fn review_findings(
             text_field(stored, "status")?,
             "pending" | "dismissed" | "confirmed"
         ) {
-            return Err(DATA);
+            return Err(DATA.into());
         }
         if text_field(stored, "status")? == "pending" {
             assigned_count += 1;
@@ -266,7 +266,7 @@ fn review_findings(
                 reply.verdict,
             );
             let status = match decision {
-                workflow::Resolution::Invalid => return Err(BAD),
+                workflow::Resolution::Invalid => return Err(BAD.into()),
                 workflow::Resolution::Pending => {
                     pending = true;
                     None
@@ -286,10 +286,10 @@ fn review_findings(
         records.push(record);
     }
     if (text_field(row, "status")? == "adjudicating") != (assigned_count > 0) {
-        return Err(DATA);
+        return Err(DATA.into());
     }
     if !replies.is_empty() {
-        return Err(BAD);
+        return Err(BAD.into());
     }
     let mut claims = HashSet::new();
     for finding in &report.findings {
@@ -298,7 +298,7 @@ fn review_findings(
             || !checked_text(&finding.evidence, 2048)
             || !claims.insert((&finding.locator, &finding.claim))
         {
-            return Err(BAD);
+            return Err(BAD.into());
         }
         pending = true;
         records.push(doc! {"id":uuid::Uuid::new_v4().to_string(),"locator":&finding.locator,
@@ -318,7 +318,7 @@ fn review_findings(
 }
 
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Answer every assigned pending finding by ID on findings-v1 rounds. Earlier rounds use objectionResponse."),(status=409,description="Expired, changed or unassigned round")))]
-// verus-boundary 707ca0f7d506236e3210c22c4bb7372f95b66a123d339ef8bdf770130cd8459a Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
+// verus-boundary b72b0d6b8bc398c7a31871e2fddc70d8d72d7ce0f35f5b87c9a6d60385b7b08b Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
@@ -453,12 +453,20 @@ async fn review(
         );
         // A digest discrepancy cannot mask an invalid point, attestation or reply.
         // Validate every remaining field before recording the separate observation.
-        let findings = structured
-            .then(|| review_findings(&row, &report, &key, digest_matches || conflict))
-            .transpose()?;
-        let yes = match &findings {
-            Some(review) => matches!(review.ballot, workflow::FindingBallot::Support),
-            None => approves(false, &report, &row, &key, digest_matches || conflict)?,
+        let ballot = if structured {
+            review_findings(&row, &report, &key, digest_matches || conflict).map(|review| {
+                (
+                    matches!(review.ballot, workflow::FindingBallot::Support),
+                    Some(review),
+                )
+            })
+        } else {
+            approves(false, &report, &row, &key, digest_matches || conflict).map(|yes| (yes, None))
+        };
+        let (yes, findings) = match ballot {
+            Ok(result) => result,
+            Err(error) if error.path.is_empty() => return Err(error.code),
+            Err(error) => return Ok(JsonError::from(error).into_response()),
         };
         if conflict {
             if matches!(

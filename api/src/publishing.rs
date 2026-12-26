@@ -590,8 +590,8 @@ pub(crate) struct FrozenRegistration {
 }
 
 // Mathesis checks each source and reading field with reviewed_text when it loads a preparing row.
-// verus-boundary f8fee6318443bee04008bab495cb1aa4bdd53606fbf07959906fc87bd37a9079 Supplies Unicode-trimmed lengths, NUL and Mathesis placeholder observations to reviewed_text.
-fn complete_text(value: &str) -> bool {
+// verus-boundary 1e6ce9d3e0483d79497ffda21b9795f1fb81bd7ed4a869b55844c6c2a33ee409 Supplies Unicode-trimmed lengths, NUL and Mathesis placeholder observations to reviewed_text.
+pub(crate) fn complete_text(value: &str) -> bool {
     crate::repository_policy::reviewed_text(
         value.trim().len(),
         value.len(),

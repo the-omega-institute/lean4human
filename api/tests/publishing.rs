@@ -3220,6 +3220,11 @@ async fn admin_publication(scenario: PublicationPath) {
         };
         for (pointer, key, rejected) in [
             (
+                "/proposal/review_scope/correspondence",
+                "boundary_cases",
+                "/proposal/review_scope/correspondence/boundary_cases",
+            ),
+            (
                 "/proposal/reading/en",
                 "statement",
                 "/proposal/reading/en/statement",

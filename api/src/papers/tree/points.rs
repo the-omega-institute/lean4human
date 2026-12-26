@@ -55,7 +55,7 @@ pub(super) async fn leaf(
     Ok(points)
 }
 
-// verus-boundary a8ea006cc3e028f1561c8208708035c79cb00ff2ec44e25b550e1fe306df208d Parses each point and passes text, form, evidence and edge facts to the existing publication validators.
+// verus-boundary 4829e6bd1a59b027c2b59c33f3be439df330f51efcf2ceea36b8051ca4f03d35 Parses each point and passes text, form, evidence and edge facts to the existing publication validators.
 fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
     let err = |field: &str, hint: &str| inventory_error(&format!("{path}/{field}"), hint);
     if !policy::point_size(point.to_string().len()) {
@@ -137,7 +137,27 @@ fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
     if let Some(publication) = point.get("publication") {
         publishing::check_authorship(publication, &format!("{path}/publication"))?;
     }
-    relations::validate_evidence(point, path)
+    relations::validate_evidence(point, path)?;
+    validate_proposal(point, path)
+}
+
+// verus-boundary 20b57397d74d0e98c6fb38cc52ad8a33713dbefec08f2a06dac00abbed4870fc Decodes the tree's flattened proposal into the same author validator as inventory intake.
+pub(super) fn validate_proposal(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
+    if let Some(proposal) = point.get("proposal").filter(|v| !v.is_null()) {
+        let publication: publishing::Content = serde_json::from_value(point["publication"].clone())
+            .map_err(|_| {
+                inventory_error(
+                    &format!("{path}/publication"),
+                    "Provide publication material.",
+                )
+            })?;
+        let quote = point["quote"]
+            .as_str()
+            .or_else(|| point["statement"]["en"].as_str())
+            .unwrap_or_default();
+        publishing::paper_review::validate_author(&publication, proposal, quote, path)?;
+    }
+    Ok(())
 }
 
 // verus-boundary 0da432c5de158be129f39453d8b0582b561fd17ebbf56c824f1e5ee7fa20b6e7 Formats per-item outcomes and delegates accumulated count and byte decisions to leaf_fits.
