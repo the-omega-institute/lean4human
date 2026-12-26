@@ -312,3 +312,51 @@ async fn sandbox_requires_both_public_files_and_one_series_without_production_re
         );
     }
 }
+
+#[tokio::test]
+async fn file_offload_uses_one_anonymous_read_and_checks_the_original_bytes() {
+    const URL: &str = "https://zenodo-download-test.cern.ch/ab/cd/stub/data?stub";
+    let work = work();
+    for (case, count) in [
+        ("valid", 5),
+        ("metadata", 1),
+        ("wrong host", 2),
+        ("second redirect", 3),
+        ("different file", 3),
+    ] {
+        let hits = RefCell::new(0);
+        let valid = verify_with(&work, DOI, async |req| {
+            let i = *hits.borrow();
+            *hits.borrow_mut() += 1;
+            let redirect = |url: &str| {
+                http::Response::builder()
+                    .status(302)
+                    .header(header::LOCATION, url)
+                    .body(Vec::<u8>::new())
+                    .unwrap()
+                    .into()
+            };
+            request_is_public(&req, if i == 0 { RDM } else { "*/*" });
+            Some(match i {
+                0 if case == "metadata" => redirect(URL),
+                0 => response(200, published(&work).to_string().into_bytes()),
+                1 if case == "wrong host" => redirect("https://files.example.invalid/data"),
+                1 | 3 => {
+                    assert_eq!(req.url().host_str(), Some("zenodo.org"));
+                    redirect(URL)
+                }
+                2 | 4 => {
+                    assert_eq!(req.url().as_str(), URL);
+                    match case {
+                        "second redirect" => redirect(URL),
+                        "different file" => response(200, b"bad".to_vec()),
+                        _ => response(200, if i == 2 { b"pdf" } else { b"zip" }.to_vec()),
+                    }
+                }
+                _ => panic!("extra read"),
+            })
+        })
+        .await;
+        assert_eq!((valid, *hits.borrow()), (case == "valid", count), "{case}");
+    }
+}

@@ -7,17 +7,19 @@ pub enum Error {
     Conflict(&'static str),
     Dependency(&'static str),
     Retryable(&'static str),
+    Read(&'static str, u16),
     Uncertain(&'static str),
     Rejected(u16),
 }
 impl std::fmt::Display for Error {
-    // verus-boundary 022ab852c4bbd376bc4b188e8bb31d1f4ba39d53333f71e22aaf03f06dae65aa Format only a static diagnostic or an HTTP status, never the bearer or a remote response.
+    // verus-boundary ae74401f8b3288ff62292aca89c040d3fd188b75a5f38c8e926498881b1c3fb0 Format only a static diagnostic or an HTTP status, never the bearer or a remote response.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(reason) => write!(f, "invalid edition: {reason}"),
             Self::Conflict(reason) => write!(f, "conflict: {reason}"),
             Self::Dependency(reason) => write!(f, "unavailable: {reason}"),
             Self::Retryable(reason) => write!(f, "read failed: {reason}"),
+            Self::Read(stage, status) => write!(f, "read failed: {stage} (HTTP {status})"),
             Self::Uncertain(reason) => write!(f, "uncertain operation: {reason}"),
             Self::Rejected(status) => write!(f, "Zenodo rejected request (HTTP {status})"),
         }
@@ -138,6 +140,7 @@ trait Transport {
     fn request(&mut self, method: &str, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>>;
 }
 mod http;
+pub(super) use http::download;
 pub(crate) mod metadata;
 use crate::auth_policy as policy;
 const CAP: usize = 2 * 1024 * 1024;
