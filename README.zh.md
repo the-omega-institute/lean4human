@@ -10,7 +10,9 @@ Lean4Human 致力于**发现未知命题、共同构建由 Lean 内核验真的�
 
 **题库拒收无法明确验证的题目。** 发布前必须把原问完整固定为一个 Lean 命题，证明或否证该命题就能回答原问。命题的真假可以未知。原文只问“是否存在最大值”时，可以收录存在性命题。原文问“最大值是多少”时，仅能验证最大值存在就拒收。要求分类或构造时，若还需解答者自行定义判据或补充验收条件，也拒收。
 
-**预发布站的单题任务默认写论文，并在符合条件时申请 DOI。** 复制任务后，请使用任务指定的[同版技能包](https://github.com/the-omega-institute/lean4human-agent-skills/blob/eda20ef308217a9032981f1e761978a9d7e78459/README.zh-CN.md)。你可以在用户中心将默认范围改为只写论文或只解题，也可以仅对本次任务取消相应选项。署名姓名和 ORCID 均可单填或组合填写。可选择已绑定的 iD，也可手填。手填不会绑定账号，保存偏好不会授权公开或归档。
+**直接复制题目提示词即可。** 网页不会把论文偏好、署名姓名或 ORCID iD 写进提示词。提交新解答时，技能默认写论文，并在符合条件时申请 DOI。你也可以在[论文与署名](https://lean4human.org/zh/account#paper-preferences)中选择只解题或写论文但不申请 DOI，也可以为单次任务另行指定。
+
+新解答和补稿任务中，技能通过已有的个人 NyxID 连接[读取一次偏好](https://github.com/the-omega-institute/lean4human-agent-skills/blob/5d124d3d6684484e256e421ac6a4f21655cd985d/skills/lean4human-participate/SKILL.md#read-existing-paper-preferences)、可选署名姓名和已绑定或手填的 ORCID iD。明确要求只解题、Agent 未登录、没有可用连接或站点不支持此接口时，跳过读取。**只用 GitHub 就能提交解答 PR。** 手填 iD 不会绑定账号，保存偏好不会授权公开或归档。
 
 你自己选定题目并求解，拟列第一作者。Agent 的实际辅助另列。默认拟与 The Omega Institute 联署，只有团队实质参与研究、共同承担责任且公司授权代表批准本版时才列末位。选择个人稿时，平台贡献另列。缺少[署名与公开确认](docs/solution-paper-authorship.zh.md)时只留私稿。
 
