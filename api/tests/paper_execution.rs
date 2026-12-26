@@ -1252,16 +1252,10 @@ async fn admit_publication(a: &App, github: &AsyncMutex<provider::Mock>, name: &
         mock.target.review_check_complete = true;
     }
     assert_eq!(deliver(a, &checked, secret).await, 202);
-    a.problem_provisioner
-        .verify_pending_publishers(a)
-        .await
-        .unwrap();
+    verify_pending_publishers(a).await;
     github.lock().await.target.publish_elaboration();
     assert_eq!(deliver(a, &event, secret).await, 202);
-    a.problem_provisioner
-        .verify_pending_publishers(a)
-        .await
-        .unwrap();
+    verify_pending_publishers(a).await;
     run_due(a).await.unwrap();
     assert_eq!(stored().await.get_str("stage").unwrap(), "ready");
     let catalog = expect(
