@@ -1010,16 +1010,16 @@ pub fn zenodo_edition(
     authority && account && evidence && publication && deposit && byline
 }
 
-/// Only a successful push from the registered topic main may deliver a release.
+/// Failed completions invalidate an older link. Only success enters the release inbox.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (successful && push && main && same_repository && valid_commit),
+    ok == (completed && push && main && same_repository && valid_commit),
 ))]
-pub fn zenodo_release(
-    successful: bool,
+pub fn paper_completion(
+    completed: bool,
     push: bool,
     main: bool,
     same_repository: bool,
     valid_commit: bool,
 ) -> bool {
-    successful && push && main && same_repository && valid_commit
+    completed && push && main && same_repository && valid_commit
 }

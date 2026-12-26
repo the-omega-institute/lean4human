@@ -1,5 +1,5 @@
-//! A paper version is the protected main push, not the PR head or the most
-//! recent Release. A new, incomplete publication must hide the old downloads.
+//! Readers get pinned GitHub links. Only the publication workflow needs
+//! manuscript bytes. Both use the latest protected main publication.
 use super::{
     catalog_collation, problem_identifier_filter, published_evidence, repository_url, MAX_TIME,
 };
@@ -13,13 +13,12 @@ use crate::{
 };
 use axum::{
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, HeaderMap, Method, StatusCode},
-    response::{IntoResponse, Response},
     Json,
 };
 use futures_util::TryStreamExt;
-use mongodb::bson::doc;
+use mongodb::bson::{self, doc, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -50,8 +49,8 @@ struct Topic {
 }
 
 impl Topic {
-    // verus-boundary c5a97996fef6dbd256359ceb566647f6e1ab1a54c7f6e8b2d452b42a1bdd03cd Join the current accepted receipt via MongoDB with_accepted_solution and map the scoped database IDs through paper_registration.
-    async fn read(app: &App, problem: &str) -> Result<Self> {
+    // verus-boundary 27871cbe197689c6afb66a094f5289b5a84f13b513514aef79c8768835ea7d7e Join the current accepted receipt via MongoDB with_accepted_solution and map the scoped database IDs through paper_registration.
+    async fn read(app: &App, problem: &str) -> Result<(Self, Option<Document>)> {
         let mut filter = published_evidence();
         filter.extend(problem_identifier_filter(problem).ok_or(MISSING)?);
         let collection = app.public_problems.evidence_collection(&app.store).await?;
@@ -60,7 +59,7 @@ impl Topic {
                 doc! {"$match":filter},
                 proofs::with_accepted_solution(),
                 doc! {"$match":{"acceptedSolutionReceipt.0":{"$exists":true}}},
-                doc! {"$project":{"repository":1,"target.digest":1,"acceptedSolution.mergeSha":1,
+                doc! {"$project":{"repository":1,"target.digest":1,"acceptedSolution.mergeSha":1,"solutionPaper":1,
                 "proof":{"$arrayElemAt":["$acceptedSolutionReceipt.proofSha",0]}}},
             ])
             .collation(catalog_collation())
@@ -75,41 +74,102 @@ impl Topic {
         let id = repo.get_str("id").map_err(|_| MISSING)?;
         let installation = repo.get_str("installationId").map_err(|_| MISSING)?;
         if !policy::paper_registration(
-            slug.split_once('/')
-                .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(repository_owner())),
+            slug.split_once('/').is_some_and(|(owner, name)| {
+                owner.eq_ignore_ascii_case(repository_owner()) && name == problem
+            }),
             github::valid_id(id),
             github::valid_id(installation),
         ) {
             return Err(MISSING);
         }
-        Ok(Self {
-            problem: problem.into(),
-            installation: installation.into(),
-            id: id.parse().map_err(|_| MISSING)?,
-            repository: slug.into(),
-            target: row
-                .get_document("target")
-                .and_then(|d| d.get_str("digest"))
-                .map_err(|_| MISSING)?
-                .into(),
-            first: row
-                .get_document("acceptedSolution")
-                .and_then(|d| d.get_str("mergeSha"))
-                .map_err(|_| MISSING)?
-                .into(),
-            proof: row.get_str("proof").map_err(|_| MISSING)?.into(),
+        Ok((
+            Self {
+                problem: problem.into(),
+                installation: installation.into(),
+                id: id.parse().map_err(|_| MISSING)?,
+                repository: slug.into(),
+                target: row
+                    .get_document("target")
+                    .and_then(|d| d.get_str("digest"))
+                    .map_err(|_| MISSING)?
+                    .into(),
+                first: row
+                    .get_document("acceptedSolution")
+                    .and_then(|d| d.get_str("mergeSha"))
+                    .map_err(|_| MISSING)?
+                    .into(),
+                proof: row.get_str("proof").map_err(|_| MISSING)?.into(),
+            },
+            row.get_document("solutionPaper").ok().cloned(),
+        ))
+    }
+}
+
+// One publication per registered problem. Never store a caller-supplied URL.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PublishedPaper {
+    repo: String,
+    installation: String,
+    repository: String,
+    target: String,
+    first: String,
+    proof: String,
+    run: String,
+    number: i64,
+    attempt: i64,
+    commit: String,
+    manifest: String,
+    pdf: String,
+    source: String,
+}
+
+impl PublishedPaper {
+    // verus-boundary 785cc14b8cb0f84dee1633ba3f87096b0ea68c5ddf6f0ab1226a2cd50776107b Check the saved receipt coordinates and format URLs from the registered repository and verified SHA.
+    fn metadata(self, topic: &Topic) -> Result<PaperMetadata> {
+        if !policy::paper_binding(
+            self.repo == topic.id.to_string()
+                && self.installation == topic.installation
+                && self.repository == topic.repository,
+            self.target == topic.target,
+            self.first == topic.first && self.proof == topic.proof,
+            self.commit.len() == 40 && proofs::sha(&self.commit),
+            [&self.manifest, &self.pdf, &self.source]
+                .iter()
+                .all(|s| proofs::evidence_id(proofs::EvidenceId::Digest, s)),
+        ) {
+            return Err(MISSING);
+        }
+        let tag = format!("solution-paper-{}", self.commit);
+        let url = format!(
+            "https://github.com/{}/releases/download/{tag}",
+            topic.repository
+        );
+        Ok(PaperMetadata {
+            repository: topic.repository.clone(),
+            commit: self.commit,
+            tag,
+            target_digest: topic.target.clone(),
+            manifest_sha256: self.manifest,
+            pdf_sha256: self.pdf,
+            source_sha256: self.source,
+            pdf_url: format!("{url}/paper.pdf"),
+            source_url: format!("{url}/source.zip"),
+            doi: None,
+            concept_doi: None,
+            record_origin: None,
         })
     }
 }
 
-#[derive(Clone, Serialize, ToSchema)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct PaperMetadata {
+pub(crate) struct PaperMetadata {
     repository: String,
     commit: String,
     tag: String,
     target_digest: String,
-    tex_sha256: String,
+    manifest_sha256: String,
     pdf_sha256: String,
     source_sha256: String,
     pdf_url: String,
@@ -122,7 +182,7 @@ pub(super) struct PaperMetadata {
     record_origin: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     schema: String,
@@ -134,12 +194,33 @@ struct Manifest {
     source_sha256: String,
 }
 
+// verus-boundary c0e044fec4abe89a8e1731ce6091108590ac3e9166c2cb030fac59ce368042d2 Serialize the publisher's ordered v1 fields and trailing LF, then hash the exact wire bytes for DOI readback.
+pub(crate) fn manifest_digest(
+    origin: &proofs::PaperOrigin<'_>,
+    tex: &str,
+    pdf: &str,
+    source: &str,
+) -> Option<String> {
+    let mut bytes = serde_json::to_vec(&Manifest {
+        schema: "lean4human.solution-paper.v1".into(),
+        repository: origin.repository.into(),
+        commit: origin.commit.into(),
+        target_digest: origin.target.into(),
+        tex_sha256: tex.into(),
+        pdf_sha256: pdf.into(),
+        source_sha256: source.into(),
+    })
+    .ok()?;
+    bytes.push(b'\n');
+    Some(hash(&bytes))
+}
+
 #[derive(Clone)]
 struct Paper {
     tex: Bytes,
     published: Option<String>,
-    run: Option<u64>,
-    metadata: PaperMetadata,
+    metadata: Manifest,
+    manifest_sha256: String,
     pdf: Bytes,
     source: Bytes,
 }
@@ -151,12 +232,13 @@ struct Asset {
     digest: String,
 }
 
-// One entry per application. Re-read mutable identities on every request.
-// Keep immutable bytes together for the two follow-up downloads.
+// Only publication can reuse verified bytes, after rechecking mutable identities.
 #[derive(PartialEq, Eq)]
-struct Version {
+pub(crate) struct Version {
     published: Option<String>,
-    run: Option<u64>,
+    run: u64,
+    number: i64,
+    attempt: i64,
     topic: Topic,
     main: String,
     commit: String,
@@ -358,13 +440,14 @@ impl Reader<'_> {
         Ok(bytes)
     }
 
-    // verus-boundary 6950d0796ca2b31bbf16314f69bc7eab6213aa9f88f03f53ce47dfbf1dc9b7e4 Read GitHub compare and decode its merge base through ancestor_result.
+    // verus-boundary f6053a41bbdfc667f84f4c187e851f553bff12c7d04ee82945f5ad570c5fc82c Read GitHub compare and decode its merge base through ancestor_result.
     async fn ancestor(&self, base: &str, head: &str) -> Result<bool> {
         if base == head {
             return Ok(true);
         }
         let compare = self
-            .json(&format!("/compare/{base}...{head}?per_page=1"))
+            // Only page one carries file patches. We just need the merge base.
+            .json(&format!("/compare/{base}...{head}?per_page=1&page=2"))
             .await?;
         Ok(policy::ancestor_result(
             compare["base_commit"]["sha"] == base,
@@ -375,7 +458,7 @@ impl Reader<'_> {
         ) == Some(true))
     }
 
-    // verus-boundary 247fbbf6a5b840c4617f5811a7971206171fe9f31da6c57d2d6073484d968b4d Bind GitHub workflow, repository, branch, tag and release responses using paper_run, paper_main and paper_release.
+    // verus-boundary 3fb693e92a41018ec3f60cf3d33327437fd5be3ff360a5dd138c5084a8ec5aa3 Bind GitHub workflow, repository, branch, tag and release responses using paper_run, paper_main and paper_release.
     async fn version(&self, requested: Option<&str>) -> Result<Version> {
         let listing = self
             .json(&format!(
@@ -434,18 +517,96 @@ impl Reader<'_> {
         ) {
             return Err(MISSING);
         }
+        let manifest = asset(rows, "manifest.json", 1024)?;
+        if release["body"] != manifest.digest {
+            return Err(MISSING);
+        }
         Ok(Version {
             published: release["published_at"].as_str().map(str::to_owned),
-            run: run["id"].as_u64(),
+            run: run["id"].as_u64().filter(|id| *id > 0).ok_or(MISSING)?,
+            number: run["run_number"]
+                .as_i64()
+                .filter(|n| *n > 0)
+                .ok_or(MISSING)?,
+            attempt: run["run_attempt"]
+                .as_i64()
+                .filter(|n| *n > 0)
+                .ok_or(MISSING)?,
             topic: self.topic.clone(),
             main: main.into(),
             commit: commit.into(),
             assets: [
-                asset(rows, "manifest.json", 1024)?,
+                manifest,
                 asset(rows, "paper.pdf", 16 * 1024 * 1024)?,
                 asset(rows, "source.zip", TEX_LIMIT as u64 + 1024)?,
             ],
         })
+    }
+
+    // verus-boundary 5a6cfdb05ab60cbbc748ed51e6bcef66d8f1da1195a318ca8066e4a8a1a96a85 Read only Git tree entries, matching the manuscript by its regular blob ID.
+    async fn note_id(&self, revision: &str) -> Result<String> {
+        let tree = self
+            .json(&format!("/git/trees/{revision}?recursive=1"))
+            .await?;
+        if tree["truncated"] != false {
+            return Err(MISSING);
+        }
+        let mut rows = tree["tree"]
+            .as_array()
+            .ok_or(MISSING)?
+            .iter()
+            .filter(|f| f["path"] == NOTE);
+        let row = rows.next().ok_or(MISSING)?;
+        if !policy::regular_blob(
+            rows.next().is_some(),
+            row["type"] == "blob",
+            row["mode"] == "100644",
+        ) {
+            return Err(MISSING);
+        }
+        Ok(row["sha"]
+            .as_str()
+            .filter(|s| proofs::sha(s))
+            .ok_or(MISSING)?
+            .to_owned())
+    }
+
+    // verus-boundary 34ca25a396e8a02979ec531784a3759cf772e7dd2e9730f95ad78d01596f51f1 Bind the signed delivery to the latest run, checking Git commit parents and tree IDs with paper_link without requesting file contents.
+    async fn links(&self, expected: Option<(&str, u64, i64)>) -> Result<Version> {
+        let version = self.version(expected.map(|v| v.0)).await?;
+        if expected.is_some_and(|(_, id, attempt)| id != version.run || attempt != version.attempt)
+        {
+            return Err(MISSING);
+        }
+        let commit = &version.commit;
+        // The Git data endpoint omits patches (which could include the entire TeX).
+        let merge = self.json(&format!("/git/commits/{commit}")).await?;
+        let [base, head] = merge["parents"].as_array().ok_or(MISSING)?.as_slice() else {
+            return Err(MISSING);
+        };
+        let base = base["sha"]
+            .as_str()
+            .filter(|sha| proofs::sha(sha))
+            .ok_or(MISSING)?;
+        let first = *commit == self.topic.first;
+        let current_note = if *commit == version.main {
+            true
+        } else {
+            let (published, current) =
+                tokio::try_join!(self.note_id(commit), self.note_id(&version.main))?;
+            published == current
+        };
+        if !policy::paper_link(
+            merge["sha"] == *commit && head["sha"].as_str().is_some_and(proofs::sha),
+            self.ancestor(commit, &version.main).await?,
+            current_note,
+            first,
+            head["sha"] == self.topic.proof,
+            !first && self.ancestor(&self.topic.first, base).await?,
+        ) {
+            return Err(MISSING);
+        }
+        Ok(version)
     }
 
     // verus-boundary 175e54564d41101924564fb72ed114bce59c87f9ca89f52d51de5202678b021f Bind the GitHub merge and first parent via paper_merge and compare immutable file responses across template upgrades.
@@ -506,9 +667,14 @@ impl Reader<'_> {
         Ok(tex)
     }
 
-    // verus-boundary f9aa7042d1af5aabf384e05efc4f660725bda828b51d98ed7689f7031a158c10 Read cached immutable bytes after version revalidation, or apply paper_manifest and inspect the downloaded ZIP and PDF on the blocking pool.
+    // verus-boundary df6f1620a28bc53b75f24c8a1d1d3bc0a9e04c5a56e4cc2c7fc0ed14ae5953b1 Revalidate the current GitHub release for a separate publication request.
     async fn load(&self, cache: &Cache, requested: Option<&str>) -> Result<Paper> {
         let version = self.version(requested).await?;
+        self.load_version(cache, version).await
+    }
+
+    // verus-boundary d440fdc1cfc2b373c934c5698fc80c8e16c2bd15d0cbd9c62710c4623b9f1711 Read cached immutable bytes after version revalidation, or apply paper_manifest and inspect the downloaded ZIP and PDF on the blocking pool.
+    async fn load_version(&self, cache: &Cache, version: Version) -> Result<Paper> {
         if let Some((_, paper)) = cache
             .0
             .lock()
@@ -536,12 +702,8 @@ impl Reader<'_> {
             return Err(MISSING);
         }
         let (pdf, source) = tokio::try_join!(self.download(pdf), self.download(source))?;
-        let url = format!(
-            "/api/v1/problems/{}/solution-paper/{}",
-            self.topic.problem, m.commit
-        );
+        let manifest_sha256 = manifest.digest.clone();
         let published = version.published.clone();
-        let run = version.run;
         let paper = tokio::task::spawn_blocking(move || {
             check_source(&source, &tex)?;
             crate::papers::files::inspect(&pdf, pdf.len() as i64, &m.pdf_sha256)
@@ -549,23 +711,10 @@ impl Reader<'_> {
             Ok::<_, ApiError>(Paper {
                 tex: tex.into(),
                 published,
-                run,
                 pdf: pdf.into(),
                 source: source.into(),
-                metadata: PaperMetadata {
-                    tag: format!("solution-paper-{}", m.commit),
-                    repository: m.repository,
-                    commit: m.commit,
-                    target_digest: m.target_digest,
-                    tex_sha256: m.tex_sha256,
-                    pdf_sha256: m.pdf_sha256,
-                    source_sha256: m.source_sha256,
-                    pdf_url: format!("{url}/paper.pdf"),
-                    source_url: format!("{url}/source.zip"),
-                    doi: None,
-                    concept_doi: None,
-                    record_origin: None,
-                },
+                metadata: m,
+                manifest_sha256,
             })
         })
         .await
@@ -575,9 +724,9 @@ impl Reader<'_> {
     }
 }
 
-// verus-boundary f611d3ef0fa9acddcd079d8501adbed859b596f0c7e2a86dfbdc6f156efcf975 Obtain the scoped read-only proof access and pass the topic to the release reader.
+// verus-boundary 41f2fff2769cadbce9893b0a3d4d6ccfe41f7fe2846fdeeab409c231b94dec21 Obtain the scoped read-only proof access and pass the topic to the release reader.
 async fn verified(app: &App, problem: &str, requested: Option<&str>) -> Result<(Topic, Paper)> {
-    let topic = Topic::read(app, problem).await?;
+    let (topic, _) = Topic::read(app, problem).await?;
     let access = app
         .problem_provisioner
         .proof_access(&topic.installation, topic.id)
@@ -634,7 +783,7 @@ pub(crate) async fn current(app: &App, work: &Value, account: &str) -> Result<()
     Ok(())
 }
 
-// verus-boundary dfb0066904c7ded355bc463e7052dfa5ce3084069cd7a3031ca0718f7d894de0 Compare the complete approved provenance and both descriptors to the scoped GitHub Release, then return the verified bytes.
+// verus-boundary cc75383cc488e5607749e2647e420ab821372bc9611853e507c1b4846ac09e30 Compare the complete approved provenance and both descriptors to the scoped GitHub Release, then return the verified bytes.
 pub(crate) async fn originals(app: &App, work: &Value, account: &str) -> Result<(Bytes, Bytes)> {
     current(app, work, account).await?;
     let problem = work["problem"].as_str().ok_or(MISSING)?;
@@ -648,7 +797,7 @@ pub(crate) async fn originals(app: &App, work: &Value, account: &str) -> Result<
         target: &topic.target,
         proof: &topic.proof,
         commit: &m.commit,
-        tex: &m.tex_sha256,
+        manifest: &paper.manifest_sha256,
     };
     if work["work"] != origin.work().ok_or(MISSING)?
         || work["repository"] != topic.repository
@@ -668,18 +817,11 @@ pub(crate) async fn originals(app: &App, work: &Value, account: &str) -> Result<
     Ok((paper.pdf, paper.source))
 }
 
-// verus-boundary b1c1820dca552f16736b134a015ba90bc39d0ca08fcfcd84fd855b6a17ac923d Read the same verified release as anonymous downloads and require its unique merged GitHub pull, independent of any website account.
-pub(crate) async fn github_paper(
-    app: &App,
-    problem: &str,
-    repo: u64,
-    commit: &str,
-    run: u64,
-) -> Result<(Value, Bytes)> {
-    let (topic, paper) = verified(app, problem, Some(commit)).await?;
-    if topic.id != repo || paper.run != Some(run) {
-        return Err(MISSING);
-    }
+// verus-boundary ef4f006b7753575db6054d8c928681b64ed36dce0d7a4376ca45ec2cc5f06da7 Verify the publication files and require their unique merged GitHub pull, independent of any website account.
+pub(crate) async fn github_paper(app: &App, version: Version) -> Result<(Value, Bytes)> {
+    let topic = version.topic.clone();
+    let problem = topic.problem.as_str();
+    let repo = topic.id;
     let access = app
         .problem_provisioner
         .proof_access(&topic.installation, topic.id)
@@ -690,6 +832,10 @@ pub(crate) async fn github_paper(
         http: &app.http,
         topic: &topic,
     };
+    let paper = reader
+        .load_version(&app.public_problems.paper_cache, version)
+        .await?;
+    let commit = paper.metadata.commit.as_str();
     let associated = reader.json(&format!("/commits/{commit}/pulls")).await?;
     let [pull] = associated.as_array().ok_or(MISSING)?.as_slice() else {
         return Err(MISSING);
@@ -720,7 +866,7 @@ pub(crate) async fn github_paper(
     {
         return Err(MISSING);
     }
-    let m = paper.metadata;
+    let m = &paper.metadata;
     let origin = proofs::PaperOrigin {
         problem,
         repository: &topic.repository,
@@ -728,7 +874,7 @@ pub(crate) async fn github_paper(
         target: &topic.target,
         proof: &topic.proof,
         commit,
-        tex: &m.tex_sha256,
+        manifest: &paper.manifest_sha256,
     };
     Ok((
         serde_json::json!({"problem":problem,"repository":topic.repository,"repository_id":repo.to_string(),
@@ -740,18 +886,146 @@ pub(crate) async fn github_paper(
     ))
 }
 
-/// Read the currently verified solution paper and its version-bound download URLs.
-#[utoipa::path(get,path="/api/v1/problems/{problemId}/solution-paper",operation_id="getSolutionPaper",
+// verus-boundary e856a323e5b54bd4442f86661b799ddcf274d5d203f60933671ef2af0029fada Apply the GitHub run and attempt ordering atomically to the matching MongoDB topic. A pending or failed run carries no links.
+pub(crate) async fn announce(
+    app: &App,
+    problem: &str,
+    repo: u64,
+    number: i64,
+    attempt: i64,
+) -> Result<()> {
+    let filter = doc! {
+        "problemId": problem, "stage": "ready", "repository.id": repo.to_string(),
+        "$or": [
+            {"solutionPaper.number": {"$exists": false}},
+            {"solutionPaper.number": {"$lt": number}},
+            {"solutionPaper.number": number, "solutionPaper.attempt": {"$lt": attempt}}
+        ]
+    };
+    let pending = doc! {"number": number, "attempt": attempt};
+    app.store
+        .problems()
+        .await?
+        .update_one(filter, doc! {"$set": {"solutionPaper": pending}})
+        .await?;
+    Ok(())
+}
+
+// verus-boundary e33734db581692b250144005066231edde61e49d63742abe6f25921c4d7ee668 Bind live GitHub metadata to the accepted solution and use a conditional MongoDB update to prevent stale completions from replacing a newer run.
+pub(crate) async fn refresh_links(
+    app: &App,
+    problem: &str,
+    event: Option<(u64, &str, u64, i64)>,
+) -> Result<(PaperMetadata, Version)> {
+    let (topic, _) = Topic::read(app, problem).await?;
+    if event.is_some_and(|(repo, _, _, _)| repo != topic.id) {
+        return Err(MISSING);
+    }
+    let access = app
+        .problem_provisioner
+        .proof_access(&topic.installation, topic.id)
+        .await
+        .map_err(provider_error)?;
+    let version = Reader {
+        access: &access,
+        http: &app.http,
+        topic: &topic,
+    }
+    .links(event.map(|(_, commit, run, attempt)| (commit, run, attempt)))
+    .await?;
+    let [manifest, pdf, source] = &version.assets;
+    let paper = PublishedPaper {
+        repo: topic.id.to_string(),
+        installation: topic.installation.clone(),
+        repository: topic.repository.clone(),
+        target: topic.target.clone(),
+        first: topic.first.clone(),
+        proof: topic.proof.clone(),
+        run: version.run.to_string(),
+        number: version.number,
+        attempt: version.attempt,
+        commit: version.commit.clone(),
+        manifest: manifest.digest.clone(),
+        pdf: pdf.digest.clone(),
+        source: source.digest.clone(),
+    };
+    let saved = bson::serialize_to_document(&paper).map_err(|_| UNAVAILABLE)?;
+    let filter = doc! {
+        "problemId": problem, "stage": "ready",
+        "repository.id": &paper.repo, "repository.installationId": &topic.installation,
+        "target.digest": &topic.target, "acceptedSolution.mergeSha": &topic.first,
+        "$or": [
+            {"solutionPaper.number": {"$exists": false}},
+            {"solutionPaper.number": {"$lt": paper.number}},
+            {"solutionPaper.number": paper.number, "solutionPaper.attempt": {"$lt": paper.attempt}},
+            {"solutionPaper.number": paper.number, "solutionPaper.attempt": paper.attempt, "$or": [
+                {"solutionPaper.run": {"$exists": false}},
+                {"solutionPaper.run": &paper.run, "solutionPaper.commit": &paper.commit}
+            ]}
+        ]
+    };
+    let metadata = paper.metadata(&topic)?;
+    let updated = app
+        .store
+        .problems()
+        .await?
+        .update_one(filter, doc! {"$set":{"solutionPaper":saved}})
+        .await?;
+    if updated.matched_count == 0 {
+        return Err(ApiError(StatusCode::CONFLICT, "solution_paper_changed"));
+    }
+    Ok((metadata, version))
+}
+
+/// Refresh one problem's public links. This does not queue or authorize publication.
+#[utoipa::path(post,path="/api/v1/admin/problems/{problemId}/solution-paper/refresh",operation_id="refreshSolutionPaper",
+    security(("NyxIDProxy"=[],"NyxIDDelegation"=[])),
     params(("problemId"=String,Path)),responses(
-        (status=200,description="Verified paper metadata and download URLs for the latest published merge.",body=PaperMetadata),
-        (status=404,description="No verified paper"),(status=503,description="Provider unavailable")))]
-// verus-boundary 21114307c09f5473c83977626b3790a1713c7a2ad643de85a92771f5006be966 Serialize verified version metadata with the optional Mathesis DOI looked up by both artifact hashes.
+        (status=200,description="Stored the current GitHub release metadata.",body=PaperMetadata),
+        (status=400,description="Only agentDisclosure is accepted."),(status=401,description="NyxID delegation required."),
+        (status=403,description="Current personal organization administrator required."),
+        (status=404,description="No matching paper"),(status=409,description="Newer release or topic change"),
+        (status=503,description="Provider unavailable")))]
+// verus-boundary 3c019cf9d7d92e717cc4e54e67ea4889922e7476755843dd8aa041a100607416 Require the signed administrator and empty business body before refreshing the named topic.
+pub(crate) async fn refresh(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(problem): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<PaperMetadata>> {
+    crate::auth::solution_paper_administrator(&app, &headers).await?;
+    if !body.as_object().is_some_and(|map| map.is_empty()) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "unexpected_refresh_body"));
+    }
+    let (metadata, _) = refresh_links(&app, &problem, None).await?;
+    Ok(Json(metadata))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PaperQuery {
+    #[serde(default)]
+    links_only: bool,
+}
+
+/// Return GitHub links and publisher-reported digests without fetching any files.
+#[utoipa::path(get,path="/api/v1/problems/{problemId}/solution-paper",operation_id="getSolutionPaper",
+    params(("problemId"=String,Path),("linksOnly"=Option<bool>,Query,description="Skip publication record lookups.")),responses(
+        (status=200,description="Pinned GitHub assets for the latest published paper merge.",body=PaperMetadata),
+        (status=404,description="No matching publication"),(status=503,description="Provider unavailable")))]
+// verus-boundary 54d79e5fd8efd704385803b46935b0b2e4e57a9d94c49034d639d257df5c4c6e Read the accepted receipt and stored publication together from MongoDB. Only archive clients also need DOI records.
 pub(super) async fn metadata(
     State(app): State<App>,
     Path(problem): Path<String>,
+    Query(query): Query<PaperQuery>,
 ) -> Result<Json<PaperMetadata>> {
-    let (topic, verified) = verified(&app, &problem, None).await?;
-    let mut paper = verified.metadata;
+    let (topic, saved) = Topic::read(&app, &problem).await?;
+    let saved: PublishedPaper =
+        bson::deserialize_from_document(saved.ok_or(MISSING)?).map_err(|_| MISSING)?;
+    let mut paper = saved.metadata(&topic)?;
+    if query.links_only {
+        return Ok(Json(paper));
+    }
     let origin = proofs::PaperOrigin {
         problem: &topic.problem,
         repository: &paper.repository,
@@ -759,7 +1033,7 @@ pub(super) async fn metadata(
         target: &paper.target_digest,
         proof: &topic.proof,
         commit: &paper.commit,
-        tex: &paper.tex_sha256,
+        manifest: &paper.manifest_sha256,
     };
     paper.doi = match crate::zenodo::readback(
         &app,
@@ -776,67 +1050,16 @@ pub(super) async fn metadata(
             Some(doi)
         }
         Ok(None)
-            if verified
-                .tex
-                .split(|&b| b == b'\n')
-                .any(|line| line.starts_with(crate::zenodo::release::MARKER.as_bytes())) =>
+            if matches!(
+                crate::zenodo::release::legacy_lookup(&app, topic.id, &paper.commit).await,
+                Ok(true)
+            ) =>
         {
-            None
-        }
-        Ok(None) => {
             proofs::solution_doi(&app.http, origin, &paper.pdf_sha256, &paper.source_sha256).await
         }
-        Err(_) => None,
+        Ok(None) | Err(_) => None,
     };
     Ok(Json(paper))
-}
-
-/// Download the PDF of the current verified merge.
-#[utoipa::path(get,path="/api/v1/problems/{problemId}/solution-paper/{commit}/paper.pdf",operation_id="downloadSolutionPaperPdf",
-    params(("problemId"=String,Path),("commit"=String,Path)),responses(
-        (status=200,description="The verified paper.pdf from the requested release.",content_type="application/pdf"),
-        (status=404,description="No matching paper"),(status=503,description="Provider unavailable")))]
-// verus-boundary ed64ca9868dc46b1d78d6f6fc01a14ac382b599cc2af46a71eb0f33e2e99f12e Serve the verified version's original bytes as a PDF attachment.
-pub(super) async fn pdf(
-    State(app): State<App>,
-    Path((problem, commit)): Path<(String, String)>,
-) -> Result<Response> {
-    let (_, paper) = verified(&app, &problem, Some(&commit)).await?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/pdf"),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=\"paper.pdf\"",
-            ),
-        ],
-        paper.pdf,
-    )
-        .into_response())
-}
-
-/// Download the original single-file ZIP of the current verified merge.
-#[utoipa::path(get,path="/api/v1/problems/{problemId}/solution-paper/{commit}/source.zip",operation_id="downloadSolutionPaperSource",
-    params(("problemId"=String,Path),("commit"=String,Path)),responses(
-        (status=200,description="The verified source.zip containing one root note.tex.",content_type="application/zip"),
-        (status=404,description="No matching paper"),(status=503,description="Provider unavailable")))]
-// verus-boundary 350b6970691f36fbb4bcc0ca07f99d7c89796aa641f390c18fc5464365062b38 Serve the verified version's original ZIP attachment.
-pub(super) async fn source(
-    State(app): State<App>,
-    Path((problem, commit)): Path<(String, String)>,
-) -> Result<Response> {
-    let (_, paper) = verified(&app, &problem, Some(&commit)).await?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/zip"),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=\"source.zip\"",
-            ),
-        ],
-        paper.source,
-    )
-        .into_response())
 }
 
 #[cfg(test)]

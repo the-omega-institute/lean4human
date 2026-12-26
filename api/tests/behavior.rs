@@ -7410,14 +7410,38 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
         expect(&app, M::GET, &path, &proxy(), Value::Null, 403).await;
     }
     *profile.lock().unwrap() = ("person", true);
+    let refresh = "/api/v1/admin/problems/L4H-20261201-235959-CDEF-AddZero/solution-paper/refresh";
+    expect(&app, M::POST, refresh, &HeaderMap::new(), json!({}), 401).await;
+    expect(&app, M::POST, refresh, &missing, json!({}), 401).await;
+    let mismatch = proof(CUSTOM, PERSON, ORG, "account:read");
+    expect(&app, M::POST, refresh, &mismatch, json!({}), 403).await;
     for (role, revoked_at) in [
         ("member", Value::Null),
         ("admin", json!("2026-07-01T00:00:00Z")),
     ] {
         *membership.lock().unwrap() = (role, revoked_at);
         expect(&app, M::GET, &path, &proxy(), Value::Null, 403).await;
+        expect(&app, M::POST, refresh, &proxy(), json!({}), 403).await;
     }
     *membership.lock().unwrap() = ("admin", Value::Null);
+
+    let (status, _, body) =
+        crate::test_http::raw_call(&app, M::POST, refresh, proxy(), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "agent_disclosure_required");
+    expect(
+        &app,
+        M::POST,
+        refresh,
+        &proxy(),
+        json!({"commit":"override"}),
+        400,
+    )
+    .await;
+    // Only an authenticated administrator can reach the missing problem lookup.
+    let (status, headers, _) = call(&app, M::POST, refresh, proxy(), json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(headers.contains_key("x-agent-disclosure-id"));
 
     for route in PAPER_ADMIN_READS {
         *membership.lock().unwrap() = ("member", Value::Null);

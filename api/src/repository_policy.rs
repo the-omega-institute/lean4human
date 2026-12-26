@@ -1923,6 +1923,34 @@ pub(crate) fn paper_main(
     registered && public && default_main && protected_main && git_sha && width == 40
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    repository && target && accepted && commit && digests
+)))]
+pub(crate) fn paper_binding(
+    repository: bool,
+    target: bool,
+    accepted: bool,
+    commit: bool,
+    digests: bool,
+) -> bool {
+    repository && target && accepted && commit && digests
+}
+
+/// A public link still belongs to the accepted proof, even after later paper merges.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    merge && on_main && current_note && (if first { receipt_head } else { after_first })
+)))]
+pub(crate) fn paper_link(
+    merge: bool,
+    on_main: bool,
+    current_note: bool,
+    first: bool,
+    receipt_head: bool,
+    after_first: bool,
+) -> bool {
+    merge && on_main && current_note && if first { receipt_head } else { after_first }
+}
+
 /// Later manuscripts cannot replace the accepted proof, or smuggle in another change.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
     merge && changed_note && on_main && (if first { receipt_head } else { after_first && files == 1 })
@@ -1936,14 +1964,14 @@ pub(crate) fn paper_merge(
     after_first: bool,
     files: usize,
 ) -> bool {
-    merge
-        && changed_note
-        && on_main
-        && if first {
-            receipt_head
-        } else {
-            after_first && files == 1
-        }
+    paper_link(
+        merge,
+        on_main,
+        changed_note,
+        first,
+        receipt_head,
+        after_first,
+    ) && (first || files == 1)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (

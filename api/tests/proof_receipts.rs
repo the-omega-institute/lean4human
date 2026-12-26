@@ -1076,7 +1076,7 @@ fn check_staging_edition(problem: &str, id: u64) {
         target: DIGEST,
         proof: HEAD,
         commit: LATER_HEAD,
-        tex: DIGEST,
+        manifest: "",
     };
     let work = origin.work().unwrap();
     assert_eq!(work, format!("lean4human-{}", hash(repo.as_bytes())));
@@ -1100,6 +1100,9 @@ fn check_staging_edition(problem: &str, id: u64) {
     origin.repository = &repo;
     let pdf = hash(b"pdf");
     let source = hash(b"zip");
+    let digest =
+        crate::problems::solution_paper::manifest_digest(&origin, DIGEST, &pdf, &source).unwrap();
+    origin.manifest = &digest;
     let doi = "10.5281/zenodo.51";
     let mut record = json!({
         "id":work, "revision":"1", "kind":"note", "license":"CC-BY-4.0",

@@ -1,5 +1,5 @@
 import { watchPublicSnapshot, type OpenSocket, type SnapshotState } from './liveSnapshots.ts'
-import { canonicalSiteOrigin, canonicalSiteUrl, defaultPaperChoice, type ResearchTask } from './agentPrompt.ts'
+import { canonicalSiteOrigin, canonicalSiteUrl, type ResearchTask } from './agentPrompt.ts'
 import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
 import { isProductionSite, pageHref, type Locale } from './locale.ts'
 
@@ -538,9 +538,8 @@ export function canWritePaper(problem: ProblemDetail, origin = canonicalSiteOrig
     && (!problem.acceptedSolution || problem.status !== 'unproved')
 }
 
-export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>, choice = defaultPaperChoice, origin = canonicalSiteOrigin): ResearchTask {
+export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>): ResearchTask {
   const { problemId, repository, target } = problem
-  const includePaper = choice.mode !== 'lean' && canWritePaper(problem, origin)
   const values: Record<string, string> = {
     problemId, repository: repository.url, targetId: target.id, baselineSha: target.baselineSha,
     sourceUrl: repository.sourceUrl, sourcePath: target.sourcePath, proofPath: target.proofPath,
@@ -548,24 +547,23 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
   const fields = copy.promptFields.replace(/\{(\w+)\}/g, (placeholder, key: string) => values[key] ?? placeholder)
   const accepted = problem.acceptedSolution
   const update = accepted && copy.updatePrompt.replace('{author}', '@' + accepted.login).replace('{mergeUrl}', accepted.mergeUrl)
-  const evidence = includePaper && [
-    copy.targetDigest.replace('{digest}', target.digest),
-    canonicalSiteUrl(endpoint + '/' + encodeURIComponent(problemId), origin),
-  ].join('\n')
-  if (includePaper && accepted) {
-    return {
-      skill: 'lean4human-pr-paper', goal: 'writeup', argument: 'problem=' + problemId,
-      paper: choice, site: origin,
-      details: [fields, evidence, update, accepted.pullRequestUrl].join('\n'),
-    }
-  }
-  // Prove's automatic selection excludes propositions already proved in the source.
-  const formalize = includePaper && problem.tags.some(t => t.category === 'form' && t.key === 'proved-in-source')
   return {
     skill: 'lean4human-prove', goal: accepted ? 'update' : 'target',
-    argument: accepted ? 'mode=update' : formalize ? 'mode=formalize' : 'mode=auto',
-    details: [fields, evidence, update].filter(Boolean).join('\n\n'),
-    paper: includePaper ? choice : undefined, site: origin,
+    argument: accepted ? 'mode=update' : 'mode=auto',
+    details: [fields, update].filter(Boolean).join('\n\n'),
+  }
+}
+
+export function supplementPrompt(problem: ProblemDetail, copy: Record<string, string>, origin: string): ResearchTask | undefined {
+  if (!problem.acceptedSolution || !canWritePaper(problem, origin)) return
+  return {
+    skill: 'lean4human-pr-paper', goal: 'writeup', argument: 'problem=' + problem.problemId,
+    details: [
+      contributionPrompt(problem, copy).details,
+      copy.targetDigest.replace('{digest}', problem.target.digest),
+      canonicalSiteUrl(endpoint + '/' + encodeURIComponent(problem.problemId), origin),
+      problem.acceptedSolution.pullRequestUrl,
+    ].join('\n'),
   }
 }
 
@@ -619,14 +617,13 @@ export async function readVerifiedExample(
 
 type SolutionPaper = {
   repository: string; commit: string; tag: string; targetDigest: string
-  texSha256: string; pdfSha256: string; sourceSha256: string
-  pdfUrl: string; sourceUrl: string; doi?: string; conceptDoi?: string; recordOrigin?: string
+  pdfSha256: string; pdfUrl: string
 }
 
 export async function readSolutionPaper(
   id: string, repositoryUrl: string, digest: string, signal: AbortSignal, request = fetch,
 ) {
-  const path = endpoint + '/' + encodeURIComponent(id) + '/solution-paper'
+  const path = endpoint + '/' + encodeURIComponent(id) + '/solution-paper?linksOnly=true'
   const paper = await get<SolutionPaper>(path, signal, request).catch(error => {
     if (error instanceof CatalogError && error.status === 404) return null
     throw error
@@ -636,19 +633,9 @@ export async function readSolutionPaper(
     || 'https://github.com/' + paper.repository !== repositoryUrl.replace(/\/$/, '')
     || typeof paper.commit !== 'string' || !/^[0-9a-f]{40}$/.test(paper.commit)
     || paper.tag !== 'solution-paper-' + paper.commit || paper.targetDigest !== digest
-    || ![paper.texSha256, paper.pdfSha256, paper.sourceSha256, digest].every(
-      hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
-    || paper.pdfUrl !== path + '/' + paper.commit + '/paper.pdf'
-    || paper.sourceUrl !== path + '/' + paper.commit + '/source.zip') return null
-  const { doi, conceptDoi, recordOrigin, ...edition } = paper
-  const pattern = /^10\.\d{4,9}\/zenodo\.[1-9]\d{0,19}$/
-  if (typeof doi !== 'string' || !pattern.test(doi)) return edition as SolutionPaper
-  if (recordOrigin !== undefined && (typeof recordOrigin !== 'string'
-    || !recordOrigin.startsWith('https://') || !URL.canParse(recordOrigin)
-    || new URL(recordOrigin).origin !== recordOrigin)) return edition as SolutionPaper
-  const version = { ...edition, doi, recordOrigin } as SolutionPaper
-  return typeof conceptDoi === 'string' && conceptDoi !== doi && pattern.test(conceptDoi)
-    ? { ...version, conceptDoi } : version
+    || ![paper.pdfSha256, digest].every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
+    || paper.pdfUrl !== 'https://github.com/' + paper.repository + '/releases/download/' + paper.tag + '/paper.pdf') return null
+  return paper.pdfUrl
 }
 
 export async function readProblem(

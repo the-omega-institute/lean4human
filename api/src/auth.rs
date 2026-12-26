@@ -1483,6 +1483,14 @@ pub(crate) async fn monitoring_administrator(a: &App, h: &HeaderMap, org: &str) 
     Ok(subject)
 }
 
+// verus-boundary 4f8fab40389c83738fab93f2a3b9a8493a2c4386058e8e31ca6442eb1de6fefc Authenticate the delegated administrator and record the refresh disclosure under the verified NyxID issuer and subject.
+pub(crate) async fn solution_paper_administrator(a: &App, h: &HeaderMap) -> Result<()> {
+    let org = a.organization_id.as_deref().ok_or(MISSING)?;
+    let subject = monitoring_administrator(a, h, org).await?;
+    let issuer = Actor::verified_account_registration_issuer(a).await?;
+    agent_disclosures::authenticated(a, h, issuer, &subject).await
+}
+
 // verus-boundary fbacbad6b544681cc94c36778b7a749f1e00a7939d320f7de5643462592b5ec5 Verifies the delegation and fetches the exact live administrator membership for an already authenticated proxy assertion.
 async fn verified_grant_administrator<'a>(
     a: &'a App,

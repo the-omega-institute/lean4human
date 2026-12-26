@@ -1,23 +1,21 @@
 #[test]
-fn public_contract_exposes_versioned_assets_only_on_demand() {
+fn public_contract_exposes_metadata_but_never_proxies_release_files() {
     use utoipa::OpenApi;
     let spec = serde_json::to_value(crate::problems::ProblemCatalog::openapi()).unwrap();
     let base = "/api/v1/problems/{problemId}/solution-paper";
-    for (suffix, media) in [
-        ("", "application/json"),
-        ("/{commit}/paper.pdf", "application/pdf"),
-        ("/{commit}/source.zip", "application/zip"),
-    ] {
-        let path = format!("{base}{suffix}");
-        let get = &spec["paths"][&path]["get"];
-        for status in ["200", "404", "503"] {
-            assert!(get["responses"][status].is_object(), "{path} {status}");
-        }
-        assert!(
-            get["responses"]["200"]["content"][media].is_object(),
-            "{get}"
-        );
+    let get = &spec["paths"][base]["get"];
+    for status in ["200", "404", "503"] {
+        assert!(get["responses"][status].is_object(), "{base} {status}");
     }
+    assert!(get["responses"]["200"]["content"]["application/json"].is_object());
+    for name in ["paper.pdf", "source.zip"] {
+        let path = format!("{base}/{{commit}}/{name}");
+        assert!(spec["paths"].get(&path).is_none(), "{path}");
+    }
+    let refresh =
+        &spec["paths"]["/api/v1/admin/problems/{problemId}/solution-paper/refresh"]["post"];
+    assert_eq!(refresh["operationId"], "refreshSolutionPaper");
+    assert!(refresh["security"][0]["NyxIDDelegation"].is_array());
 }
 
 use super::*;
@@ -25,7 +23,11 @@ use crate::{
     auth::tests::MockServer,
     provisioning::tests::{github_at, NAME},
 };
-use axum::{extract::Request, response::IntoResponse, Router};
+use axum::{
+    extract::Request,
+    response::{IntoResponse, Response},
+    Router,
+};
 use serde_json::{json, Value};
 use std::{
     io::{Cursor, Write},
@@ -73,6 +75,7 @@ struct Fixture {
     outage: bool,
     missing_tag: bool,
     requests: usize,
+    file_requests: usize,
     bytes: usize,
 }
 
@@ -88,7 +91,7 @@ impl Fixture {
                 "files":[{"filename":"paper/note.tex","status":"added"}]}),
             changed_page: None,
             merge_base: MERGE,
-            run: json!({"id":1,"repository":repo,"head_repository":repo,"head_sha":MERGE,"head_branch":"main",
+            run: json!({"id":1,"run_number":1,"run_attempt":1,"repository":repo,"head_repository":repo,"head_sha":MERGE,"head_branch":"main",
                 "event":"push","path":".github/workflows/layer-lean4human-solution-paper.yml",
                 "status":"completed","conclusion":"success"}),
             repo,
@@ -103,6 +106,7 @@ impl Fixture {
             outage: false,
             missing_tag: false,
             requests: 0,
+            file_requests: 0,
             bytes: 0,
         };
         fixture.assets();
@@ -111,6 +115,7 @@ impl Fixture {
 
     fn assets(&mut self) {
         let manifest = serde_json::to_vec(&self.manifest).unwrap();
+        self.release["body"] = json!(hash(&manifest));
         self.release["assets"] = [("manifest.json", &manifest),("paper.pdf",&self.pdf),("source.zip",&self.source)]
             .into_iter().enumerate().map(|(i,(name,data))| json!({
                 "id": i+1,"state":"uploaded","name":name,"size":data.len(),"uploader":self.release["author"],
@@ -142,7 +147,10 @@ impl Fixture {
                 }
                 merge.to_string().into_bytes()
             }
-            p if p==format!("/compare/{MERGE}...{}?per_page=1",self.main) =>
+            p if p==format!("/git/commits/{MERGE}") => json!({"sha":self.merge["sha"],"parents":self.merge["parents"]}).to_string().into_bytes(),
+            p if p==format!("/git/trees/{MERGE}?recursive=1") || p==format!("/git/trees/{}?recursive=1",self.main) =>
+                json!({"truncated":false,"tree":[{"path":NOTE,"type":"blob","mode":"100644","sha":if p.contains(NEW){NEW}else{LATER}}]}).to_string().into_bytes(),
+            p if p==format!("/compare/{MERGE}...{}?per_page=1&page=2",self.main) =>
                 json!({"base_commit":{"sha":MERGE},"merge_base_commit":{"sha":self.merge_base}}).to_string().into_bytes(),
             p if p==format!("/git/ref/tags/solution-paper-{MERGE}") => {
                 if self.missing_tag { return StatusCode::NOT_FOUND.into_response(); }
@@ -150,10 +158,12 @@ impl Fixture {
             }
             p if p==format!("/releases/tags/solution-paper-{MERGE}") => self.release.to_string().into_bytes(),
             p if p==format!("/contents/paper/note.tex?ref={MERGE}") || p==format!("/contents/paper/note.tex?ref={}",self.main) => {
+                self.file_requests += 1;
                 assert_eq!(accept, "application/vnd.github.raw+json");
                 if p.ends_with(NEW) { b"new".to_vec() } else { TEX.to_vec() }
             }
             p if p.starts_with("/releases/assets/") => {
+                self.file_requests += 1;
                 assert_eq!(accept,"application/octet-stream");
                 match p {
                     "/releases/assets/1" => serde_json::to_vec(&self.manifest).unwrap(),
@@ -191,6 +201,60 @@ async fn server() -> (MockServer, Arc<Mutex<Fixture>>) {
         }
     });
     (MockServer::start(provider).await, data)
+}
+
+#[tokio::test]
+async fn paper_links_never_read_files_or_fall_back_to_an_old_release() {
+    let (server, data) = server().await;
+    let github = github_at(server.url.clone());
+    let access = github.proof_access("20", 42).await.unwrap();
+    let topic = Topic {
+        problem: NAME.into(),
+        installation: "20".into(),
+        id: 42,
+        repository: REPO.into(),
+        target: TARGET.into(),
+        first: FIRST.into(),
+        proof: LATER.into(),
+    };
+    let reader = Reader {
+        access: &access,
+        http: &reqwest::Client::new(),
+        topic: &topic,
+    };
+    let broken: &[fn(&mut Fixture)] = &[
+        |f| f.run = Value::Null,
+        |f| f.repo["full_name"] = json!("lean4human/Other"),
+        |f| f.run["conclusion"] = json!("failure"),
+        |f| f.missing_tag = true,
+        |f| f.tag["object"]["sha"] = json!(FIRST),
+        |f| f.release["body"] = json!("wrong"),
+        |f| f.release["assets"][1]["name"] = json!("other.pdf"),
+        |f| f.release["assets"][2]["digest"] = json!("missing"),
+        |f| f.main = NEW,
+        |f| {
+            f.main = LATER;
+            f.merge_base = FIRST;
+        },
+    ];
+    for (i, change) in broken.iter().enumerate() {
+        let mut fixture = Fixture::new();
+        change(&mut fixture);
+        *data.lock().unwrap() = fixture;
+        assert_eq!(
+            reader.links(None).await.err().map(|e| e.0),
+            Some(StatusCode::NOT_FOUND),
+            "case {i}"
+        );
+        assert_eq!(data.lock().unwrap().file_requests, 0);
+    }
+    *data.lock().unwrap() = Fixture::new();
+    data.lock().unwrap().outage = true;
+    assert_eq!(reader.links(None).await.err().unwrap().0, 503);
+    data.lock().unwrap().outage = false;
+    data.lock().unwrap().main = LATER;
+    assert_eq!(reader.links(None).await.unwrap().commit, MERGE);
+    assert_eq!(data.lock().unwrap().file_requests, 0);
 }
 
 #[tokio::test]
@@ -503,18 +567,24 @@ const NEW: &str = "dddddddddddddddddddddddddddddddddddddddd";
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn public_downloads_require_the_original_receipt_and_preserve_its_attribution() {
-    delivery(None).await;
+async fn public_links_require_the_original_receipt_without_reading_files() {
+    delivery(None, true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn signed_release_updates_links_without_zenodo_or_file_reads() {
+    delivery(Some(false), false).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn github_release_without_registered_account_in_both_orders() {
-    delivery(Some(false)).await;
-    delivery(Some(true)).await;
+    delivery(Some(false), true).await;
+    delivery(Some(true), true).await;
 }
 
-async fn delivery(early: Option<bool>) {
+async fn delivery(early: Option<bool>, publish: bool) {
     use crate::auth::tests::{defaults, mongo_fixture, verified_receipt_fixture};
     use crate::provisioning::tests::settings;
     use axum::body::{to_bytes, Body};
@@ -554,6 +624,9 @@ async fn delivery(early: Option<bool>) {
         .test_key_url(auth.url.join("keys").unwrap());
     mutable.org_base = auth.url.clone();
     mutable.zenodo.as_mut().unwrap().mock_endpoint(&auth.url);
+    if !publish {
+        mutable.zenodo = None;
+    }
     mutable
         .problem_provisioner
         .set_test_origin(provider.url.clone());
@@ -607,33 +680,101 @@ async fn delivery(early: Option<bool>) {
     assert_eq!(list.status, 200, "{body:?}");
     assert!(std::str::from_utf8(&body).unwrap().contains(NAME));
     assert_eq!(data.lock().unwrap().requests, 0);
+    assert_eq!(get(format!("{url}?linksOnly=true")).await.0.status, 404);
+    assert_eq!(data.lock().unwrap().requests, 0);
     data.lock().unwrap().merge["files"]
         .as_array_mut()
         .unwrap()
         .push(json!({"filename":"Lean/Proof.lean","status":"modified"}));
-    let (parts, body) = get(url.clone()).await;
-    assert_eq!(parts.status, 200, "{body:?}");
-    assert_eq!(parts.headers["cache-control"], "no-store");
-    let metadata: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(metadata["commit"], MERGE);
-    assert_eq!(metadata["repository"], REPO);
-    assert_eq!(metadata["targetDigest"], TARGET);
-    assert_eq!(metadata["texSha256"], hash(TEX));
-    assert_eq!(metadata["tag"], format!("solution-paper-{MERGE}"));
-    assert!(metadata.get("doi").is_none());
-    for (key, digest, name, content_type) in [
-        ("pdfUrl", "pdfSha256", "paper.pdf", "application/pdf"),
-        ("sourceUrl", "sourceSha256", "source.zip", "application/zip"),
-    ] {
-        let route = metadata[key].as_str().unwrap();
-        assert_eq!(route, format!("{url}/{MERGE}/{name}"));
-        let (parts, bytes) = get(route.to_owned()).await;
+    if early.is_none() {
+        let (paper, _) = refresh_links(&app, NAME, None).await.unwrap();
+        assert_eq!(paper.commit, MERGE);
+        assert_eq!(data.lock().unwrap().file_requests, 0);
+        assert_eq!(
+            db.collection::<Document>("zenodoReleases")
+                .count_documents(doc! {})
+                .await
+                .unwrap(),
+            0
+        );
+        {
+            let mut f = data.lock().unwrap();
+            f.requests = 0;
+            f.bytes = 0;
+            f.outage = true;
+        }
+        let started = Instant::now();
+        let (parts, body) = get(format!("{url}?linksOnly=true")).await;
+        assert_eq!(parts.status, 200, "{body:?}");
+        assert_eq!(parts.headers["cache-control"], "no-store");
+        let metadata: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(metadata["commit"], MERGE);
+        assert_eq!(metadata["repository"], REPO);
+        assert_eq!(metadata["targetDigest"], TARGET);
+        {
+            let f = data.lock().unwrap();
+            println!(
+                "public links: {} GitHub GETs, {} file requests, {} bytes, {:?}",
+                f.requests,
+                f.file_requests,
+                f.bytes,
+                started.elapsed()
+            );
+            assert_eq!(f.file_requests, 0);
+            assert_eq!(f.requests, 0);
+            assert_eq!(metadata["manifestSha256"], f.release["body"]);
+            assert_eq!(metadata["pdfSha256"], hash(&f.pdf));
+            assert_eq!(metadata["sourceSha256"], hash(&f.source));
+        }
+        assert_eq!(metadata["tag"], format!("solution-paper-{MERGE}"));
+        assert!(metadata.get("doi").is_none());
+        for (key, name) in [("pdfUrl", "paper.pdf"), ("sourceUrl", "source.zip")] {
+            assert_eq!(
+                metadata[key],
+                format!(
+                    "https://github.com/{REPO}/releases/download/solution-paper-{MERGE}/{name}"
+                )
+            );
+            assert_eq!(get(format!("{url}/{MERGE}/{name}")).await.0.status, 404);
+        }
+        assert_eq!(data.lock().unwrap().file_requests, 0);
+        assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let (parts, full) = get(url.clone()).await;
         assert_eq!(parts.status, 200);
-        assert_eq!(parts.headers["content-type"], content_type);
-        assert_eq!(metadata[digest], hash(&bytes));
+        assert_eq!(serde_json::from_slice::<Value>(&full).unwrap(), metadata);
+        assert_eq!(data.lock().unwrap().file_requests, 0);
+        let archive_lookups = lookups.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(archive_lookups, 1);
+        assert_eq!(get(format!("{url}/{FIRST}/source.zip")).await.0.status, 404);
+        let start = Instant::now();
+        let mut samples = futures_util::future::join_all((0..8).map(|_| async {
+            let mut samples = vec![];
+            for _ in 0..4 {
+                let now = Instant::now();
+                let (response, bytes) = get(format!("{url}?linksOnly=true")).await;
+                assert_eq!(response.status, 200);
+                assert_eq!(bytes, body);
+                samples.push(now.elapsed());
+            }
+            samples
+        }))
+        .await
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        samples.sort_unstable();
+        println!(
+            "32 stored links, 8 clients, {} GitHub requests, p95 {:?}, total {:?}",
+            data.lock().unwrap().requests,
+            samples[30],
+            start.elapsed()
+        );
+        assert_eq!(data.lock().unwrap().requests, 0);
+        assert_eq!(refresh_links(&app, NAME, None).await.err().unwrap().0, 503);
+        assert_eq!(get(format!("{url}?linksOnly=true")).await.0.status, 200);
+        data.lock().unwrap().outage = false;
     }
-    assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 0);
-    assert_eq!(get(format!("{url}/{FIRST}/source.zip")).await.0.status, 404);
+    let archive_lookups = lookups.load(std::sync::atomic::Ordering::Relaxed);
     let row = problems
         .find_one(doc! {"problemId": NAME})
         .await
@@ -706,15 +847,58 @@ async fn delivery(early: Option<bool>) {
         release::drain(&app).await.unwrap();
         assert_eq!(
             inbox
-                .count_documents(doc! {"state":"submitted"})
+                .count_documents(doc! {"state":if publish {"submitted"} else {"files_only"}})
                 .await
                 .unwrap(),
             1,
             "{:?}",
             inbox.find_one(doc! {}).await
         );
-        assert_eq!(notice(run).await.unwrap().status(), 202);
+        let before = data.lock().unwrap().requests;
+        data.lock().unwrap().outage = true;
+        assert_eq!(notice(run.clone()).await.unwrap().status(), 202);
         release::drain(&app).await.unwrap();
+        let (status, bytes) = get(format!("{url}?linksOnly=true")).await;
+        assert_eq!(status.status, 200);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["commit"],
+            MERGE
+        );
+        assert_eq!(data.lock().unwrap().requests, before);
+        if publish {
+            assert_eq!(get(url.clone()).await.0.status, 200);
+            assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 0);
+        }
+        // A failed rerun hides the link. A later success for the same commit
+        // restores it without resubmitting the edition or reading files.
+        let files = data.lock().unwrap().file_requests;
+        let mut retry = run.clone();
+        retry["run_attempt"] = json!(2);
+        retry["conclusion"] = json!("failure");
+        assert_eq!(notice(retry.clone()).await.unwrap().status(), 204);
+        assert_eq!(get(format!("{url}?linksOnly=true")).await.0.status, 404);
+        retry["run_attempt"] = json!(3);
+        retry["conclusion"] = json!("success");
+        {
+            let mut f = data.lock().unwrap();
+            f.outage = false;
+            f.run = retry.clone();
+        }
+        assert_eq!(notice(retry).await.unwrap().status(), 202);
+        release::drain(&app).await.unwrap();
+        assert_eq!(get(format!("{url}?linksOnly=true")).await.0.status, 200);
+        assert_eq!(data.lock().unwrap().file_requests, files);
+        let mut newer = run.clone();
+        newer["run_number"] = json!(2);
+        newer["id"] = json!(2);
+        newer["head_sha"] = json!(NEW);
+        newer["conclusion"] = json!("failure");
+        assert_eq!(notice(newer).await.unwrap().status(), 204);
+        assert_eq!(notice(run).await.unwrap().status(), 202);
+        assert_eq!(get(format!("{url}?linksOnly=true")).await.0.status, 404);
+        data.lock().unwrap().outage = false;
+        assert_eq!(refresh_links(&app, NAME, None).await.err().unwrap().0, 409);
+        assert_eq!(get(format!("{url}?linksOnly=true")).await.0.status, 404);
         assert_eq!(
             db.collection::<Document>("githubIdentities")
                 .count_documents(doc! {})
@@ -723,6 +907,12 @@ async fn delivery(early: Option<bool>) {
             0
         );
         let editions = db.collection::<Document>("zenodoEditions");
+        if !publish {
+            assert_eq!(files, 0);
+            assert_eq!(editions.count_documents(doc! {}).await.unwrap(), 0);
+            db.drop().await.unwrap();
+            return;
+        }
         assert_eq!(editions.count_documents(doc! {}).await.unwrap(), 1);
         assert_eq!(editions.count_documents(doc!{"receipt.approval.work.github_submitter":"456","receipt.approval.work.authors.0.name":"Alice Example","receipt.approval.work.authors.0.orcid":{"$exists":false},"receipt.approval.work.authors.1.orcid":"0000-0002-1825-0097","receipt.approval.work.authors.2.name":"The Omega Institute"}).await.unwrap(),1);
         assert_eq!(
@@ -775,7 +965,10 @@ async fn delivery(early: Option<bool>) {
         .await
         .unwrap();
     register_joint(&app, &data, &db).await;
-    assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(
+        lookups.load(std::sync::atomic::Ordering::Relaxed),
+        archive_lookups
+    );
     records
         .update_one(
             doc! {"_id":receipt},

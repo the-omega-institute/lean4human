@@ -109,17 +109,19 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
     .await
     .unwrap();
     let text = |key: &str| w[key].as_str().unwrap();
-    let origin = proofs::PaperOrigin {
+    let mut origin = proofs::PaperOrigin {
         problem: text("problem"),
         repository: text("repository"),
         id: 42,
         target: text("target_sha256"),
         proof: text("proof_sha"),
         commit: text("commit"),
-        tex: text("tex_sha256"),
+        manifest: "",
     };
     let pdf = w["pdf"]["sha256"].as_str().unwrap();
     let source = w["source"]["sha256"].as_str().unwrap();
+    let digest = solution_paper::manifest_digest(&origin, text("tex_sha256"), pdf, source).unwrap();
+    origin.manifest = &digest;
     let read = |app| readback(app, &origin, text("first_merge"), pdf, source);
     assert_eq!(read(&a).await.unwrap(), None);
     let collection = a.store.durable_collection(JOBS);

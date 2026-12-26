@@ -4,6 +4,15 @@ use super::*;
 const RELEASES: &str = "zenodoReleases";
 pub(crate) const MARKER: &str = "% Lean4Human-Zenodo-v1 ";
 
+// verus-boundary 7cc2c6e2f17645f593d95fc2f627aa63ac4c272b4a8cc4fd11b7deca461cf8a4 Only look for a legacy record when this release has no active or completed platform publication.
+pub(crate) async fn legacy_lookup(app: &App, repo: u64, commit: &str) -> Result<bool> {
+    let pending = app.store.durable_collection(RELEASES)
+        .find_one(doc! {"_id": format!("{repo}:{commit}"), "origin": site(app)?, "state":{"$ne":"files_only"}})
+        .projection(doc! {"_id":1})
+        .await?;
+    Ok(pending.is_none())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Person {
@@ -97,7 +106,7 @@ pub(super) fn byline(work: &mut Value, tex: &[u8]) -> Result<bool> {
     Ok(true)
 }
 
-// verus-boundary 1dfd3f582b1de5ad8268872a99c42d7502349b9335b02d59717b1e0db8641368 Save the registered main push before acknowledging GitHub. Redelivery keeps the exact existing release.
+// verus-boundary a3dcb5e871ed7943c7e4a3d5dfc32a255c45450fc4a87e93ba1d8b9d95882417 Save the registered main push before acknowledging GitHub. Redelivery keeps the exact existing release.
 pub(crate) async fn received(
     app: &App,
     problem: &str,
@@ -106,16 +115,25 @@ pub(crate) async fn received(
     run: u64,
     attempt: i64,
 ) -> Result<()> {
-    if app.zenodo.is_none() {
-        return Ok(());
-    }
     let origin = site(app)?;
     let key = format!("{repo}:{commit}");
     let releases = app.store.durable_collection(RELEASES);
-    let result=releases.update_one(doc!{"_id":&key,"origin":origin,"problem":problem,"run":run.to_string()},
- doc!{"$setOnInsert":{"queued":true,"state":"waiting","commit":commit,"repo":repo.to_string(),"createdAt":DateTime::now()},
- "$max":{"attempt":attempt}}).upsert(true).await?;
+    let result = releases.update_one(
+        doc!{"_id":&key,"origin":origin,"problem":problem,"run":run.to_string()},
+        doc!{"$setOnInsert":{"queued":true,"state":"waiting","commit":commit,"repo":repo.to_string(),
+            "createdAt":DateTime::now(),"attempt":attempt}},
+    ).upsert(true).await?;
     if result.upserted_id.is_none() {
+        // Revalidate links after a rerun, preserving a completed publication.
+        releases
+            .update_one(
+                doc! {"_id":&key,"$or":[
+                    {"attempt":{"$lt":attempt}},
+                    {"attempt":attempt,"queued":false,"state":{"$in":["waiting","failed"]}}
+                ]},
+                doc! {"$set":{"queued":true,"attempt":attempt}},
+            )
+            .await?;
         if let Some(row) = releases
             .find_one(doc! {"_id":&key,"state":"submitted"})
             .await?
@@ -130,27 +148,19 @@ pub(crate) async fn received(
                     .await?;
             }
         }
-        releases
-            .update_one(
-                doc! {"_id":&key,"queued":false,"state":{"$in":["waiting","failed"]}},
-                doc! {"$set":{"queued":true}},
-            )
-            .await?;
     }
     app.zenodo_wakeup.notify_one();
     Ok(())
 }
 
-// verus-boundary e65eea494b175dc396159680a46ae9259324af493fda1d93c3edb97b272c96d6 Wake only a previously received release for this exact merge if proof projection arrived after the PDF.
+// verus-boundary 4d10855e45b8d1102e8a4d6d2a86a5e28d2a67ca2ef2c921fb6e67749782a8b4 Wake only a previously received release for this exact merge if proof projection arrived after the PDF.
 pub(crate) async fn proof_ready(app: &App, problem: &str, merge: &str) -> Result<()> {
-    if app.zenodo.is_none() {
-        return Ok(());
-    }
+    let Ok(origin) = site(app) else { return Ok(()) };
     let result = app
         .store
         .durable_collection(RELEASES)
         .update_one(
-            doc! {"origin":site(app)?,"problem":problem,"commit":merge,"state":"waiting"},
+            doc! {"origin":origin,"problem":problem,"commit":merge,"state":"waiting"},
             doc! {"$set":{"queued":true,"proofSeen":true}},
         )
         .await?;
@@ -160,17 +170,23 @@ pub(crate) async fn proof_ready(app: &App, problem: &str, merge: &str) -> Result
     Ok(())
 }
 
-// verus-boundary 0d212bb247279db7c23d14af9806dcc08fe1171db4b85d14001c2f83532abbc2 Recover or pin the verified predecessor in the same topic and registry before accepting a new version.
+// verus-boundary 4fd7ac291e0e1051817c3e134ffbc573928375116e1e64da296a50c0e97784a8 Recover or pin the verified predecessor in the same topic and registry before accepting a new version.
 async fn intake(app: &App, row: &Document) -> Result<&'static str> {
     let field = |k: &str| row.get_str(k).map_err(|_| INVALID);
-    let (mut work, tex) = solution_paper::github_paper(
-        app,
-        field("problem")?,
-        field("repo")?.parse().map_err(|_| INVALID)?,
-        field("commit")?,
-        field("run")?.parse().map_err(|_| INVALID)?,
-    )
-    .await?;
+    let problem = field("problem")?;
+    let repo = field("repo")?.parse().map_err(|_| INVALID)?;
+    let commit = field("commit")?;
+    let run = field("run")?.parse().map_err(|_| INVALID)?;
+    let attempt = row.get_i64("attempt").map_err(|_| INVALID)?;
+    let (_, version) =
+        solution_paper::refresh_links(app, problem, Some((repo, commit, run, attempt))).await?;
+    if row.contains_key("batch") {
+        return Ok("submitted");
+    }
+    if app.zenodo.is_none() || field("state")? == "files_only" {
+        return Ok("files_only");
+    }
+    let (mut work, tex) = solution_paper::github_paper(app, version).await?;
     if !byline(&mut work, &tex)? {
         return Ok("files_only");
     }
@@ -192,7 +208,7 @@ async fn intake(app: &App, row: &Document) -> Result<&'static str> {
     Ok("submitted")
 }
 
-// verus-boundary 4b520484e4ba33f9c6a47c23f468020a495646d7445194666d3b173a49fef807 Drain signed release notices, keeping the inbox durable until batch acceptance. Concurrent workers converge on the same receipt.
+// verus-boundary 755959015fab63af6661f468487def7fddb490efd066d6f2d11486ccd0bd833a Drain signed release notices, keeping the inbox durable until batch acceptance. Concurrent workers converge on the same receipt.
 pub(crate) async fn drain(app: &App) -> Result<()> {
     let collection = app.store.durable_collection(RELEASES);
     let mut rows = collection
@@ -213,7 +229,8 @@ pub(crate) async fn drain(app: &App) -> Result<()> {
                 "failed"
             }
         };
-        let mut filter = doc! {"_id":id,"queued":true};
+        let mut filter =
+            doc! {"_id":id,"queued":true,"attempt":row.get_i64("attempt").map_err(|_|INVALID)?};
         if state == "waiting" && !row.contains_key("proofSeen") {
             // Acceptance may race the read above. Leave its new wakeup intact.
             filter.insert("proofSeen", doc! {"$exists":false});

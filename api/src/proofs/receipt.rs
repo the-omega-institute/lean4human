@@ -2831,7 +2831,7 @@ pub(crate) struct PaperOrigin<'a> {
     pub target: &'a str,
     pub proof: &'a str,
     pub commit: &'a str,
-    pub tex: &'a str,
+    pub manifest: &'a str,
 }
 
 impl PaperOrigin<'_> {
@@ -2924,7 +2924,7 @@ pub(crate) async fn solution_doi(
     archived_note(&record, &work, pdf, source, staging.then_some(&origin)).map(str::to_owned)
 }
 
-// verus-boundary 1cc93fec5fe00f0a41de27e69ffd8906d14823ca11ae03337784de5fa3ffe6a0 Project the Mathesis edition, original proof and publication fields to paper_origin, archive_route and published_note.
+// verus-boundary cbb20403c472fd61db43d560b9a4cbaf65f208693f668b7a0abfe5ae2e8be68a Project the Mathesis edition, original proof and publication fields to paper_origin, archive_route and published_note.
 fn archived_note<'a>(
     record: &'a Value,
     work: &str,
@@ -2941,10 +2941,18 @@ fn archived_note<'a>(
         "lean4human-zenodo-v1"
     };
     let binding = staging.is_some_and(|s| {
-        record["staging"]
-            == json!({
-                "repository_id": s.id.to_string(), "paper_commit": s.commit, "tex_sha256": s.tex
-            })
+        let Some(tex) = record["staging"]["tex_sha256"]
+            .as_str()
+            .filter(|t| sha256(t))
+        else {
+            return false;
+        };
+        crate::problems::solution_paper::manifest_digest(s, tex, pdf, source).as_deref()
+            == Some(s.manifest)
+            && record["staging"]
+                == json!({
+                    "repository_id": s.id.to_string(), "paper_commit": s.commit, "tex_sha256": tex
+                })
     });
     let original = staging.is_some_and(|s| {
         record["problems"].as_array().is_some_and(|problems| {

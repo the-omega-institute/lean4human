@@ -31,7 +31,15 @@ async fn browser_and_subject_are_required_before_writing() {
         ] {
             let mut proxy = h.clone();
             proxy.insert(name, "token".parse().unwrap());
-            expect(&app, method.clone(), PATH, &proxy, blank(), 401).await;
+            if method == Method::GET {
+                // This fixture has no NyxID verifier. Never fall back to the browser.
+                assert_eq!(
+                    expect(&app, Method::GET, PATH, &proxy, blank(), 503).await["error"],
+                    "identity_not_configured"
+                );
+            } else {
+                expect(&app, Method::PUT, PATH, &proxy, blank(), 401).await;
+            }
         }
     }
     assert_eq!(
@@ -111,7 +119,7 @@ async fn defaults_and_concurrent_first_writes_are_private() {
 }
 
 #[tokio::test]
-async fn openapi_only_exposes_preferences_to_browser_sessions() {
+async fn nyxid_exposes_only_the_private_preferences_read() {
     let app = Application::new(defaults(), &settings()).await.unwrap();
     let spec = expect(
         &app,
@@ -131,10 +139,20 @@ async fn openapi_only_exposes_preferences_to_browser_sessions() {
         200,
     )
     .await;
-    assert!(proxy["paths"].get(PATH).is_none());
+    let operation = &proxy["paths"][PATH]["get"];
+    assert_eq!(operation["operationId"], "getPaperPreferences");
+    assert_eq!(operation["security"], json!([{"NyxIDProxy":[]}]));
+    assert!(proxy["paths"][PATH].get("put").is_none());
+    assert_eq!(
+        spec["paths"][PATH]["get"]["security"],
+        json!([{"NyxIDProxy":[]},{"BrowserSession":[]}])
+    );
+    assert_eq!(
+        spec["paths"][PATH]["put"]["security"],
+        json!([{"BrowserSession":[]}])
+    );
     for method in ["get", "put"] {
         let op = &spec["paths"][PATH][method];
-        assert_eq!(op["security"], json!([{"BrowserSession":[]}]));
         assert_eq!(
             op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
             "#/components/schemas/PaperPreferences"
