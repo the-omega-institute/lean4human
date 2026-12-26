@@ -528,14 +528,23 @@ test('the default paper and DOI stay bound to one solution, including a disproof
       buildGoalPrompt(contributionPrompt(p, copy, paper === undefined ? undefined : { mode: paper ? 'doi' : 'lean' }, 'https://staging.example'), home).text
     const together = render(topic, true)
     assert.equal(together, render(topic))
-    assert.notEqual(render(topic, false), render(topic))
-    assert.doesNotMatch(render(topic, false), /paper\/note\.tex|lean4human-pr-paper/)
+    const leanOnly = buildGoalPrompt(contributionPrompt(topic, copy, {
+      mode: 'lean', authorName: 'Private Byline', orcidSource: 'manual', orcid: '0000-0002-1825-0097',
+    }, 'https://staging.example'), home).text
+    assert.equal(leanOnly, render(topic, false))
+    assert.match(leanOnly, /^paper=lean$/m)
+    assert.doesNotMatch(leanOnly, /paper\/note\.tex|lean4human-pr-paper|Private Byline|0000-0002-1825-0097/)
+    assert.doesNotMatch(together, /^paper=lean$/m)
     assert.match(together, /lean4human-prove.*mode=auto/)
     const written: ProblemDetail = { ...topic, tags: [{ category: 'form', key: 'proved-in-source', en: 'Proved in source', zh: '原文已证' }] }
     assert.match(render(written, true), /lean4human-prove.*mode=formalize/)
     assert.match(render(written, false), /lean4human-prove.*mode=auto/)
     const packageRoot = together.match(/https:\/\/github\.com\/the-omega-institute\/lean4human-agent-skills\/blob\/[0-9a-f]{40}\/skills\//)?.[0]
     assert.ok(packageRoot && together.includes(packageRoot + 'lean4human-prove/SKILL.md#submit-a-topic-paper'))
+    const preview = buildGoalPrompt({
+      skill: 'lean4human-paper-archive', site: 'https://staging.example', problem: topic.problemId, commit: accepted.mergeSha,
+    }, home)
+    assert.equal(preview.source, packageRoot + 'lean4human-paper-archive/SKILL.md')
     assert.match(together, /同一(?:个)?(?:解答)? PR|same (?:solution )?PR/i)
     assert.ok(together.includes(problem.target.digest))
     assert.ok(together.includes(topic.repository.url))
@@ -547,6 +556,7 @@ test('the default paper and DOI stay bound to one solution, including a disproof
       assert.equal(render(solved), note)
       const paperOnly = buildGoalPrompt(contributionPrompt(solved, copy, { mode: 'paper', authorName: 'Li 李', orcidSource: 'none', orcid: null }, 'https://staging.example'), home).text
       assert.ok(paperOnly.includes('Li 李'))
+      assert.ok(paperOnly.includes(home.agentStopAtPaper))
       assert.ok(paperOnly.includes(packageRoot + 'lean4human-pr-paper/SKILL.md'))
       assert.doesNotMatch(paperOnly, /lean4human-paper-archive|mode=preview|mode=submit/)
       assert.doesNotMatch(note, /mode=update|mode=auto|lean4human-paper-submit|undefined|\{\w+\}/)

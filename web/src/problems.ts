@@ -564,7 +564,8 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
   return {
     skill: 'lean4human-prove', goal: accepted ? 'update' : 'target',
     argument: accepted ? 'mode=update' : formalize ? 'mode=formalize' : 'mode=auto',
-    details: [fields, evidence, update].filter(Boolean).join('\n\n'),
+    // Prove defaults to a paper for new solutions, even without a byline.
+    details: [fields, evidence, update, !accepted && !includePaper && 'paper=lean'].filter(Boolean).join('\n\n'),
     paper: includePaper ? choice : undefined, site: origin,
   }
 }
