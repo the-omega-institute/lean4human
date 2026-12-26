@@ -8,7 +8,7 @@ fn escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
-// verus-boundary 71a0467ac7bb7653b262fd51744d33f50b5d99dcce56b074faa69995ecdaec15 Apply eligible to the frozen work and translate approved authors, affiliations, date and subjects to RDM JSON.
+// verus-boundary 84fcd9702dd694e32eb652be8660a26c18751c532c73b62e665fa76f8518678b Apply eligible to the frozen work and translate approved authors, affiliations, date and subjects to RDM JSON.
 pub(crate) fn draft(w: &Value, key: &str) -> Result<Value> {
     let a = &w["authorship"];
     ensure(
@@ -97,14 +97,14 @@ pub(crate) fn draft(w: &Value, key: &str) -> Result<Value> {
     )?;
     Ok(
         json!({"access":{"record":"public","files":"public"},"files":{"enabled":true},"metadata":{
-            "title":title,"description":format!("<p>{}</p>",escape(abstract_text)),"publication_date":date.date().to_string(),
+            "publisher":"Zenodo","title":title,"description":format!("<p>{}</p>",escape(abstract_text)),"publication_date":date.date().to_string(),
             "resource_type":{"id":"publication-preprint"},"rights":[{"id":"cc-by-4.0"}],"creators":approved,
             "version":w["current_version"].to_string(),"subjects":[{"subject":w["work"]},{"subject":key}]
         }}),
     )
 }
 
-// verus-boundary 7565c0abd62ac5adff0bacff90b8131dd5acf8a37e028bfaca5ab2d68ab240e2 Normalize RDM's personal display names and compare registry metadata, access, version and optional PID against the draft.
+// verus-boundary 822a599c87ed4001c9260967a4de77232e4c17fc9ec4c3efd612a703c696f8a7 Normalize RDM's personal display names and compare registry metadata, access, version and optional PID against the draft.
 pub(crate) fn verify(
     r: &Value,
     expected: &Value,
@@ -140,6 +140,7 @@ pub(crate) fn verify(
                 .as_array()
                 .is_some_and(|a| a.len() == 1 && a[0]["id"] == "cc-by-4.0")
             && [
+                "publisher",
                 "title",
                 "version",
                 "publication_date",

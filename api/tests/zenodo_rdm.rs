@@ -69,7 +69,11 @@ impl Transport for Mock {
             }
             ("PUT", "/42/draft") => {
                 let updated: Value = serde_json::from_slice(b).unwrap();
-                assert_eq!(updated["metadata"]["version"], "2");
+                assert_eq!(
+                    updated["metadata"]["version"],
+                    self.draft["versions"]["index"].to_string()
+                );
+                assert_eq!(updated["metadata"]["publisher"], "Zenodo");
                 self.draft
                     .as_object_mut()
                     .unwrap()
@@ -874,5 +878,104 @@ fn draft_offload_never_forwards_authorization_or_redirects_mutations() {
     ] {
         headers.insert(LOCATION, url.parse().unwrap());
         assert!(http::offload("GET", path, &headers).is_none());
+    }
+}
+
+#[test]
+fn publisher_is_part_of_every_submitted_draft() {
+    let w = work(1);
+    let mut h = Mock::default();
+    attempt(&w, &mut Memory::default(), &mut h).unwrap();
+    assert_eq!(h.draft["metadata"]["publisher"], "Zenodo");
+    let expected = metadata::draft(&w, &operation_key(&w).unwrap()).unwrap();
+    h.draft["metadata"]["publisher"] = json!("other");
+    assert!(metadata::verify(&h.draft, &expected, &w, 42, true).is_err());
+}
+
+#[test]
+fn publisher_repair_is_limited_to_the_original_rejected_publication() {
+    let w = work(1);
+    let mut ledger = Memory::default();
+    let mut server = Mock {
+        reject: 7,
+        ..Default::default()
+    };
+    assert!(matches!(
+        attempt(&w, &mut ledger, &mut server),
+        Err(Error::Rejected(422))
+    ));
+    let mut old = metadata::draft(&w, &operation_key(&w).unwrap()).unwrap();
+    old["metadata"].as_object_mut().unwrap().remove("publisher");
+    server.draft["metadata"] = old["metadata"].clone();
+    let mut original = ledger.0.unwrap();
+    original["binding"] = json!(digest(&json!({"work":w,"draft":old,"uploader":"77"})));
+    original["steps"]["publish"]["http_status"] = json!(400);
+    for case in [
+        "ok",
+        "lost",
+        "uncertain",
+        "status",
+        "intent",
+        "wrong work",
+        "owner",
+        "publisher",
+        "files",
+        "no grant",
+        "rejected again",
+    ] {
+        let mut h = Mock {
+            draft: server.draft.clone(),
+            ..Default::default()
+        };
+        let mut job = original.clone();
+        let mut input = w.clone();
+        match case {
+            "lost" => h.timeout = 1,
+            "uncertain" => {
+                job["phase"] = json!("uncertain");
+                job["steps"]["publish"]["status"] = json!("uncertain");
+            }
+            "status" => job["steps"]["publish"]["http_status"] = json!(422),
+            "intent" => job["steps"]["publish"]["request_sha256"] = json!("1".repeat(64)),
+            "wrong work" => input["title"] = json!("unapproved"),
+            "owner" => h.final_owner = Some(json!(78)),
+            "publisher" => h.draft["metadata"]["publisher"] = json!("other"),
+            "files" => h.corrupt = true,
+            "rejected again" => h.reject = 2,
+            _ => {}
+        }
+        let mut l = Memory(Some(job));
+        let check = |_: bool| {
+            if case == "no grant" {
+                Err(Error::Dependency("revoked"))
+            } else {
+                Ok(())
+            }
+        };
+        let result = run("77", &input, b"pdf", b"zip", &mut l, &check, &mut h);
+        match case {
+            "ok" | "lost" => {
+                if case == "lost" {
+                    assert!(result.is_err());
+                    assert_eq!(h.writes, 1);
+                } else {
+                    assert_eq!(result.unwrap(), "10.5281/zenodo.42");
+                }
+                assert_eq!(attempt(&w, &mut l, &mut h).unwrap(), "10.5281/zenodo.42");
+                assert_eq!(h.draft["metadata"]["publisher"], "Zenodo");
+                assert_eq!(h.writes, 2);
+            }
+            "rejected again" => {
+                assert!(result.is_err());
+                assert_eq!(h.writes, 2);
+                l.0.as_mut().unwrap()["steps"]["publish"]["http_status"] = json!(400);
+                assert!(attempt(&w, &mut l, &mut h).is_err());
+                assert_eq!(h.writes, 2);
+            }
+            _ => {
+                assert!(result.is_err(), "{case}");
+                assert_eq!(h.writes, 0, "{case}");
+            }
+        }
     }
 }
