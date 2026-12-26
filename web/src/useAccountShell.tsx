@@ -4,11 +4,27 @@ import { Account } from './AccountPage'
 import { PermissionGuide } from './PermissionGuide'
 import { PermissionsPage } from './PermissionsPage'
 import type { AppConfig } from './config'
-import type { Locale } from './locale'
+import { accountPages, pageHref, type AccountPage, type Locale } from './locale'
 import { messages } from './messages'
 import { useBrowserAccount } from './useBrowserAccount'
 
 const AdminPapersPage = lazy(() => import('./AdminPapersPage'))
+
+const pageLabels = {
+  account: 'navOverview',
+  'account/contributions': 'navContributions',
+  'account/agent-activity': 'activityTitle',
+  'account/settings': 'navSettings',
+  'account/agent': 'navAgent',
+} satisfies Record<AccountPage, string>
+
+export function AccountNavigation({ page, locale, showService }: { page: AccountPage; locale: Locale; showService: boolean }) {
+  const copy = messages(locale, 'account')
+  return <nav className="account-nav" aria-label={copy.title}>
+    {accountPages.map(path => path === 'account/agent' && !showService && page !== path ? null :
+      <a key={path} href={pageHref(locale, path)} aria-current={page === path ? 'page' : undefined}>{copy[pageLabels[path]]}</a>)}
+  </nav>
+}
 
 export function useAccountShell(page: string, locale: Locale, config: AppConfig | null, showService = true) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -18,34 +34,32 @@ export function useAccountShell(page: string, locale: Locale, config: AppConfig 
   const serviceChat = Boolean(account.session?.hostedNyxID && subject && subject === serviceChatOwner && config?.agentService)
   useEffect(() => { setServiceChatOwner(null) }, [subject])
 
-  const atService = page === 'account' && location.hash === '#registration-heading'
-  const destination = atService ? 'registration-heading' : page
-  const previousDestination = useRef(destination)
+  const previousDestination = useRef(page)
   useEffect(() => {
-    if (atService && showService) {
-      const heading = document.getElementById('registration-heading')
-      heading?.focus({ preventScroll: true })
-      heading?.scrollIntoView({ block: 'start' })
-    } else if (previousDestination.current !== destination) {
-      const heading = page === 'account' && !location.hash ? 'account-heading'
-        : page === 'admin/papers' ? 'admin-papers-heading' : page === 'admin' ? 'permissions-heading' : page === 'permission-guide' ? 'permission-guide' : null
+    if (previousDestination.current !== page) {
+      const heading = page === 'admin/papers' ? 'admin-papers-heading' : page === 'admin' ? 'permissions-heading' : page === 'permission-guide' ? 'permission-guide' : null
       if (heading) document.getElementById(heading)?.focus({ preventScroll: true })
     }
-    previousDestination.current = destination
-  }, [page, destination, atService, showService, locale])
+    previousDestination.current = page
+  }, [page])
 
   const menu = <AccountMenu account={account} label={messages(locale, 'shell').account} locale={locale}
-    page={page} atService={atService}
+    page={page}
     showService={showService} onOpenChange={setMenuOpen} />
 
   let content = null
   let title: string | undefined
-  switch (page) {
-    case 'account':
-      content = <Account config={config} locale={locale} account={account} serviceChat={serviceChat}
+  const current = accountPages.find(path => page === path)
+  const navigation = current && <AccountNavigation page={current} locale={locale} showService={showService} />
+  if (current) {
+    const copy = messages(locale, 'account')
+    title = current === 'account' ? copy.title : copy[pageLabels[current]]
+    if (current !== 'account/agent-activity') {
+      content = <Account key={current} page={current} title={title} navigation={navigation}
+        config={config} locale={locale} account={account} serviceChat={serviceChat}
         changeChat={() => setServiceChatOwner(serviceChat ? null : subject)} />
-      title = messages(locale, 'account').title
-      break
+    }
+  } else switch (page) {
     case 'admin':
       content = <PermissionsPage locale={locale} account={account} />
       title = messages(locale, 'permissions').title
@@ -60,5 +74,5 @@ export function useAccountShell(page: string, locale: Locale, config: AppConfig 
       title = messages(locale, 'permissionGuide').title
       break
   }
-  return { account, subject, serviceChat, menu, content, title }
+  return { account, subject, serviceChat, menu, content, title, navigation }
 }

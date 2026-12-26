@@ -186,7 +186,7 @@ function Application() {
       : page === 'problems' ? <ProblemsPage account={account} locale={locale} url={new URL(location.href)} />
       : page === 'papers' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{t.papers}</h1></main>}><PapersPage key={JSON.stringify([subject, route.paper?.draft ? 'draft' : locale])} locale={locale} account={account} route={route.paper} hash={location.hash} /></Suspense>
       : page === 'account/agent-activity' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{title}</h1></main>}>
-        <AgentActivityPage locale={locale} account={account} /></Suspense>
+        <AgentActivityPage locale={locale} account={account} navigation={shell.navigation} /></Suspense>
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} subject={account.confirmedSubject} />
       : atOrganizations ? <ResearchOrganizations key={destination} locale={locale} id={organizationId} ranking={page === 'research-organizations/leaderboard'} search={location.search} />
       : page === 'paper-contributor' ? <PaperContributorPage key={contributorId} locale={locale} alias={contributorId ?? ''} />

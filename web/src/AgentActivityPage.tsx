@@ -1,5 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
-import { ArrowLeft } from 'lucide-react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { authNotice, honorEvidenceHref, signInHref } from './account'
 import { PaperStandingStrip } from './AccountHonors'
 import { AgentDisclosures } from './AgentDisclosures'
@@ -150,33 +149,45 @@ function ActivityList({ subject, locale, copy }: { subject: string; locale: Loca
   </section>
 }
 
-export default function AgentActivityPage({ locale, account }: { locale: Locale; account: BrowserAccount }) {
+export default function AgentActivityPage({ locale, account, navigation }: {
+  locale: Locale; account: BrowserAccount; navigation: ReactNode
+}) {
   const copy = messages(locale, 'account')
   const { session, error, checkingSession, leaving } = account
   const notice = authNotice(new URLSearchParams(location.search).get('auth'))
-  return <main className="shell account">
+  const disclosure = location.hash === '#agent-disclosures'
+  const heading = useRef<HTMLHeadingElement>(null)
+  useLayoutEffect(() => {
+    if (!disclosure) heading.current?.focus({ preventScroll: true })
+  }, [locale, disclosure])
+  return <main className="shell account account-center">
     <header className="account-heading">
-      <a className="back-link" href={pageHref(locale, 'account')}><ArrowLeft size={15} aria-hidden="true" /> {copy.title}</a>
-      <h1>{copy.activityTitle}</h1>
+      <h1 id="account-heading" tabIndex={-1} ref={heading}>{copy.activityTitle}</h1>
     </header>
+    {navigation}
     {notice && <p role="status">{copy[notice]}</p>}
     {session?.user && !error && !leaving && <Fragment key={session.user.subject}>
-      {!checkingSession && <><p>{copy.accountId} <bdi><code>{session.user.subject}</code></bdi></p><p>{copy.activityPrivacy}</p><p>{copy.disclosurePolicy}</p></>}
-      <AgentDisclosures subject={session.user.subject} checking={checkingSession} copy={copy} />
+      {!checkingSession && <p className="activity-privacy">{copy.accountId} <bdi><code>{session.user.subject}</code></bdi> · {copy.activityPrivacy}</p>}
+      <div className="activity-heading">
+        {!checkingSession && <h2>{copy.paperActivityHeading}</h2>}
+        <AgentDisclosures subject={session.user.subject} checking={checkingSession} copy={copy} targeted={disclosure} locale={locale} />
+      </div>
     </Fragment>}
     {error ? <><p role="alert">{copy[error]}</p><button className="secondary-button" onClick={account.refresh}>{copy.check}</button></>
       : !session || checkingSession || leaving ? <p role="status">{copy.checking}</p>
       : !session.user ? (session.enabled
-        ? <a className="primary-button" href={signInHref(locale, 'agent-activity')}>{copy.signIn}</a>
+        ? <a className="primary-button" id="nyxid-sign-in" href={signInHref(locale, 'agent-activity')}>{copy.signIn}</a>
         : <p>{copy.disabled}</p>)
       : <Fragment key={'papers-' + session.user.subject}>
-        <h2>{copy.paperActivityHeading}</h2>
-        <div className="account-contribution-links">
-          <a href={paperHref(locale, { mine: true })}>{copy.activityCurrentTasks}</a>
-          <a href={pageHref(locale, 'account') + '#github-heading'}>{copy.activityProofs}</a>
-        </div>
+        <ActivityList subject={session.user.subject} locale={locale} copy={copy} />
         <PaperStandingStrip locale={locale} subject={session.user.subject} />
         <p>{copy.activityBalanceRules}</p>
-        <ActivityList subject={session.user.subject} locale={locale} copy={copy} /></Fragment>}
+        <p>{copy.disclosurePolicy}</p>
+        <div className="account-contribution-links activity-links">
+          <a href={paperHref(locale, { mine: true }) + '#assignment-heading'}>{copy.activityCurrentTasks}</a>
+          <a href={pageHref(locale, 'account/contributions')}>{copy.navContributions}</a>
+          <a href={pageHref(locale, 'account/settings') + '#github-heading'}>{copy.githubTitle}</a>
+        </div>
+      </Fragment>}
   </main>
 }

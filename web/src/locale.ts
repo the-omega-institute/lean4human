@@ -22,8 +22,10 @@ export function formatEventTime(locale: Locale, value?: string | null) {
 
 export const portalPages = ['home', 'problems', 'papers', 'leaderboard', 'story', 'account', 'account/agent-activity', 'admin', 'permission-guide'] as const
 export type Page = typeof portalPages[number]
+export const accountPages = ['account', 'account/contributions', 'account/agent-activity', 'account/settings', 'account/agent'] as const
+export type AccountPage = typeof accountPages[number]
 type OrganizationPage = 'research-organizations' | 'research-organizations/leaderboard'
-type StaticPage = Page | 'about' | 'admin/papers' | OrganizationPage
+type StaticPage = Page | AccountPage | 'about' | 'admin/papers' | OrganizationPage
 export type RoutePage = StaticPage | 'contributor' | 'paper-contributor' | 'research-organization'
 export const agentQuickstartId = 'agent-quickstart'
 
@@ -71,6 +73,7 @@ function pageAt(path: string): RoutePage | undefined {
   if (organizationPath.test(path)) return 'research-organization'
   if (path.startsWith('problems/')) return 'problems'
   if (path.startsWith('papers/')) return 'papers'
+  if (path.startsWith('account/')) return accountPages.find(page => page === path)
   const profile = contributorPath.exec(path)
   if (profile) return profile[1] ? 'paper-contributor' : 'contributor'
   return portalPages.find(page => page !== 'home' && page === path)
@@ -107,6 +110,21 @@ export function resolveRoute(url: URL, saved: string | null, languages = registr
   if (permissionBookmark(path === 'admin', hash === '#permission-guide')) {
     path = 'permission-guide'
     hash = ''
+  }
+  // Account callbacks and published section links predate the separate task pages.
+  if (path === 'account') {
+    const params = new URLSearchParams(search)
+    const auth = params.get('auth')
+    if (params.has('github') || params.has('orcid')) {
+      path = 'account/settings'
+      hash = params.has('github') ? '#github-heading' : '#orcid-heading'
+    } else if (hash === '#registration-heading' || auth === 'serviceSignIn' || auth === 'serviceUnavailable') {
+      path = 'account/agent'
+    } else if (['#github-heading', '#orcid-heading', '#research-affiliation', '#paper-preferences', '#browser-heading'].includes(hash)) {
+      path = 'account/settings'
+    } else if (['#account-contributions-heading', '#proof-honors-heading', '#charting-honors-heading', '#zenodo-heading'].includes(hash)) {
+      path = 'account/contributions'
+    }
   }
   const page = fragmentRoute && !path ? undefined : pageAt(path)
   if (page === 'leaderboard') return { locale, page, suffix: '/leaderboard' + search + hash }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
-import { resolveRoute } from './locale'
+import { accountPages, resolveRoute } from './locale'
 import { accountChannelName, requestSession, updateBrowserAccount } from './account'
 import type { BrowserSession } from './account'
 import { startBrowserPresence } from './browserPresence'
@@ -60,7 +60,7 @@ export function useBrowserAccount(checkPermissions: boolean) {
       }
       // OAuth returns to a new document. Other open tabs may hold the previous account.
       const { page } = resolveRoute(new URL(location.href), null)
-      if (page === 'account' || page === 'account/agent-activity') channel.current.postMessage('refresh')
+      if (accountPages.some(path => path === page)) channel.current.postMessage('refresh')
     }
     const visible = () => { if (document.visibilityState === 'visible') void refresh() }
     const restored = (event: PageTransitionEvent) => { if (event.persisted) void refresh() }

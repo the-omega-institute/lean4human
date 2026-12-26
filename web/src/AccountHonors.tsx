@@ -1,7 +1,7 @@
 import { outsideBoardCounts } from './leaderboard'
 import { useCallback, useEffect, useState } from 'react'
 import {
-  ArrowRight, Award, BookCheck, CircleCheck, CircleDashed, Globe, Lock, Orbit, RefreshCw, ScrollText, ShieldCheck, VenetianMask,
+  ArrowRight, Award, BookCheck, CircleCheck, CircleDashed, Globe, Lock, Orbit, RefreshCw, ShieldCheck, VenetianMask,
 } from 'lucide-react'
 import {
   ALL_MILESTONE_KINDS, accountChannelName, honorEvidenceHref, paperEvidenceHref, readAccountHonors, signInHref,
@@ -14,7 +14,7 @@ import { edgeTotal } from './knowledgeEdges'
 import { contributorHref, formatEventTime, pageHref, validGitHubId, type Locale } from './locale'
 import { messages } from './messages'
 import { paperHref } from './paperRoutes'
-import { problemHref, shortSha } from './problems'
+import { catalogHref, problemHref, shortSha } from './problems'
 import { ShareHonorBar } from './ShareHonorBar'
 import { buildAccountContributorSubject } from './trophyCard'
 import './honors.css'
@@ -29,13 +29,13 @@ const visibilityIcons = { public_named: Globe, public_pseudonymous: VenetianMask
 // render, and the page shows loading until the new read returns.
 function useAccountHonors(subject: string, bindingRevision = 0) {
   const [attempt, setAttempt] = useState(0)
-  const [loaded, setLoaded] = useState<{ subject: string; revision: number; attempt: number; result: AccountHonorsResult } | null>(null)
+  const [loaded, setLoaded] = useState<{ subject: string; revision: number; attempt: number; result: AccountHonorsResult; readAt: number } | null>(null)
   const reload = useCallback(() => setAttempt(value => value + 1), [])
 
   useEffect(() => {
     const request = new AbortController()
     void readAccountHonors(request.signal, subject).then(result => {
-      if (!request.signal.aborted) setLoaded({ subject, revision: bindingRevision, attempt, result })
+      if (!request.signal.aborted) setLoaded({ subject, revision: bindingRevision, attempt, result, readAt: Date.now() })
     })
     return () => request.abort()
   }, [subject, bindingRevision, attempt])
@@ -57,7 +57,7 @@ function useAccountHonors(subject: string, bindingRevision = 0) {
 
   const result = loaded?.subject === subject && loaded.revision === bindingRevision && loaded.attempt === attempt
     ? loaded.result : null
-  return { result, retry: reload }
+  return { result, retry: reload, readAt: loaded?.readAt }
 }
 
 function HonorsProblem({ result, copy, locale, retry }: {
@@ -82,14 +82,11 @@ function Counts({ items, locale }: { items: readonly (readonly [string, number])
   </dl>
 }
 
-function PaperStanding({ restriction, locale, copy }: { restriction: HonorRestriction; locale: Locale; copy: Copy }) {
+function RestrictionDetails({ restriction, locale, copy }: { restriction: HonorRestriction; locale: Locale; copy: Copy }) {
   const until = formatEventTime(locale, restriction.until)
-  return <div className="honors-standing" data-status={restriction.status}>
-    <strong>{copy['standing-' + restriction.status]}</strong>
-    {restriction.status !== 'normal' && restriction.reason && <p>{restriction.reason}</p>}
-    {restriction.status !== 'normal' && until && restriction.until
-      && <p>{fillTemplate(copy.standingUntil, 'date', <time dateTime={restriction.until}>{until}</time>)}</p>}
-  </div>
+  if (restriction.status === 'normal' || (!restriction.reason && !until)) return null
+  return <p>{restriction.reason} {until && restriction.until
+    && fillTemplate(copy.standingUntil, 'date', <time dateTime={restriction.until}>{until}</time>)}</p>
 }
 
 function ProofCard({ proofs, githubIdentity, locale, copy }: {
@@ -107,52 +104,32 @@ function ProofCard({ proofs, githubIdentity, locale, copy }: {
   // binding matches the GitHub ID of this honors read.
   const shareSubject = buildAccountContributorSubject(proofs, githubIdentity, locale)
   return <article className="honors-card" aria-labelledby="proof-honors-heading">
-    <h4 id="proof-honors-heading"><BookCheck size={17} aria-hidden="true" />{copy.proofHonorsTitle}</h4>
-    {!proofs.linked ? <p className="honors-card-note">{copy.proofNotLinked}</p> : <>
-      <Counts locale={locale} items={[
-        [copy.proofVerifiedPrs, proofs.verifiedPullRequests],
-        [board.totalAccepted, proofs.acceptedSolutions],
-        [board.formalizations, proofs.formalizations],
-        [board.openResolutions, proofs.openResolutions],
-        ...outsideBoardCounts(proofs).map(([label, value]) => [board[label], value] as const),
-        [board.summaryProved, proofs.proved],
-        [board.summaryDisproved, proofs.disproved],
-      ]} />
-      {latest && <p className="honors-latest">
-        {latest.problemId
-          ? <a href={problemHref(locale, latest.problemId) + (latest.verdict === 'proved' ? '#proofs' : '#disproofs')}>
-            {copy.proofLatest.replace('{number}', latest.pullRequestNumber)}</a>
-          : <span>{copy.proofLatest.replace('{number}', latest.pullRequestNumber)}</span>}
-        {latestTime && <time dateTime={latest.verifiedAt}>{latestTime}</time>}
-        <code title={latest.proofSha}>{shortSha(latest.proofSha)}</code>
-      </p>}
-      {profile ? <a className="primary-button honors-profile-link" href={contributorHref(locale, githubId)}>
-        <Award size={15} aria-hidden="true" />{copy.proofProfileLink}<ArrowRight size={15} aria-hidden="true" />
-      </a> : proofs.acceptedSolutions === 0 && <p className="honors-card-note">{copy.proofProfilePending}</p>}
-      {shareSubject && <div className="honors-share">
-        <ShareHonorBar variant="compact" subject={shareSubject} />
-        <p className="honors-share-privacy"><ShieldCheck size={13} aria-hidden="true" />{copy.proofShareNote}</p>
-      </div>}
-    </>}
+    <h3 id="proof-honors-heading" tabIndex={-1}><BookCheck size={17} aria-hidden="true" />{copy.proofHonorsTitle}</h3>
+    <Counts locale={locale} items={[
+      [copy.proofVerifiedPrs, proofs.verifiedPullRequests],
+      [board.totalAccepted, proofs.acceptedSolutions],
+      [board.formalizations, proofs.formalizations],
+      [board.openResolutions, proofs.openResolutions],
+      ...outsideBoardCounts(proofs).map(([label, value]) => [board[label], value] as const),
+      [board.summaryProved, proofs.proved],
+      [board.summaryDisproved, proofs.disproved],
+    ]} />
+    {latest && <p className="honors-latest">
+      {latest.problemId
+        ? <a href={problemHref(locale, latest.problemId) + (latest.verdict === 'proved' ? '#proofs' : '#disproofs')}>
+          {copy.proofLatest.replace('{number}', latest.pullRequestNumber)}</a>
+        : <span>{copy.proofLatest.replace('{number}', latest.pullRequestNumber)}</span>}
+      {latestTime && <time dateTime={latest.verifiedAt}>{latestTime}</time>}
+      <code title={latest.proofSha}>{shortSha(latest.proofSha)}</code>
+    </p>}
+    {profile ? <a className="primary-button honors-profile-link" href={contributorHref(locale, githubId)}>
+      <Award size={15} aria-hidden="true" />{copy.proofProfileLink}<ArrowRight size={15} aria-hidden="true" />
+    </a> : proofs.acceptedSolutions === 0 && <p className="honors-card-note">{copy.proofProfilePending}</p>}
+    {shareSubject && <div className="honors-share">
+      <ShareHonorBar variant="compact" subject={shareSubject} />
+      <p className="honors-share-privacy"><ShieldCheck size={13} aria-hidden="true" />{copy.proofShareNote}</p>
+    </div>}
   </article>
-}
-
-// Headline counts across both kinds of permanent honor.
-function Footprint({ honors, locale, copy }: { honors: Honors; locale: Locale; copy: Copy }) {
-  const number = new Intl.NumberFormat(locale)
-  const { proofs, papers } = honors
-  const edges = papers.chartedEdges
-  const items: [string, number][] = [
-    [copy.footprintProofs, proofs.verifiedPullRequests],
-    [copy.footprintRounds, papers.acceptedRounds],
-    [copy.footprintCorrections, papers.creditedCorrections],
-    ...(edges ? [[copy.footprintEdges, edgeTotal(edges)] as [string, number]] : []),
-  ]
-  return <section className="honors-footprint" aria-labelledby="honors-footprint-heading">
-    <h4 id="honors-footprint-heading" className="engraved-label">{copy.footprintTitle}</h4>
-    <dl>{items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{number.format(value)}</dd></div>)}</dl>
-    {edges && <p className="honors-card-note">{copy.footprintEdgesNote}</p>}
-  </section>
 }
 
 // Accepted charting rounds and corrections: the edges they verified and the latest receipt.
@@ -162,12 +139,18 @@ function ChartingCard({ papers, locale, copy }: { papers: PaperHonors; locale: L
   const when = formatEventTime(locale, latest?.at)
   const label = latest && copy['paperLatest-' + latest.role]
   return <article className="honors-card" aria-labelledby="charting-honors-heading">
-    <h4 id="charting-honors-heading"><Orbit size={17} aria-hidden="true" />{copy.chartingHonorsTitle}</h4>
+    <h3 id="charting-honors-heading" tabIndex={-1}><Orbit size={17} aria-hidden="true" />{copy.chartingHonorsTitle}</h3>
     <Counts locale={locale} items={[
       [copy.paperAccepted, papers.acceptedRounds],
       [copy.paperCorrections, papers.creditedCorrections],
+      [copy.paperSubmitted, papers.submittedRounds],
+      [copy.paperReviews, papers.independentReviews],
+      [copy.paperObjections, papers.confirmedObjections],
     ]} />
-    {papers.chartedEdges && <EdgeBreakdown counts={papers.chartedEdges} locale={locale} />}
+    {papers.chartedEdges && <>
+      <EdgeBreakdown counts={papers.chartedEdges} locale={locale} />
+      <p className="honors-card-note">{copy.footprintEdgesNote}</p>
+    </>}
     {latest && <p className="honors-latest">
       {href ? <a href={href}>{label}</a> : <span>{label}</span>}
       {latest.title && <span className="honors-latest-title">{latest.title}</span>}
@@ -177,39 +160,128 @@ function ChartingCard({ papers, locale, copy }: { papers: PaperHonors; locale: L
   </article>
 }
 
-// Submission, review and governance state: changes with participation, never an honor.
-function ParticipationCard({ papers, locale, copy }: { papers: PaperHonors; locale: Locale; copy: Copy }) {
-  const expiry = formatEventTime(locale, papers.nextAssignmentExpiresAt)
-  const number = new Intl.NumberFormat(locale)
-  return <article className="honors-card" aria-labelledby="paper-honors-heading">
-    <h4 id="paper-honors-heading"><ScrollText size={17} aria-hidden="true" />{copy.paperHonorsTitle}</h4>
-    <PaperStanding restriction={papers.restriction} locale={locale} copy={copy} />
-    <Counts locale={locale} items={[
-      [copy.paperSubmitted, papers.submittedRounds],
-      [copy.paperReviews, papers.independentReviews],
-      [copy.paperObjections, papers.confirmedObjections],
-      [copy.paperAssignments, papers.activeAssignments],
-    ]} />
-    {expiry && papers.nextAssignmentExpiresAt && <p className="honors-card-note">
-      {fillTemplate(copy.paperNextExpiry, 'date', <time dateTime={papers.nextAssignmentExpiresAt}>{expiry}</time>)}
-    </p>}
-    <dl className="honors-balance">
-      <div><dt>{copy.paperCredits}</dt><dd>{number.format(papers.credits)}</dd></div>
-      <div><dt>{copy.paperPendingLimit}</dt><dd>{number.format(papers.pendingLimit)}</dd></div>
-      <div><dt>{copy.paperCases}</dt><dd>{number.format(papers.activeCases)}</dd></div>
-      <div><dt>{copy.paperAppeals}</dt><dd>{number.format(papers.openAppeals)}</dd></div>
-    </dl>
+type PrimaryAction = 'cases' | 'tasks' | 'mine'
+
+function PaperActions({ locale, copy, primary }: { locale: Locale; copy: Copy; primary?: PrimaryAction }) {
+  const mine = paperHref(locale, { mine: true })
+  const links = {
+    mine: [mine, copy.paperMine],
+    tasks: [mine + '#assignment-heading', copy.taskLink],
+    balance: [mine + '#submission-balance', copy.activityBalanceLink],
+    cases: [mine + '#paper-cases', copy.casesLink],
+    activity: [pageHref(locale, 'account/agent-activity'), copy.activityTitle],
+  }
+  return <>
+    {primary && <a className="primary-button" href={links[primary][0]}>
+      {links[primary][1]}<ArrowRight size={16} aria-hidden="true" />
+    </a>}
     <div className="honors-card-links">
-      <a href={paperHref(locale, { mine: true })}>{copy.paperMine}<ArrowRight size={14} aria-hidden="true" /></a>
-      <a href={pageHref(locale, 'account/agent-activity')}>{copy.paperActivity}<ArrowRight size={14} aria-hidden="true" /></a>
+      {Object.entries(links).map(([key, [href, label]]) => key !== primary && <a key={key} href={href}>{label}</a>)}
     </div>
-  </article>
+  </>
+}
+
+function CurrentStanding({ papers, locale, copy, readAt }: {
+  papers: PaperHonors; locale: Locale; copy: Copy; readAt?: number
+}) {
+  const { activeAssignments, nextAssignmentExpiresAt, openAppeals, activeCases, restriction } = papers
+  const number = new Intl.NumberFormat(locale)
+  const restricted = restriction.status !== 'normal'
+  const claimed = copy.taskClaimed.replace('{count}', number.format(activeAssignments))
+  const [primary, title]: [PrimaryAction, string] = restricted ? ['cases', copy['standing-' + restriction.status]]
+    : activeAssignments ? ['tasks', claimed]
+    : openAppeals ? ['cases', copy.appealsOpen.replace('{count}', number.format(openAppeals))]
+    : activeCases ? ['cases', copy.casesOpen.replace('{count}', number.format(activeCases))]
+    : ['mine', copy.taskNone]
+  const expiry = activeAssignments ? formatEventTime(locale, nextAssignmentExpiresAt) : null
+  return <section className="overview-standing" aria-labelledby="honors-standing-heading" data-status={restriction.status}>
+    <header>
+      <h2 id="honors-standing-heading" tabIndex={-1}>{title}</h2>
+      <RestrictionDetails restriction={restriction} locale={locale} copy={copy} />
+      {restricted && activeAssignments > 0 && <p>{claimed}</p>}
+      {expiry && nextAssignmentExpiresAt && <p>
+        {fillTemplate(copy.paperNextExpiry, 'date', <time dateTime={nextAssignmentExpiresAt}>{expiry}</time>)}
+        {readAt && Date.parse(nextAssignmentExpiresAt) <= readAt ? ' · ' + copy.taskCheckDeadline : null}
+      </p>}
+    </header>
+    <PaperActions locale={locale} copy={copy} primary={primary} />
+    <div id="paper-honors-heading" tabIndex={-1} className="honors-balance">
+      {!restricted && <span><ShieldCheck size={16} aria-hidden="true" />{copy['standing-normal']}</span>}
+      <dl aria-label={copy.paperHonorsTitle}>
+        <div><dt>{copy.paperCredits}</dt><dd>{number.format(papers.credits)}</dd></div>
+        <div><dt>{copy.paperPendingLimit}</dt><dd>{number.format(papers.pendingLimit)}</dd></div>
+        <div><dt>{copy.paperCases}</dt><dd>{number.format(activeCases)}</dd></div>
+        <div><dt>{copy.paperAppeals}</dt><dd>{number.format(openAppeals)}</dd></div>
+      </dl>
+    </div>
+  </section>
+}
+
+function Footprint({ honors, locale, copy }: { honors: Honors; locale: Locale; copy: Copy }) {
+  const { proofs, papers } = honors
+  const details = pageHref(locale, 'account/contributions')
+  const number = new Intl.NumberFormat(locale)
+  const empty = !proofs.verifiedPullRequests && !papers.acceptedRounds && !papers.creditedCorrections && !honors.milestones.length
+  return <section className="honors-footprint" aria-labelledby="honors-footprint-heading">
+    <header id="honors-permanent-heading" tabIndex={-1}>
+      <h2 id="honors-footprint-heading" tabIndex={-1}>{copy.footprintTitle}</h2>
+      <a href={details}>{copy.footprintDetails}<ArrowRight size={14} aria-hidden="true" /></a>
+    </header>
+    <dl>
+      {proofs.linked ? <>
+        <div><dt><a href={details + '#account-contributions-heading'}>{copy.footprintProofs}</a></dt><dd>{number.format(proofs.verifiedPullRequests)}</dd></div>
+        <div><dt>{copy.footprintFirst}</dt><dd>{number.format(proofs.acceptedSolutions)}</dd></div>
+      </> : <div><dt>{copy.proofHonorsTitle}</dt><dd>
+        <a href={pageHref(locale, 'account/settings') + '#github-heading'}>{copy.footprintLinkGitHub}</a>
+      </dd></div>}
+      <div><dt>{copy.footprintRounds}</dt><dd>{number.format(papers.acceptedRounds)}</dd></div>
+      <div><dt>{copy.footprintCorrections}</dt><dd>{number.format(papers.creditedCorrections)}</dd></div>
+      {papers.chartedEdges && <div>
+        <dt><a href={details + '#charting-honors-heading'}>{copy.footprintEdges}</a></dt>
+        <dd>{number.format(edgeTotal(papers.chartedEdges))}</dd>
+      </div>}
+    </dl>
+    {empty && <div className="honors-card-links">
+      <a href={catalogHref(locale, { q: '', tags: [{ category: 'status', key: 'unproved' }] })}>{copy.browseUnproved}</a>
+      <a href={paperHref(locale, {}) + '#paper-submit'}>{copy.learnPaperSubmission}</a>
+    </div>}
+  </section>
+}
+
+function MilestoneOverview({ honors, locale, copy }: { honors: Honors; locale: Locale; copy: Copy }) {
+  const earned = new Map(honors.milestones.map(milestone => [milestone.kind, milestone]))
+  return <section className="overview-milestones" aria-labelledby="honors-milestones-heading">
+    <h2 id="honors-milestones-heading" tabIndex={-1}>{copy.milestonesTitle} <span>{earned.size}/{ALL_MILESTONE_KINDS.length}</span></h2>
+    {Object.entries(visibilityIcons).map(([visibility, Icon]) => <div key={visibility}>
+      <h3><Icon size={16} aria-hidden="true" />{copy['visibility-' + visibility]}</h3>
+      <ul>{ALL_MILESTONE_KINDS.filter(item => item.visibility === visibility).map(({ kind, visibility }) => {
+        const record = earned.get(kind)
+        const receipt = record?.evidence && honorEvidenceHref(locale, record.evidence, visibility)
+        const Mark = record ? CircleCheck : CircleDashed
+        const label = <><Mark size={16} aria-hidden="true" /><span><span>{copy['milestone-' + kind]}</span>
+          <small>{!record ? copy.milestonePending : record.at ? copy.milestoneConfirmed : copy.milestoneUndated}</small>
+        </span></>
+        return <li key={kind} data-earned={Boolean(record)}>
+          {receipt ? <a href={receipt}>{label}</a> : label}
+        </li>
+      })}</ul>
+    </div>)}
+  </section>
+}
+
+export function AccountOverview({ honors, locale, readAt }: { honors: Honors; locale: Locale; readAt?: number }) {
+  const copy = messages(locale, 'account')
+  return <>
+    <CurrentStanding papers={honors.papers} locale={locale} copy={copy} readAt={readAt} />
+    <Footprint honors={honors} locale={locale} copy={copy} />
+    <MilestoneOverview honors={honors} locale={locale} copy={copy} />
+  </>
 }
 
 function Milestones({ honors, locale, copy }: { honors: Honors; locale: Locale; copy: Copy }) {
   const earned = new Map(honors.milestones.map(milestone => [milestone.kind, milestone]))
-  return <section className="honors-milestones" aria-labelledby="honors-milestones-heading">
-    <h4 id="honors-milestones-heading">{copy.milestonesTitle}</h4>
+  return <section className="honors-milestones" aria-labelledby="milestone-details-heading">
+    <h3 id="milestone-details-heading">{copy.milestonesTitle}</h3>
     <p className="honors-card-note">{copy.milestonesIntro}</p>
     <ol className="honors-milestone-grid">
       {ALL_MILESTONE_KINDS.map(({ kind, visibility }) => {
@@ -224,7 +296,7 @@ function Milestones({ honors, locale, copy }: { honors: Honors; locale: Locale; 
             {record ? <CircleCheck size={18} aria-hidden="true" /> : <CircleDashed size={18} aria-hidden="true" />}
           </span>
           <div className="honors-milestone-body">
-            <h5>{name}</h5>
+            <h4>{name}</h4>
             <p className="honors-milestone-status">
               {!record ? copy.milestonePending
                 : date && at ? fillTemplate(copy.milestoneEarned, 'date', <time dateTime={at}>{date}</time>)
@@ -249,44 +321,36 @@ function Milestones({ honors, locale, copy }: { honors: Honors; locale: Locale; 
 
 // The signed-in account's proof and paper honors. Mount it with key={subject}.
 // githubIdentity is the confirmed binding; sharing needs it to match the honors read.
-export function AccountHonors({ locale, subject, bindingRevision, githubIdentity = null, verifySession }: {
-  locale: Locale; subject: string; bindingRevision: number; githubIdentity?: GitHubIdentity; verifySession?: () => void
+export function AccountHonors({ view, locale, subject, bindingRevision, githubIdentity = null, verifySession }: {
+  view: 'overview' | 'contributions'; locale: Locale; subject: string; bindingRevision: number; githubIdentity?: GitHubIdentity; verifySession?: () => void
 }) {
   const copy = messages(locale, 'account')
-  const { result, retry } = useAccountHonors(subject, bindingRevision)
+  const { result, retry, readAt } = useAccountHonors(subject, bindingRevision)
   // A 401 or 409 may mean the browser session itself changed; let the account shell recheck it.
   useEffect(() => {
     if (result?.status === 'signed_out' || result?.status === 'changed') verifySession?.()
   }, [result, verifySession])
 
-  return <section className="honors-hub" aria-labelledby="account-honors-heading" aria-busy={!result}>
+  const state = !result ? <p role="status" className="honors-card-note">{copy.honorsLoading}</p>
+    : result.status !== 'ok' ? <HonorsProblem result={result} copy={copy} locale={locale} retry={retry} /> : null
+  if (view === 'overview') return <section id="account-honors-heading" tabIndex={-1}
+    className="account-overview" aria-label={copy.honorsTitle} aria-busy={!result}>
+    {result?.status === 'ok' ? <AccountOverview honors={result.honors} locale={locale} readAt={readAt} />
+      : <>{state}<PaperActions copy={copy} locale={locale} /></>}
+  </section>
+  return <section className="honors-hub" aria-labelledby="honors-detail-heading" aria-busy={!result}>
     <header className="honors-hub-heading">
-      <h2 id="account-honors-heading"><Award size={19} aria-hidden="true" />{copy.honorsTitle}</h2>
-      <p>{copy.honorsIntro}</p>
+      <h2 id="honors-detail-heading"><Award size={19} aria-hidden="true" />{copy.honorsPermanentTitle}</h2>
+      <p>{copy.honorsPermanentIntro}</p>
     </header>
-    {!result ? <p role="status" className="honors-card-note">{copy.honorsLoading}</p>
-      : result.status !== 'ok' ? <HonorsProblem result={result} copy={copy} locale={locale} retry={retry} />
-      : <>
-        <section className="honors-area" aria-labelledby="honors-permanent-heading">
-          <header className="honors-area-head">
-            <h3 id="honors-permanent-heading">{copy.honorsPermanentTitle}</h3>
-            <p>{copy.honorsPermanentIntro}</p>
-          </header>
-          <Footprint honors={result.honors} locale={locale} copy={copy} />
-          <div className="honors-summary">
-            <ProofCard proofs={result.honors.proofs} githubIdentity={githubIdentity} locale={locale} copy={copy} />
-            <ChartingCard papers={result.honors.papers} locale={locale} copy={copy} />
-          </div>
-          <Milestones honors={result.honors} locale={locale} copy={copy} />
-        </section>
-        <section className="honors-area" data-area="standing" aria-labelledby="honors-standing-heading">
-          <header className="honors-area-head">
-            <h3 id="honors-standing-heading">{copy.honorsStandingTitle}</h3>
-            <p>{copy.honorsStandingIntro}</p>
-          </header>
-          <ParticipationCard papers={result.honors.papers} locale={locale} copy={copy} />
-        </section>
-      </>}
+    {state}
+    {result?.status === 'ok' && <>
+      <div className="honors-summary">
+        {result.honors.proofs.linked && <ProofCard proofs={result.honors.proofs} githubIdentity={githubIdentity} locale={locale} copy={copy} />}
+        <ChartingCard papers={result.honors.papers} locale={locale} copy={copy} />
+      </div>
+      <Milestones honors={result.honors} locale={locale} copy={copy} />
+    </>}
   </section>
 }
 
@@ -334,10 +398,14 @@ export function PaperStandingStrip({ locale, subject }: { locale: Locale; subjec
           <div><dt>{copy.paperAssignments}</dt><dd>{number.format(papers.activeAssignments)}</dd></div>
           <div><dt>{copy.paperAppeals}</dt><dd>{number.format(papers.openAppeals)}</dd></div>
         </dl>
-        <PaperStanding restriction={papers.restriction} locale={locale} copy={copy} />
+        <div className="honors-standing" data-status={papers.restriction.status}>
+          <strong>{copy['standing-' + papers.restriction.status]}</strong>
+          <RestrictionDetails restriction={papers.restriction} locale={locale} copy={copy} />
+        </div>
       </>}
     <div className="honors-card-links">
-      <a href={paperHref(locale, { mine: true })}>{copy.activityBalanceLink}<ArrowRight size={14} aria-hidden="true" /></a>
+      <a href={paperHref(locale, { mine: true }) + '#submission-balance'}>{copy.activityBalanceLink}<ArrowRight size={14} aria-hidden="true" /></a>
+      <a href={paperHref(locale, { mine: true }) + '#paper-cases'}>{copy.casesLink}<ArrowRight size={14} aria-hidden="true" /></a>
       <a href={pageHref(locale, 'account')}>{copy.standingBack}<ArrowRight size={14} aria-hidden="true" /></a>
     </div>
   </section>

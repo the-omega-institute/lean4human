@@ -65,8 +65,8 @@ export function SubmissionBalance({ page, locale }: { page: PaperListPage; local
   const copy: Copy = catalogs[locale] ?? en
   const { credits, pendingSlots, pendingLimit, creditBreakdown, submissionQuota } = page
   const available = Math.max(0, pendingLimit - pendingSlots.length)
-  return <section className="paper-submissions submission-balance">
-    <h2>{copy.balance.replace('{available}', String(available))
+  return <section className="paper-submissions submission-balance" aria-labelledby="submission-balance">
+    <h2 id="submission-balance" tabIndex={-1}>{copy.balance.replace('{available}', String(available))
       .replace('{used}', String(pendingSlots.length)).replace('{limit}', String(pendingLimit))}</h2>
     {page.governance.restriction !== 'normal' && <p role="status">{copy[page.governance.restriction]}</p>}
     {pendingSlots.length > pendingLimit ? <p role="status">{copy.slotsOverLimit}</p>
@@ -92,12 +92,48 @@ export function SubmissionBalance({ page, locale }: { page: PaperListPage; local
   </section>
 }
 
-function PersonalList({ locale, subject, copy }: { locale: Locale; subject: string; copy: Copy }) {
+export function PaperCases({ locale, subject, cases, onSaved }: {
+  locale: Locale; subject: string; cases: PaperListPage['governance']['cases']; onSaved: () => void
+}) {
+  const copy: Copy = catalogs[locale] ?? en
+  return <section className="paper-submissions paper-cases" aria-labelledby="paper-cases">
+    <h2 id="paper-cases" tabIndex={-1}>{copy.casesHeading}</h2>
+    {!cases.length && <p>{copy.noCases}</p>}
+    {cases.map(item => <details key={item.id}>
+      <summary>{copy.caseTitle} · {copy[item.restriction]} · {copy['appeal-' + item.appealStatus] ?? copy.unknown}</summary>
+      <p>{copy.caseRound} <code>{item.paperId}</code></p>
+      <p>{item.reason}</p><blockquote>{item.evidence}</blockquote>
+      {item.decisionReason && <p>{item.decisionReason}</p>}
+      {item.appealStatus === 'available' && <ReportForm endpoint={'/api/v1/account/papers/appeals/' + encodeURIComponent(item.id)}
+        subject={subject} copy={copy} appeal onSaved={onSaved} />}
+    </details>)}
+  </section>
+}
+
+function PersonalList({ locale, subject, copy, hash, checking, onAccessChange }: {
+  locale: Locale; subject: string; copy: Copy; hash: string; checking: boolean; onAccessChange: () => void
+}) {
   const [page, setPage] = useState<PaperListPage>()
   const [cursor, setCursor] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(true)
   const [retry, setRetry] = useState(0)
+  // A bookmark can arrive before the session or the first page. Paging, refreshing
+  // or rechecking the same account must not pull focus away from the reader.
+  const focused = useRef('')
+  const target = hash === '#assignment-heading' ? 'assignment-heading'
+    : hash === '#submission-balance' || hash === '#paper-cases'
+      ? page ? hash.slice(1) : error ? 'personal-papers-error' : '' : ''
+  useLayoutEffect(() => {
+    if (!target) { focused.current = ''; return }
+    if (checking || focused.current === target) return
+    const heading = document.getElementById(target)
+    if (!heading) return
+    focused.current = target
+    if (document.activeElement?.matches('main :is(input, textarea, select, summary, button, a)')) return
+    heading.focus({ preventScroll: true })
+    heading.scrollIntoView({ block: 'start' })
+  }, [checking, target])
   useEffect(() => {
     const controller = new AbortController()
     setBusy(true)
@@ -112,15 +148,10 @@ function PersonalList({ locale, subject, copy }: { locale: Locale; subject: stri
   }, [subject, cursor, retry, copy.unavailable])
   function reloadFirstPage() { setCursor(''); setRetry(value => value + 1) }
   return <section aria-label={copy.mine}>
+    <PaperAssignments subject={subject} locale={locale} copy={copy} onAccessChange={onAccessChange} />
     {page && <>
       <SubmissionBalance page={page} locale={locale} />
-      {page.governance.cases.map(item => <details key={item.id}><summary>{copy.caseTitle} · {copy[item.restriction]}</summary>
-        <p>{copy.caseRound} <code>{item.paperId}</code></p>
-        <p>{item.reason}</p><blockquote>{item.evidence}</blockquote>
-        <p>{copy['appeal-' + item.appealStatus]}</p>{item.decisionReason && <p>{item.decisionReason}</p>}
-        {item.appealStatus === 'available' && <ReportForm endpoint={'/api/v1/account/papers/appeals/' + encodeURIComponent(item.id)}
-          subject={subject} copy={copy} appeal onSaved={reloadFirstPage} />}
-      </details>)}
+      <PaperCases locale={locale} subject={subject} cases={page.governance.cases} onSaved={reloadFirstPage} />
     </>}
     {page?.papers.length === 0 && page.pendingSlots.length === 0 && <p>{copy.empty}</p>}
     {page && (['authorAction', 'awaiting', 'pastRounds'] as const).map(group => {
@@ -132,7 +163,7 @@ function PersonalList({ locale, subject, copy }: { locale: Locale; subject: stri
       </section>
     })}
     {busy && <p role="status">{copy.loading}</p>}
-    {error ? <p role="alert">{error} <button onClick={() => setRetry(retry + 1)}>{copy.retry}</button></p>
+    {error ? <p id="personal-papers-error" tabIndex={-1} role="alert">{error} <button className="secondary-button" onClick={() => setRetry(retry + 1)}>{copy.retry}</button></p>
       : page?.nextCursor && <button disabled={busy} className="secondary-button" onClick={() => setCursor(page.nextCursor!)}>{copy.more}</button>}
   </section>
 }
@@ -446,8 +477,8 @@ export default function PapersPage({ locale, account, route, hash }: {
   const rounds = route?.directory?.view === 'rounds'
   const reader = account.checkingSession || account.leaving || account.error ? null : subject
   useLayoutEffect(() => {
-    if (!id && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
-  }, [id, hash])
+    if (!id && !mine && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
+  }, [id, mine, hash])
   if (!route) return <main className="shell papers-page"><a className="back-link" href={href}>← {copy.back}</a><p role="alert">{copy.not_found}</p></main>
   if (route.tree) return <main className="shell papers-page">
     <TreeReader route={route.tree} locale={locale} copy={copy} />
@@ -467,6 +498,7 @@ export default function PapersPage({ locale, account, route, hash }: {
   if (id) return <main className="shell papers-page" hidden={checking}>{mine && privateView ? privateView :
     <Detail key={JSON.stringify([id, subject])} locale={locale} subject={subject} id={id} route={route} hash={hash} copy={copy} />}</main>
   return <main className="shell papers-page" hidden={(mine || !!nominations) && checking}>
+    {mine && <a className="back-link" href={pageHref(locale, 'account')}>← {copy.backToAccount}</a>}
     <header className="paper-catalog-heading">
       <div><h1>{nominations ? copy.nominations : mine ? copy.mine : copy.heading}</h1>
         {nominations ? <p>{copy.nominationIntro}</p> : !mine && <p>{copy.catalogIntro}</p>}</div>
@@ -484,10 +516,9 @@ export default function PapersPage({ locale, account, route, hash }: {
     </nav>
     {nominations ? privateView ?? (subject && <Suspense fallback={<p role="status">{copy.loading}</p>}>
       <PaperNominations key={subject} subject={subject} locale={locale} view={nominations} copy={copy} refreshSession={account.refresh} />
-    </Suspense>) : mine ? privateView ?? (subject && <>
-      <PaperAssignments key={subject} subject={subject} locale={locale} copy={copy} onAccessChange={account.refresh} />
-      <PersonalList key={subject} subject={subject} locale={locale} copy={copy} />
-    </>) : route.directory?.view === 'rounds' ? <RoundCatalog route={route.directory} locale={locale} copy={copy} />
+    </Suspense>) : mine ? privateView ?? (subject && <PersonalList key={subject} subject={subject} locale={locale}
+      copy={copy} hash={hash} checking={checking} onAccessChange={account.refresh} />)
+      : route.directory?.view === 'rounds' ? <RoundCatalog route={route.directory} locale={locale} copy={copy} />
       : <WorkCatalog route={route.directory ?? { view: 'works' }} locale={locale} copy={copy} subject={reader} />}
     {!mine && !nominations && <PaperRules locale={locale} copy={copy} />}
     {!mine && !nominations && <section className="contribution-terms" aria-labelledby="contribution-terms">

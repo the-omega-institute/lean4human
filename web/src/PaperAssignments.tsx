@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, Clock3, RefreshCw } from 'lucide-react'
 import { pageHref, type Locale } from './locale'
 import { paperHref } from './paperRoutes'
@@ -86,6 +86,16 @@ export function PaperAssignments({ subject, locale, copy, onAccessChange }: Prop
     }
   }, [subject, onAccessChange])
   const refresh = usePaperRefresh(read, true, 15_000)
+  // The first task list may expand above a deep link that is already in view.
+  // Only keep that heading visible while the reader still has it focused.
+  const loaded = Boolean(sample || failed)
+  useLayoutEffect(() => {
+    const target = document.activeElement
+    if (loaded && target?.matches('#submission-balance, #paper-cases, #personal-papers-error')
+        && target.getBoundingClientRect().bottom > window.innerHeight) {
+      target.scrollIntoView({ block: 'start' })
+    }
+  }, [loaded])
   useEffect(() => {
     const offline = () => setFailed(true)
     window.addEventListener('offline', offline)
@@ -93,7 +103,7 @@ export function PaperAssignments({ subject, locale, copy, onAccessChange }: Prop
   }, [])
   return <section className="paper-assignments" aria-labelledby="assignment-heading">
     <div className="assignment-heading">
-      <h2 id="assignment-heading">{copy.assignmentHeading}</h2>
+      <h2 id="assignment-heading" tabIndex={-1}>{copy.assignmentHeading}</h2>
       <button type="button" className="secondary-button" onClick={refresh} disabled={busy}>
         <RefreshCw size={15} aria-hidden="true" />{failed ? copy.retry : copy.refresh}
       </button>
