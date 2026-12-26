@@ -213,7 +213,8 @@
 首次访问默认英文，可选择简体中文；URL 指定语言，浏览器记住选择。
 
 - 题库、故事页、关于我们页、账号页及 OAuth 返回保留所选语言。语言切换保留当前页面及已打开的助手。
-- 全站页脚的“关于我们”打开 `/{locale}/about`。访客可直接分享或刷新页面，了解 Lean4Human，并访问 ChronoAI、trureturing 数学图谱、书库、直播和 The Omega Institute 的 GitHub 组织。阅读介绍无需连接这些外站。
+- 全站页脚的“关于我们”打开 `/{locale}/about`。访客可直接分享或刷新页面，了解 Lean4Human，并访问 ChronoAI、trureturing 数学图谱、书库、直播、[Omegart 数学艺术馆](https://omeg.art/)和 The Omega Institute 的 GitHub 组织。阅读介绍无需连接这些外站。
+- 中英文关于页在简介下方提供[加入 Discord](https://discord.gg/az8cgXh7SX)、[在 X 上关注我们](https://x.com/lean4human)和[contact@lean4human.org](mailto:contact@lean4human.org)，其余页面在页脚提供同一组入口。每页只显示一次。Discord 和 X 的标志及邮件图标均配有可读文字。社交链接在新标签页打开，不发送来源信息。邮箱地址可直接复制或交给邮件客户端。仅浏览页面时不访问这些联系平台。
 - 题库、题目详情、故事页、公开贡献者档案页（`/{locale}/contributors/{githubId}`）及账号页使用带语言前缀的可分享路径。故事页的路径为 `/{locale}/story`。直达、刷新及前进后退保留目的页。已有的题库与账号片段式书签会转到相应的新路径。已移除页面跳转到同语言题库。
 - 开发协作和仓库 Agent 回复默认使用简体中文。安装后，AGENTS.md 和 CLAUDE.md 均打开简体中文指南，指南链接到英文版。增加语言只需登记代码及翻译资源，无需增加业务分支。
 
