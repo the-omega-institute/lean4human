@@ -956,16 +956,38 @@ pub fn zenodo_rejected(status: u16) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (appointed && distinct && account && evidence && publication && deposit && byline),
+    ok == (canonical && (!pinned || matches)),
 ))]
-pub fn zenodo_representative(
+pub fn zenodo_grant_owner(canonical: bool, pinned: bool, matches: bool) -> bool {
+    canonical && (!pinned || matches)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (if historical { appointed && distinct && !standing } else { standing }),
+))]
+pub fn zenodo_joint_authority(
+    historical: bool,
     appointed: bool,
     distinct: bool,
+    standing: bool,
+) -> bool {
+    if historical {
+        appointed && distinct && !standing
+    } else {
+        standing
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (authority && account && evidence && publication && deposit && byline),
+))]
+pub fn zenodo_edition(
+    authority: bool,
     account: bool,
     evidence: bool,
     publication: bool,
     deposit: bool,
     byline: bool,
 ) -> bool {
-    appointed && distinct && account && evidence && publication && deposit && byline
+    authority && account && evidence && publication && deposit && byline
 }
