@@ -1254,36 +1254,131 @@ pub fn upgrade_paths(count: usize, expected: usize, entries_match: bool) -> bool
     count == expected && entries_match
 }
 
+/// The protected pre-installation merge selects one whole registration. Never
+/// accept a tree, publisher or workflow taken from a different registration.
+#[derive(Clone, Copy)]
+pub(crate) struct Recovery {
+    repository: u64,
+    slug: &'static str,
+    base: &'static str,
+    tree: &'static str,
+    pub(crate) publisher: Publisher,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_6285: Recovery = Recovery {
+    repository: 1492273152,
+    slug:
+        "lean4human/L4H-20261211-061833-6285-TwoMoveZeroSumScoresEqualAntagonisticPayoffDifferences",
+    base: "953ab7ac4c304fe4e72b87cd803cca2fc208d415",
+    tree: "22621fa9233a6e80dfdb02633e6245e688d5a79b",
+    publisher: Publisher {
+        revision: "d832787af26e4f2ea4a262b93ab60abdcec4e8cf",
+        workflow: "b186239e5672b5f8399cee09d6840b85efc2b52fe3206d7104619778b084f501",
+    },
+};
+
+// Mathesis #372 renders one identical publisher for these four original executions.
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const PUBLISHER_372: Publisher = Publisher {
+    revision: "5d4edd9bc6e87e891e758a93c079aec93b2d19ad",
+    workflow: "cc3f1eb69462243960f53c1942f70dd114a16b42dbedd588c3ece2ad9b536eca",
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Publisher {
+    pub(crate) revision: &'static str,
+    workflow: &'static str,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_BDE6: Recovery = Recovery {
+    repository: 1493350753,
+    slug: "lean4human/L4H-20261212-005423-BDE6-GenericKirkwoodDiracMarginalEntropyGap",
+    base: "f580907b7b6c0f99ab4b30c501011fc65fe881ee",
+    tree: "74b92f3d296f20bda385433d01b703433dc64b59",
+    publisher: PUBLISHER_372,
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_EC25: Recovery = Recovery {
+    repository: 1493305551,
+    slug: "lean4human/L4H-20261211-234511-EC25-BeamSplitterUnitaryDesignAtVarianceScale",
+    base: "45caa845f56a1bf91a4830b17d07c472bcb5a07f",
+    tree: "06b8dd71ef14cc2afe282d1162220ff8c516e8d2",
+    publisher: PUBLISHER_372,
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_AFE0: Recovery = Recovery {
+    repository: 1493306235,
+    slug: "lean4human/L4H-20261211-234612-AFE0-PolynomialRepetitionsForBeamSplitterUnitaryDesign",
+    base: "7a3e35db4270409ce3f1cd8b341b83df72b7d067",
+    tree: "20743e102522bce5bfe0054950750292363009fb",
+    publisher: PUBLISHER_372,
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_3660: Recovery = Recovery {
+    repository: 1493304759,
+    slug: "lean4human/L4H-20261211-234406-3660-HaarMomentAndStochasticGapEquivalence",
+    base: "feb81d19c27c3a2cddab9ec8aab2f6ab5a11370c",
+    tree: "d8d81ff60c1219c3716ad48180fee4d5cf5af82a",
+    publisher: PUBLISHER_372,
+};
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn registered(base: &str) -> Option<Recovery> {
+        if base.spec_bytes() == TOPIC_6285.base.spec_bytes() { Some(TOPIC_6285) }
+        else if base.spec_bytes() == TOPIC_BDE6.base.spec_bytes() { Some(TOPIC_BDE6) }
+        else if base.spec_bytes() == TOPIC_EC25.base.spec_bytes() { Some(TOPIC_EC25) }
+        else if base.spec_bytes() == TOPIC_AFE0.base.spec_bytes() { Some(TOPIC_AFE0) }
+        else if base.spec_bytes() == TOPIC_3660.base.spec_bytes() { Some(TOPIC_3660) }
+        else { None }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == registered(base)))]
+pub(crate) fn recovery(base: &str) -> Option<Recovery> {
+    if same_text(base, TOPIC_6285.base) {
+        Some(TOPIC_6285)
+    } else if same_text(base, TOPIC_BDE6.base) {
+        Some(TOPIC_BDE6)
+    } else if same_text(base, TOPIC_EC25.base) {
+        Some(TOPIC_EC25)
+    } else if same_text(base, TOPIC_AFE0.base) {
+        Some(TOPIC_AFE0)
+    } else if same_text(base, TOPIC_3660.base) {
+        Some(TOPIC_3660)
+    } else {
+        None
+    }
+}
+
 /// Identity carried by the archived PR binding, even before a live repository lookup.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (repository == 1492273152 && author == 1593871 && checker == Checker::SixHourProof
-        && base.spec_bytes() == "953ab7ac4c304fe4e72b87cd803cca2fc208d415".spec_bytes()),
+    allowed == (registered(base) matches Some(pin) && pin.repository == repository
+        && author == 1593871 && checker == Checker::SixHourProof),
 ))]
 pub(crate) fn recovery_origin(repository: u64, base: &str, checker: Checker, author: u64) -> bool {
-    repository == 1492273152
-        && author == 1593871
+    author == 1593871
         && matches!(checker, Checker::SixHourProof)
-        && same_text(base, "953ab7ac4c304fe4e72b87cd803cca2fc208d415")
+        && matches!(recovery(base), Some(pin) if pin.repository == repository)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (repository == 1492273152
-        && slug.spec_bytes() == "lean4human/L4H-20261211-061833-6285-TwoMoveZeroSumScoresEqualAntagonisticPayoffDifferences".spec_bytes()),
+    allowed == (registered(base) matches Some(pin) && pin.repository == repository
+        && slug.spec_bytes() == pin.slug.spec_bytes()),
 ))]
-pub(crate) fn recovery_repository(repository: u64, slug: &str) -> bool {
-    repository == 1492273152
-        && same_text(
-            slug,
-            "lean4human/L4H-20261211-061833-6285-TwoMoveZeroSumScoresEqualAntagonisticPayoffDifferences",
-        )
+pub(crate) fn recovery_repository(repository: u64, slug: &str, base: &str) -> bool {
+    matches!(recovery(base), Some(pin) if pin.repository == repository && same_text(slug, pin.slug))
 }
 
-/// The one protected topic and pre-installation merge reviewed in #1964.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (repository == 1492273152 && author == 1593871 && unchanged_registry
-        && checker == Checker::SixHourProof
-        && slug.spec_bytes() == "lean4human/L4H-20261211-061833-6285-TwoMoveZeroSumScoresEqualAntagonisticPayoffDifferences".spec_bytes()
-        && base.spec_bytes() == "953ab7ac4c304fe4e72b87cd803cca2fc208d415".spec_bytes()),
+    allowed == (registered(base) matches Some(pin) && pin.repository == repository
+        && slug.spec_bytes() == pin.slug.spec_bytes() && author == 1593871 && unchanged_registry
+        && checker == Checker::SixHourProof),
 ))]
 pub(crate) fn recovery_install(
     repository: u64,
@@ -1295,7 +1390,7 @@ pub(crate) fn recovery_install(
 ) -> bool {
     unchanged_registry
         && recovery_origin(repository, base, checker, author)
-        && recovery_repository(repository, slug)
+        && recovery_repository(repository, slug, base)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
@@ -1313,15 +1408,12 @@ pub(crate) fn recovery_citation(
     maintenance && origin && bound_pull && protected_source && exclusive && valid_history
 }
 
-/// Digest of the exact Mathesis paper-recovery-workflow output.
+/// Digest of the exact Mathesis paper-recovery-workflow output for this base.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (digest.spec_bytes() == "b186239e5672b5f8399cee09d6840b85efc2b52fe3206d7104619778b084f501".spec_bytes()),
+    allowed == (registered(base) matches Some(pin) && digest.spec_bytes() == pin.publisher.workflow.spec_bytes()),
 ))]
-pub(crate) fn recovery_workflow_digest(digest: &str) -> bool {
-    same_text(
-        digest,
-        "b186239e5672b5f8399cee09d6840b85efc2b52fe3206d7104619778b084f501",
-    )
+pub(crate) fn recovery_workflow_digest(base: &str, digest: &str) -> bool {
+    matches!(recovery(base), Some(pin) if same_text(digest, pin.publisher.workflow))
 }
 
 /// Only the reviewed downstream registration for the recovery workflow is admitted.
@@ -1335,13 +1427,13 @@ pub(crate) fn recovery_filemap_digest(digest: &str) -> bool {
     )
 }
 
-/// Admission and merge replay must identify the same reviewed 6285 tree.
+/// Admission and merge replay must identify the same reviewed tree.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (single_base_parent
-        && tree.spec_bytes() == "22621fa9233a6e80dfdb02633e6245e688d5a79b".spec_bytes()),
+    allowed == (registered(base) matches Some(pin) && single_base_parent
+        && tree.spec_bytes() == pin.tree.spec_bytes()),
 ))]
-pub(crate) fn recovery_commit(tree: &str, single_base_parent: bool) -> bool {
-    single_base_parent && same_text(tree, "22621fa9233a6e80dfdb02633e6245e688d5a79b")
+pub(crate) fn recovery_commit(base: &str, tree: &str, single_base_parent: bool) -> bool {
+    single_base_parent && matches!(recovery(base), Some(pin) if same_text(tree, pin.tree))
 }
 
 /// Each reviewed layer path must change to the blob named by the comparison.
