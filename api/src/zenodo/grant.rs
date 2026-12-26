@@ -14,6 +14,7 @@ const TOKEN_URL: &str = "https://zenodo.org/oauth/token";
 
 pub(crate) struct OAuth {
     client: String,
+    sandbox: bool,
     secret: String,
     http: reqwest::Client,
     #[cfg(test)]
@@ -21,15 +22,33 @@ pub(crate) struct OAuth {
 }
 
 impl OAuth {
-    // verus-boundary 41ad001779065b02d90ac1d252a8ae5c20cf5e7674cff285e8cabe903409a0fa Read platform settings and build the no-proxy, no-redirect, no-retry client only with an available sealing key.
+    // verus-boundary 40c3d19175c027b7344d3895bde3a8e4f3e9914da898d006419add629f4504c3 Isolate application grants by provider and client ID.
+    fn cache_key(&self) -> String {
+        if self.sandbox {
+            auth::sha256(&format!("sandbox:{}", self.client))
+        } else {
+            auth::sha256(&self.client)
+        }
+    }
+    // verus-boundary b9216d5791d4e570d4d14623fb15cce7fa7c8b788ae48543ac6bfc1c1105f204 Read platform settings and build the no-proxy, no-redirect, no-retry client only with an available sealing key.
     pub(crate) fn configured(
         env: &Settings,
         browser: Option<&Browser>,
     ) -> std::result::Result<Option<Self>, &'static str> {
         let setting = |key: &str| env.get(key).filter(|s| !s.trim().is_empty());
+        let sandbox =
+            browser.is_some_and(|b| b.public_origin() == "https://just-for-staging.lean4human.org");
         let (Some(client), Some(secret), Some(_)) = (
-            setting("ZENODO_CLIENT_ID"),
-            setting("ZENODO_CLIENT_SECRET"),
+            setting(if sandbox {
+                "ZENODO_SANDBOX_CLIENT_ID"
+            } else {
+                "ZENODO_CLIENT_ID"
+            }),
+            setting(if sandbox {
+                "ZENODO_SANDBOX_CLIENT_SECRET"
+            } else {
+                "ZENODO_CLIENT_SECRET"
+            }),
             browser,
         ) else {
             return Ok(None);
@@ -42,6 +61,7 @@ impl OAuth {
             .build()
             .map_err(|_| "zenodo_http_client")?;
         Ok(Some(Self {
+            sandbox,
             client: client.clone(),
             secret: secret.clone(),
             http,
@@ -66,10 +86,14 @@ struct Token {
     user: User,
 }
 
-// verus-boundary e4dd734bce398de58a73cb70e34e161a597be863bd482b1727d3b064e3df0191 POST one client_credentials form, bound the JSON with body_fits and apply valid_oauth_grant to the owner, token, scopes and lifetime.
+// verus-boundary 7150651b0ba50748cb22685a134d319c856f81ad06ff40ec65e356aad6d3a95c POST one client_credentials form, bound the JSON with body_fits and apply valid_oauth_grant to the owner, token, scopes and lifetime.
 async fn exchange(oauth: &OAuth, expected: Option<&str>) -> Option<(String, String, u64, u64)> {
     #[cfg(not(test))]
-    let endpoint = TOKEN_URL;
+    let endpoint = if oauth.sandbox {
+        "https://sandbox.zenodo.org/oauth/token"
+    } else {
+        TOKEN_URL
+    };
     #[cfg(test)]
     let endpoint = oauth.endpoint.as_ref()?.as_str();
     let issued = identity::now();
@@ -161,12 +185,12 @@ pub(super) async fn access(app: &App, uploader: &str) -> Option<String> {
     obtain(app, Some(uploader)).await.map(|(_, token)| token)
 }
 
-// verus-boundary 49c7a2730d06dffd6c3f485d57f0da7f681adc5991cbd18364f41022613f22a5 Serialize the first owner lookup and all renewals by client, then seal a single acknowledged grant for that same owner.
+// verus-boundary c88b876ce06a683893e6fbc689570fb7079888e40a2bb95957a2f0739a39fa5e Serialize the first owner lookup and all renewals by client, then seal a single acknowledged grant for that same owner.
 async fn obtain(app: &App, expected: Option<&str>) -> Option<(String, String)> {
     let oauth = app.zenodo.as_ref()?;
     let browser = app.browser.as_ref()?;
     // A different requested uploader must not induce another token exchange.
-    let key = auth::sha256(&oauth.client);
+    let key = oauth.cache_key();
     let generation = auth::secret();
     if let Some(owner) = expected {
         purpose(&key, owner, &generation)?;
@@ -233,12 +257,12 @@ async fn obtain(app: &App, expected: Option<&str>) -> Option<(String, String)> {
         .then_some((uploader, token))
 }
 
-// verus-boundary 2f0c38a2dafc919dd6296ee5b8b0d7b323a5fb77dccaf1e0d38d001f72b70263 Read the majority-committed grant and check the exact sealed bearer and expiry without invoking the provider.
+// verus-boundary 679fcbcd3de74815630c77f76184e5a2d836c2b0a45ec96adf0ecaf25e7ca344 Read the majority-committed grant and check the exact sealed bearer and expiry without invoking the provider.
 pub(super) async fn current(app: &App, uploader: &str, token: &str) -> bool {
     let (Some(oauth), Some(browser)) = (&app.zenodo, &app.browser) else {
         return false;
     };
-    let key = auth::sha256(&oauth.client);
+    let key = oauth.cache_key();
     let Ok(Some(row)) = app
         .store
         .durable_collection(GRANTS)
@@ -257,14 +281,23 @@ pub(super) async fn current(app: &App, uploader: &str, token: &str) -> bool {
         == Some(token)
 }
 
-// verus-boundary 027166b8f1fcf5464d5c73029c6c5fcbb8053663faf7b362934ae01bcd526e2a Pause the matching bearer on a provider authorization failure without revoking a later token or retaining ciphertext.
+// verus-boundary 02a9d24de81c68bb5424ee5c8f1a1911a375f6759922baa9aa850972edea7483 Pause the matching bearer on a provider authorization failure without revoking a later token or retaining ciphertext.
 pub(super) async fn invalidate(app: &App, token: &str) {
     let Some(oauth) = &app.zenodo else {
         return;
     };
-    if app.store.durable_collection(GRANTS).update_one(doc! {
-        "_id":auth::sha256(&oauth.client), "phase":"ready", "fingerprint":auth::sha256(token)
-    }, doc! {"$set":{"phase":"paused"}, "$unset":{"grant":"","renew":"","fingerprint":""}}).await.is_err() {
+    if app
+        .store
+        .durable_collection(GRANTS)
+        .update_one(
+            doc! {
+                "_id":oauth.cache_key(), "phase":"ready", "fingerprint":auth::sha256(token)
+            },
+            doc! {"$set":{"phase":"paused"}, "$unset":{"grant":"","renew":"","fingerprint":""}},
+        )
+        .await
+        .is_err()
+    {
         summer::tracing::error!(event = "zenodo_grant_pause_unconfirmed");
     }
 }

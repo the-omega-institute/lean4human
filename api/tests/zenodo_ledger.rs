@@ -53,7 +53,7 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
     ));
     assert_eq!(server.counts(), (7, 11));
     let mut stale = load(&a).await.unwrap();
-    let doi = "10.5281/zenodo.42";
+    let doi = "10.5072/zenodo.42";
     let now = Instant::now();
     assert_eq!(
         attempt(load(&b).await.unwrap(), w.clone(), server.clone())
@@ -76,18 +76,10 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
         server.counts()
     );
     assert_eq!(server.counts(), (7, 12));
-    // Another released commit is independent even when the test files match.
+    // A new commit is part of the same series. Never fork a pending operation.
     let mut next = approved(1);
     next.approval.work["commit"] = json!("a".repeat(40));
-    let j = Journal::load(&a, &batch, &next.id(), &next.approval.work)
-        .await
-        .unwrap();
-    let second = LostPublish::default();
-    assert!(matches!(
-        attempt(j, next.approval.work, second.clone()).await,
-        Err(rdm::Error::Uncertain(_))
-    ));
-    assert_eq!(second.counts(), (7, 11));
+    assert!(lineage(&a, &next.approval.work).await.is_err());
     assert_eq!(server.counts(), (7, 12));
     tokio::task::spawn_blocking(move || {
         assert!(matches!(
@@ -113,10 +105,21 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
     assert_eq!(read(&a).await.unwrap(), None);
     let collection = a.store.durable_collection(JOBS);
     collection
-        .update_one(doc! {"edition":&id}, doc! {"$set":{"verified":doi}})
+        .update_one(
+            doc! {"edition":&id},
+            doc! {"$set":{"verified":doi,"parent":"40"}},
+        )
         .await
         .unwrap();
-    assert_eq!(read(&b).await.unwrap().as_deref(), Some(doi));
+    assert_eq!(
+        read(&b).await.unwrap(),
+        Some((doi.into(), Some("10.5072/zenodo.40".into())))
+    );
+    assert_eq!(
+        lineage(&a, &next.approval.work).await.unwrap(),
+        json!({"version":2,"previous":"42","parent":"40"})
+    );
+    assert_eq!(lineage(&a, &w).await.unwrap()["version"], 1);
     assert_eq!(
         readback(&a, &origin, text("first_merge"), source, pdf)
             .await

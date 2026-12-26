@@ -12,8 +12,20 @@ mod grant;
 mod ledger;
 mod publication;
 mod rdm;
+pub(crate) mod release;
 pub(crate) use grant::OAuth;
 pub(crate) use ledger::readback;
+// verus-boundary c99c8b2274da0abce25e592bd3be09da759804053f95acb16a5137694c7ca0ca Select a fixed service pair from the verified root repository, never a user-provided URL.
+pub(super) fn registry(w: &Value) -> (&'static str, &'static str) {
+    if w["repository"]
+        .as_str()
+        .is_some_and(|r| r.starts_with("lean4human-staging/"))
+    {
+        ("https://sandbox.zenodo.org/api/records", "10.5072/zenodo.")
+    } else {
+        ("https://zenodo.org/api/records", "10.5281/zenodo.")
+    }
+}
 
 const EDITIONS: &str = "zenodoEditions";
 const BATCHES: &str = "zenodoSubmissions";
@@ -59,11 +71,6 @@ pub(crate) struct Edition {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Editions {
-    /// Verified releases to register and publish in this request.
-    #[serde(default)]
-    papers: Vec<Approval>,
-    /// For an existing set of registered editions only. Do not mix with papers.
-    #[serde(default)]
     editions: Vec<String>,
 }
 #[derive(Deserialize, ToSchema)]
@@ -138,7 +145,7 @@ impl Receipt {
         self.validate_material(app)
     }
 
-    // verus-boundary 61cd7d6e767d2b01567a6e4bcc55a2ffd449b315e45326fc52f661b541524a8b Decode the byline and apply zenodo_joint_authority and zenodo_edition before any grant lookup.
+    // verus-boundary 70efae0cb8f348199ac5469b176bca44b1ba35face4c112b318960a0d8e2294c Decode the byline and apply zenodo_joint_authority and zenodo_edition before any grant lookup.
     fn validate_material(&self, app: &App) -> Result<()> {
         let a = &self.approval;
         let w = &a.work;
@@ -187,6 +194,7 @@ impl Receipt {
                             | "commit"
                             | "tex_sha256"
                             | "first_github_id"
+                            | "github_pull" | "github_submitter" | "previous_record" | "parent_record"
                             | "prior_publication_checked" // stored receipts may include it
                             | "authorize_publication"
                             | "authorize_zenodo"
@@ -285,11 +293,25 @@ pub(crate) async fn approve(
     Ok(Json(json!({"edition":id})))
 }
 
-// verus-boundary 95b2719a5c6fdfb402b9c78c2816c048260a55da79f1a46915192e6fd88acfa5 Match the authorized submission to its verified Release and persist the immutable receipt before queueing.
+// verus-boundary 13f7a0077f8ff9a213aa8e97a5b81eb988867a38aa4779fadf38d3f320bb33ce Match the authorized submission to its verified Release and persist the immutable receipt before queueing.
 async fn register(app: &App, account: String, approval: Approval) -> Result<String> {
-    let mut receipt = Receipt::agent(site(app)?, account, approval)?;
+    let receipt = Receipt::agent(site(app)?, account, approval)?;
+    if receipt.approval.work.get("github_pull").is_some()
+        || receipt.approval.work.get("github_submitter").is_some()
+        || receipt.approval.work.get("previous_record").is_some()
+        || receipt.approval.work.get("parent_record").is_some()
+        || receipt.approval.work["current_version"] != 1
+    {
+        return Err(INVALID);
+    }
     receipt.validate_material(app)?;
     solution_paper::originals(app, &receipt.approval.work, &receipt.approval.account).await?;
+    save_edition(app, receipt).await
+}
+
+// verus-boundary 9f21282d1a1b63fc7f518b1be2ef773e6ebb2307a2a154e3fdf7b6722ecbdd94 Seal the verified release with the configured platform owner before a durable batch can reference it.
+async fn save_edition(app: &App, mut receipt: Receipt) -> Result<String> {
+    receipt.validate_material(app)?;
     receipt.approval.uploader = grant::owner(app).await.ok_or(UNAVAILABLE)?;
     let id = receipt.id();
     let data = bson::serialize_to_document(&receipt).map_err(|_| INVALID)?;
@@ -349,29 +371,22 @@ async fn receipt(app: &App, id: &str, account: &str) -> Result<(Receipt, bool)> 
     Ok((receipt, !row.contains_key("revoked")))
 }
 
-/// Submit verified PDF releases directly, or hand off previously registered editions.
+/// Hand off one ordered submission. Idempotent repeats return the original handle.
 #[utoipa::path(post,path="/api/v1/account/zenodo-submissions",operation_id="submitZenodoEditions",
     security(("NyxIDProxy"=[])), request_body=Editions,
     responses((status=200,description="Original batch handle, not a publication receipt"),(status=409,description="Invalid submission scope")))]
-// verus-boundary 62b1de7d24143f7f13a179c3f8829fa5e44d2f0568541574261bcf196e423dad Authenticate the submitting account and store the ordered set exactly once, then wake the local background consumer.
+// verus-boundary c124fcd26d1561bc0642091c4c19805cc1c38e9ee64a76acb8850986a525cd5a Authenticate the submitting account and store the ordered set exactly once, then wake the local background consumer.
 pub(crate) async fn submit(
     State(app): State<App>,
     h: HeaderMap,
     Json(input): Json<Editions>,
 ) -> Result<Json<Value>> {
     let account = participant(&app, &h).await?;
-    if !policy::zenodo_inputs(input.papers.len(), input.editions.len()) {
-        return Err(INVALID);
-    }
-    let mut editions = input.editions;
-    for paper in input.papers {
-        editions.push(register(&app, account.clone(), paper).await?);
-    }
-    let batch = accept(&app, account, editions.clone()).await?;
-    Ok(Json(json!({"batch":batch,"editions":editions})))
+    let batch = accept(&app, account, input.editions).await?;
+    Ok(Json(json!({"batch":batch})))
 }
 
-// verus-boundary f8fda43c16c36ab6ec676933c27d78c521db15a43626af3b31f61ce7cd61afcb Bind all receipt IDs to the same caller and uploader, then use the unique batch and multikey indexes to reject overlap.
+// verus-boundary 4462e012028eae9f1ad06d4cab01b0f4f61f5508f7ab7aa9ebe2124432ccf58e Bind all receipt IDs to the same caller and uploader, then use the unique batch and multikey indexes to reject overlap.
 async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<String> {
     let origin = site(app)?.to_owned();
     if editions.is_empty() || editions.len() > 100 {
@@ -379,6 +394,7 @@ async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<Str
     }
     let mut uploader = String::new();
     let mut items = doc! {};
+    let mut from_github = false;
     let mut works = std::collections::HashSet::new();
     for id in &editions {
         if !proofs::evidence_id(proofs::EvidenceId::Digest, id) || items.contains_key(id) {
@@ -386,6 +402,12 @@ async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<Str
         }
         let (r, active) = receipt(app, id, &account).await?;
         let a = r.approval;
+        if a.work.get("github_pull").is_some() {
+            if editions.len() != 1 || account != release::source_key(&a.work) {
+                return Err(CONFLICT);
+            }
+            from_github = true;
+        }
         if uploader.is_empty() {
             uploader = a.uploader.clone()
         }
@@ -415,7 +437,7 @@ async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<Str
         .update_one(
             batch.filter(),
             doc! {"$setOnInsert":{
-            "items":items,"createdAt":DateTime::now(),"queued":true}},
+            "items":items,"createdAt":DateTime::now(),"queued":true,"githubRelease":from_github}},
         )
         .upsert(true)
         .await;

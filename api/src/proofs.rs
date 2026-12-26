@@ -563,7 +563,7 @@ fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result
     hmac::verify(key, body, &signature).map_err(|_| BAD_SIGNATURE)
 }
 
-// verus-boundary e2d332da81f32daecaedd3a509e4fc22418638bbda493c51ff2dc2fd9cac0e9b Verifies the GitHub HMAC and passes workflow observations to source_review_wakeup and problem_input_wakeup before durable intake.
+// verus-boundary 94c8b34b5b53930e4da2df2059fa662163314c194f0f0c611fe235aaaf6f00bc Verifies the GitHub HMAC and passes workflow observations to source_review_wakeup and problem_input_wakeup before durable intake.
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     let received = std::time::Instant::now();
     if body.len() > MAX_WORKFLOW_BODY {
@@ -728,6 +728,28 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         if registration.installation_id != installation.id.to_string() {
             return Ok(StatusCode::NO_CONTENT);
         }
+    }
+    if run.path.as_deref() == Some(crate::problems::solution_paper::RELEASE_PATH) {
+        let commit = run.head_sha.as_deref().unwrap_or("");
+        if !crate::auth_policy::zenodo_release(
+            successful,
+            run.event.as_deref() == Some("push"),
+            run.head_branch.as_deref() == Some("main"),
+            head_repository == Some(repository_id),
+            commit.len() == 40 && sha(commit),
+        ) {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        receipt_storage(crate::zenodo::release::received(
+            &app,
+            &registration.problem_id,
+            repository_id,
+            commit,
+            run.id,
+            run.run_attempt,
+        ))
+        .await??;
+        return Ok(StatusCode::ACCEPTED);
     }
     let url = registered_repository_url(&problem)?;
     let attempt = receipt::Attempt {

@@ -279,3 +279,23 @@ async fn zenodo_grant_unknown_exchange_or_identity_conflict_cannot_be_replayed()
         assert!(!row.contains_key("grant"));
     }
 }
+
+#[tokio::test]
+async fn staging_never_borrows_a_production_grant() {
+    let mut env = settings();
+    configured(&mut env, "same");
+    let prod = Browser::new(&env).unwrap().unwrap();
+    let production = OAuth::configured(&env, Some(&prod)).unwrap().unwrap();
+    env.insert(
+        "PUBLIC_BASE_URL".into(),
+        "https://just-for-staging.lean4human.org".into(),
+    );
+    let stage = Browser::new(&env).unwrap().unwrap();
+    assert!(OAuth::configured(&env, Some(&stage)).unwrap().is_none());
+    env.insert("ZENODO_SANDBOX_CLIENT_ID".into(), "same".into());
+    assert!(OAuth::configured(&env, Some(&stage)).unwrap().is_none());
+    env.insert("ZENODO_SANDBOX_CLIENT_SECRET".into(), "other".into());
+    let sandbox = OAuth::configured(&env, Some(&stage)).unwrap().unwrap();
+    assert!(sandbox.sandbox && !production.sandbox && sandbox.secret == "other");
+    assert_ne!(production.cache_key(), sandbox.cache_key());
+}

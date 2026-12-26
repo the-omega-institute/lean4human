@@ -620,7 +620,7 @@ export async function readVerifiedExample(
 type SolutionPaper = {
   repository: string; commit: string; tag: string; targetDigest: string
   texSha256: string; pdfSha256: string; sourceSha256: string
-  pdfUrl: string; sourceUrl: string; doi?: string
+  pdfUrl: string; sourceUrl: string; doi?: string; conceptDoi?: string
 }
 
 export async function readSolutionPaper(
@@ -640,9 +640,12 @@ export async function readSolutionPaper(
       hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
     || paper.pdfUrl !== path + '/' + paper.commit + '/paper.pdf'
     || paper.sourceUrl !== path + '/' + paper.commit + '/source.zip') return null
-  const { doi, ...edition } = paper
-  return typeof doi === 'string' && /^10\.5281\/zenodo\.[1-9]\d{0,19}$/.test(doi)
-    ? { ...edition, doi } : edition as SolutionPaper
+  const { doi, conceptDoi, ...edition } = paper
+  const pattern = paper.repository.startsWith('lean4human-staging/')
+    ? /^10\.5072\/zenodo\.[1-9]\d{0,19}$/ : /^10\.5281\/zenodo\.[1-9]\d{0,19}$/
+  if (typeof doi !== 'string' || !pattern.test(doi)) return edition as SolutionPaper
+  return typeof conceptDoi === 'string' && conceptDoi !== doi && pattern.test(conceptDoi)
+    ? { ...edition, doi, conceptDoi } : { ...edition, doi } as SolutionPaper
 }
 
 export async function readProblem(

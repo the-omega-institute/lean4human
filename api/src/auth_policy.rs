@@ -933,18 +933,22 @@ pub fn zenodo_descriptor(n: u64, valid_digest: bool) -> bool {
 /// Every earlier step must already be confirmed. An outstanding write
 /// blocks every subsequent write, including a second publish.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (cursor < 7 && !uncertain &&
+    ok == ((length==7 || length==8) && cursor < length && !uncertain &&
         ((prepared && !prior) || (rejected && prior && same_request))),
 ))]
 pub fn zenodo_may_write(
     cursor: usize,
+    length: usize,
     uncertain: bool,
     prepared: bool,
     rejected: bool,
     prior: bool,
     same_request: bool,
 ) -> bool {
-    cursor < 7 && !uncertain && ((prepared && !prior) || (rejected && prior && same_request))
+    (length == 7 || length == 8)
+        && cursor < length
+        && !uncertain
+        && ((prepared && !prior) || (rejected && prior && same_request))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
@@ -992,12 +996,16 @@ pub fn zenodo_edition(
     authority && account && evidence && publication && deposit && byline
 }
 
-/// A submission either carries the releases themselves or existing receipt IDs.
+/// Only a successful push from the registered topic main may deliver a release.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == ((papers > 0 && papers <= 100 && editions == 0)
-        || (editions > 0 && editions <= 100 && papers == 0)),
+    ok == (successful && push && main && same_repository && valid_commit),
 ))]
-pub fn zenodo_inputs(papers: usize, editions: usize) -> bool {
-    (papers > 0 && papers <= 100 && editions == 0)
-        || (editions > 0 && editions <= 100 && papers == 0)
+pub fn zenodo_release(
+    successful: bool,
+    push: bool,
+    main: bool,
+    same_repository: bool,
+    valid_commit: bool,
+) -> bool {
+    successful && push && main && same_repository && valid_commit
 }

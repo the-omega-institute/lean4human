@@ -14,10 +14,6 @@ async fn platform_only_no_browser_authorization() {
         assert!(paths.get("/api/auth/zenodo/callback").is_none());
         assert!(paths["/api/v1/account/zenodo-submissions"]["post"].is_object());
         assert!(paths["/api/v1/account/zenodo-submissions"]["get"].is_object());
-        assert_eq!(
-            spec["components"]["schemas"]["Editions"]["properties"]["papers"]["type"],
-            "array"
-        );
     }
 }
 
@@ -338,4 +334,20 @@ async fn standing_authority_is_server_bound_and_does_not_supply_rights() {
         *bad.approval.work.pointer_mut(path).unwrap() = value;
         assert!(bad.validate(&a).is_err(), "{path}");
     }
+}
+
+#[test]
+fn files_only_and_invalid_release_declarations_never_authorize_deposit() {
+    let mut w = json!({});
+    assert!(!release::byline(&mut w, b"\\end{document}").unwrap());
+    let marker = "% Lean4Human-Zenodo-v1 ";
+    let mut note = json!({"title":"Test","abstract":"Test","authors":[{"given":"Alex","family":"Example","contribution":"proof"}],"project_contribution":"research","ai_use":"none"});
+    let row = format!("{marker}{note}");
+    assert!(release::byline(&mut w, format!("{row}\n{row}").as_bytes()).is_err());
+    note["authors"][0]["orcid"] = json!("0000-0002-1825-0098");
+    assert!(release::byline(&mut w, format!("{marker}{note}").as_bytes()).is_err());
+    note["authors"][0].as_object_mut().unwrap().remove("orcid");
+    note["url"] = json!("https://example.invalid");
+    assert!(release::byline(&mut w, format!("{marker}{note}").as_bytes()).is_err());
+    assert_eq!(w, json!({}));
 }

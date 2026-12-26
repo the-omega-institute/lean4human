@@ -36,7 +36,10 @@ use std::{
 const FIRST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const LATER: &str = "cccccccccccccccccccccccccccccccccccccccc";
-const TEX: &[u8] = b"\\documentclass{article}\n\\begin{document}Proof.\\end{document}\n";
+const TEX: &[u8] = br#"\documentclass{article}
+\begin{document}Proof.\end{document}
+% Lean4Human-Zenodo-v1 {"title":"Offline proof","abstract":"Synthetic exercise","authors":[{"given":"Alice","family":"Example","contribution":"Proof"},{"given":"Sam","family":"Test","orcid":"0000-0002-1825-0097","contribution":"Writing"}],"project_contribution":"Research","ai_use":"Agent used to draft and test"}
+"#;
 const REPO: &str = "lean4human/L4H-20261201-235959-CDEF-AddZero";
 const TARGET: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
 
@@ -91,7 +94,7 @@ impl Fixture {
             repo,
             tag: json!({"ref":format!("refs/tags/{tag}"),"object":{"type":"commit","sha":MERGE}}),
             release: json!({"id":12,"tag_name":tag,"target_commitish":MERGE,"author":bot,
-                "draft":false,"prerelease":false,"assets":[]}),
+                "published_at":"2026-12-25T12:15:00Z","draft":false,"prerelease":false,"assets":[]}),
             manifest: json!({"schema":"lean4human.solution-paper.v1","repository":REPO,"commit":MERGE,
                 "target_digest":TARGET,"tex_sha256":hash(TEX),"pdf_sha256":hash(&pdf),"source_sha256":hash(&source)}),
             pdf,
@@ -126,6 +129,7 @@ impl Fixture {
                 json!({"workflow_runs":runs}).to_string().into_bytes()
             }
             "" => self.repo.to_string().into_bytes(),
+            p if p==format!("/commits/{MERGE}/pulls") => json!([{"number":24,"user":{"id":456},"head":{"sha":LATER},"base":{"ref":"main","repo":{"id":42}},"merge_commit_sha":MERGE,"merged_at":"2026-12-25T12:00:00Z"}]).to_string().into_bytes(),
             "/branches/main" => json!({"name":"main","protected":true,"commit":{"sha":self.main}}).to_string().into_bytes(),
             p if p.starts_with(&format!("/commits/{MERGE}?per_page=100&page=")) => {
                 let page = p.rsplit_once('=').unwrap().1.parse::<usize>().unwrap();
@@ -500,6 +504,17 @@ const NEW: &str = "dddddddddddddddddddddddddddddddddddddddd";
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn public_downloads_require_the_original_receipt_and_preserve_its_attribution() {
+    delivery(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn github_release_without_registered_account_in_both_orders() {
+    delivery(Some(false)).await;
+    delivery(Some(true)).await;
+}
+
+async fn delivery(early: Option<bool>) {
     use crate::auth::tests::{defaults, mongo_fixture, verified_receipt_fixture};
     use crate::provisioning::tests::settings;
     use axum::body::{to_bytes, Body};
@@ -526,6 +541,7 @@ async fn public_downloads_require_the_original_receipt_and_preserve_its_attribut
         ("NYXID_SERVICE_ID", "service"),
         ("ZENODO_CLIENT_ID", "mock-client"),
         ("ZENODO_CLIENT_SECRET", "mock-secret"),
+        ("GITHUB_REPOSITORY_WEBHOOK_SECRET", "github-test-secret"),
     ] {
         env.insert(key.into(), value.into());
     }
@@ -625,6 +641,103 @@ async fn public_downloads_require_the_original_receipt_and_preserve_its_attribut
     assert_eq!(row.get_document("acceptedSolution").unwrap(), &accepted);
     let mut work = json!({"problem":NAME,"first_github_id":"456","repository_id":"42","target_sha256":TARGET,"first_merge":MERGE,"proof_sha":LATER});
     let owner = crate::auth::account_key("https://issuer.test", "ada");
+    let notice = |run: Value| {
+        let body = json!({"action":"completed","workflow_run":run,"repository":{"id":42},"installation":{"id":20}}).to_string();
+        let signature = ring::hmac::sign(
+            app.github_repository_webhook_key.as_ref().unwrap(),
+            body.as_bytes(),
+        );
+        let hex: String = signature
+            .as_ref()
+            .iter()
+            .map(|v| format!("{v:02x}"))
+            .collect();
+        let request = Request::post("/api/github/webhook")
+            .header("x-github-event", "workflow_run")
+            .header("x-hub-signature-256", format!("sha256={hex}"))
+            .body(Body::from(body))
+            .unwrap();
+        routes.clone().oneshot(request)
+    };
+    let mut run = data.lock().unwrap().run.clone();
+    run["run_attempt"] = json!(1);
+    run["workflow_id"] = json!(82);
+    let inbox = db.collection::<Document>("zenodoReleases");
+    let mut wrong = run.clone();
+    wrong["conclusion"] = json!("failure");
+    assert_eq!(notice(wrong).await.unwrap().status(), 204);
+    assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 0);
+    let start = Instant::now();
+    assert_eq!(notice(run.clone()).await.unwrap().status(), 202);
+    assert_eq!(notice(run.clone()).await.unwrap().status(), 202);
+    assert_eq!(
+        inbox.count_documents(doc! {"queued":true}).await.unwrap(),
+        1
+    );
+    println!("two signed delivery receipts {:?}", start.elapsed());
+    if let Some(early) = early {
+        use crate::zenodo::release;
+        if early {
+            problems
+                .update_one(
+                    doc! {"problemId":NAME},
+                    doc! {"$unset":{"acceptedSolution":""}},
+                )
+                .await
+                .unwrap();
+            release::drain(&app).await.unwrap();
+            assert_eq!(
+                inbox
+                    .count_documents(doc! {"state":"waiting","queued":false})
+                    .await
+                    .unwrap(),
+                1
+            );
+            problems
+                .update_one(
+                    doc! {"problemId":NAME},
+                    doc! {"$set":{"acceptedSolution":&accepted}},
+                )
+                .await
+                .unwrap();
+            release::proof_ready(&app, NAME, MERGE).await.unwrap();
+        }
+        release::drain(&app).await.unwrap();
+        assert_eq!(
+            inbox
+                .count_documents(doc! {"state":"submitted"})
+                .await
+                .unwrap(),
+            1,
+            "{:?}",
+            inbox.find_one(doc! {}).await
+        );
+        assert_eq!(notice(run).await.unwrap().status(), 202);
+        release::drain(&app).await.unwrap();
+        assert_eq!(
+            db.collection::<Document>("githubIdentities")
+                .count_documents(doc! {})
+                .await
+                .unwrap(),
+            0
+        );
+        let editions = db.collection::<Document>("zenodoEditions");
+        assert_eq!(editions.count_documents(doc! {}).await.unwrap(), 1);
+        assert_eq!(editions.count_documents(doc!{"receipt.approval.work.github_submitter":"456","receipt.approval.work.authors.0.name":"Alice Example","receipt.approval.work.authors.0.orcid":{"$exists":false},"receipt.approval.work.authors.1.orcid":"0000-0002-1825-0097","receipt.approval.work.authors.2.name":"The Omega Institute"}).await.unwrap(),1);
+        assert_eq!(
+            db.collection::<Document>("zenodoSubmissions")
+                .count_documents(doc! {"queued":true})
+                .await
+                .unwrap(),
+            1
+        );
+        println!(
+            "signed webhook to automatic batch, early={early} {:?}",
+            start.elapsed()
+        );
+        db.drop().await.unwrap();
+        return;
+    }
     let other = crate::auth::account_key("https://issuer.test", "eve");
     db.collection::<Document>("githubIdentities")
         .insert_one(doc! {"githubId":"456","issuer":"https://issuer.test","subject":"ada"})
@@ -784,19 +897,8 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
     // The authorized release is enough. No prior-publication assertion or
     // separate approval request is needed, including for a known proof.
     let publish = "/api/v1/account/zenodo-submissions";
-    let batch = json!({"papers":[request.clone()]});
-    expect(app, Method::POST, publish, &user("eve"), batch.clone(), 404).await;
-    expect(
-        app,
-        Method::POST,
-        publish,
-        &user("ada"),
-        json!({"papers":[request.clone()],"editions":[id]}),
-        400,
-    )
-    .await;
+    let batch = json!({"editions":[id]});
     let queued = expect(app, Method::POST, publish, &user("ada"), batch.clone(), 200).await;
-    assert_eq!(queued["editions"], json!([id]));
     assert!(crate::auth::valid_state(queued["batch"].as_str().unwrap()));
     assert_eq!(
         queued,
@@ -815,7 +917,6 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
     expect(app, Method::POST, &stop, &user("eve"), first.clone(), 404).await;
     expect(app, Method::POST, &stop, &user("ada"), first, 200).await;
     expect(app, Method::POST, path, &user("ada"), request, 409).await;
-    expect(app, Method::POST, publish, &user("ada"), batch, 409).await;
     assert_eq!(
         db.collection::<Document>("zenodoDeposits")
             .count_documents(doc! {})

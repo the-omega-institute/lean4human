@@ -320,3 +320,44 @@ async fn partial_content_is_rejected_even_with_an_ok_status_and_correct_digest()
     );
     assert!(!same_file(ranged, &work()["pdf"]).await);
 }
+
+#[tokio::test]
+async fn sandbox_requires_both_public_files_and_one_series_without_production_requests() {
+    let mut w = work();
+    w["repository"] = json!("lean4human-staging/Synthetic");
+    let mut records = Vec::new();
+    for (index, version) in [(1, "42"), (2, "43")] {
+        w["current_version"] = json!(index);
+        if index == 2 {
+            w["previous_record"] = json!("42");
+            w["parent_record"] = json!("41");
+        }
+        let (mut r, _) = published(&w);
+        let doi = format!("10.5072/zenodo.{version}");
+        r["id"] = json!(version);
+        r["versions"]["index"] = json!(index);
+        r["pids"]["doi"]["identifier"] = json!(doi);
+        r["parent"]["pids"]["doi"]["identifier"] = json!("10.5072/zenodo.41");
+        records.push((w.clone(), r, doi));
+    }
+    for index in [0, 1, 0] {
+        let (w, r, doi) = &records[index];
+        let send = async |req: Request| {
+            assert_eq!(req.url().host_str(), Some("sandbox.zenodo.org"));
+            assert!(!req.headers().contains_key(header::AUTHORIZATION));
+            let base = format!("/api/records/{}", r["id"].as_str().unwrap());
+            let data = match req.url().path().strip_prefix(&base).unwrap() {
+                "" => r.to_string().into_bytes(),
+                "/files/paper.pdf/content" => b"pdf".to_vec(),
+                "/files/source.zip/content" => b"zip".to_vec(),
+                _ => panic!("unexpected URL"),
+            };
+            Some(response(200, data))
+        };
+        assert_eq!(verified_parent(w, doi, send).await.as_deref(), Some("41"));
+        assert!(!verify_with(w, DOI, send).await);
+        let mut changed = w.clone();
+        changed["parent_record"] = json!("77");
+        assert!(!verify_with(&changed, doi, send).await);
+    }
+}

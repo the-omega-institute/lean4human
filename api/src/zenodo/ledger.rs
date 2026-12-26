@@ -5,11 +5,51 @@ use mongodb::{options::IndexOptions, IndexModel};
 use tokio::runtime::Handle;
 
 const JOBS: &str = "zenodoDeposits";
+// verus-boundary 6714dab6ed8fd6164529294e45e7c66a2e10cbd3f0688386e1787191cf98a239 Use only the latest locally verified publication of this repository for the RDM versions endpoint.
+pub(super) async fn lineage(app: &App, work: &Value) -> Result<Value> {
+    let mut filter = doc! {"origin":site(app)?,"repository":work["repository"].as_str().ok_or(INVALID)?,
+    "repoId":work["repository_id"].as_str().ok_or(INVALID)?};
+    let jobs = app.store.durable_collection(JOBS);
+    filter.insert("commit", work["commit"].as_str().ok_or(INVALID)?);
+    if let Some(row) = jobs.find_one(filter.clone()).await? {
+        return bson::deserialize_from_document(
+            row.get_document("series").map_err(|_| CONFLICT)?.clone(),
+        )
+        .map_err(|_| CONFLICT);
+    }
+    filter.remove("commit");
+    let Some(last) = jobs.find_one(filter).sort(doc! {"version":-1}).await? else {
+        return Ok(json!({"version":1}));
+    };
+    let previous = last
+        .get_str("verified")
+        .map_err(|_| CONFLICT)?
+        .strip_prefix(super::registry(work).1)
+        .ok_or(CONFLICT)?;
+    let parent = last.get_str("parent").map_err(|_| CONFLICT)?;
+    let version = last
+        .get_i64("version")
+        .map_err(|_| CONFLICT)?
+        .checked_add(1)
+        .ok_or(CONFLICT)?;
+    Ok(json!({"version":version,"previous":previous,"parent":parent}))
+}
 
-// verus-boundary 8b66ad0270852ba1ee396799b8c7086f28203aba35d6b165379b26837bee45cc Establish indexes for private account and queue reads before admitting work.
+// verus-boundary 874990bf4f81709e976f929a7971a886896b9797422194ad135ce54d16c5a8fb Establish indexes for private account and queue reads before admitting work.
 pub(super) async fn prepare(app: &App) -> Result<()> {
     app.zenodo_indexes
         .get_or_try_init(|| async {
+            let mut unique = IndexOptions::builder().unique(true).build();
+            unique.partial_filter_expression = Some(doc! {"version":{"$exists":true}});
+            app.store
+                .durable_collection(JOBS)
+                .create_index(
+                    IndexModel::builder()
+                        .keys(doc! {"origin":1,"repoId":1,"version":1})
+                        .options(unique)
+                        .build(),
+                )
+                .await?;
             let scoped = IndexOptions::builder()
                 .unique(true)
                 .partial_filter_expression(doc! {"platform":true})
@@ -44,7 +84,7 @@ struct Journal {
 }
 
 impl Journal {
-    // verus-boundary 98154c4856bb23305ba28496bb275897c5110994d7c54a399592ffa0820ffdcf Bind the journal and its compare-and-set filter to the exact approved submission and byte descriptors.
+    // verus-boundary 1c6614fc333a020dd460acaa666fc6d0ac1792982af0515f2dc16b946ee3e181 Bind the journal and its compare-and-set filter to the exact approved submission and byte descriptors.
     async fn load(app: &App, b: &Submission, id: &str, w: &Value) -> Result<Self> {
         let work = w["work"].as_str().ok_or(INVALID)?;
         let commit = w["commit"].as_str().ok_or(INVALID)?;
@@ -55,6 +95,7 @@ impl Journal {
         "target":w["target_sha256"].as_str().ok_or(INVALID)?,"first":w["first_merge"].as_str().ok_or(INVALID)?,
         "proof":w["proof_sha"].as_str().ok_or(INVALID)?,"tex":w["tex_sha256"].as_str().ok_or(INVALID)?,
         "pdf":w["pdf"]["sha256"].as_str().ok_or(INVALID)?,"source":w["source"]["sha256"].as_str().ok_or(INVALID)?};
+        let series = doc! {"version":w["current_version"].as_i64().ok_or(INVALID)?, "previous":w["previous_record"].as_str(),"parent":w["parent_record"].as_str()};
         let job = app
             .store
             .durable_collection(JOBS)
@@ -63,6 +104,8 @@ impl Journal {
         let (revision, previous) = match job {
             None => {
                 selector.insert("_id", format!("{work}:{commit}"));
+                selector.insert("version", w["current_version"].as_i64().ok_or(INVALID)?);
+                selector.insert("series", series);
                 (0, None)
             }
             Some(row) => {
@@ -133,14 +176,14 @@ impl rdm::Checkpoints for Journal {
     }
 }
 
-// verus-boundary 14ec074a7d8e3ae7df243cff835369ed3e832dc0b15b4718b81fcfc0bf7f667e Read only a verified direct DOI whose provider ID and original release still match the public page.
+// verus-boundary 9b2ae6f313110584b8e703f813cfa80825da44d79ed7f0a73f94b5d90ab65924 Read only a verified direct DOI whose provider ID and original release still match the public page.
 pub(crate) async fn readback(
     app: &App,
     origin: &proofs::PaperOrigin<'_>,
     first: &str,
     pdf: &str,
     source: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, Option<String>)>> {
     let Some(work) = origin.work() else {
         return Ok(None);
     };
@@ -157,10 +200,20 @@ pub(crate) async fn readback(
         .as_u64()
         .filter(|n| *n > 0)
         .ok_or(CONFLICT)?;
-    if job["phase"] != "published" || job["doi"] != doi || doi != format!("10.5281/zenodo.{id}") {
+    let prefix = super::registry(&json!({"repository":origin.repository})).1;
+    if job["phase"] != "published" || job["doi"] != doi || doi != format!("{prefix}{id}") {
         return Err(CONFLICT);
     }
-    Ok(Some(doi.to_owned()))
+    let concept = row
+        .get_str("parent")
+        .ok()
+        .and_then(|p| {
+            p.parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0 && *n != id && n.to_string() == p)
+        })
+        .map(|parent| format!("{prefix}{parent}"));
+    Ok(Some((doi.to_owned(), concept)))
 }
 
 // verus-boundary 7341d90c055ef41a3e4313c3c7eb611e0e6ea483129de1bac95c741535771d62 Re-read the original receipt, submission scope, accepted proof and live client grant before each remote mutation.
@@ -196,7 +249,7 @@ pub(super) enum Outcome {
     Verified(String),
 }
 
-// verus-boundary 0d3ed65cfa8b8f7e5e79a396225cbe7fcbfa382b2d9960f7d84db88f98757130 Resolve approved originals, reconcile the one durable operation, then persist a public citation only after complete verification.
+// verus-boundary 06497953fdb4e3fe80cf5774777bc9c72c9be48a7c2311a0fa492232652df928 Resolve approved originals, reconcile the one durable operation, then persist a public citation only after complete verification.
 pub(super) async fn publish(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
     let (r, enabled) = receipt(app, id, &b.account).await?;
     if !enabled || r.approval.uploader != b.uploader {
@@ -214,7 +267,7 @@ pub(super) async fn publish(app: &App, b: &Submission, id: &str) -> Result<Outco
             .as_u64()
             .filter(|v| *v > 0)
             .ok_or(CONFLICT)?;
-        if doi != format!("10.5281/zenodo.{record}")
+        if doi != format!("{}{record}", super::registry(w).1)
             || done["key"] != rdm::operation_key(w).map_err(|_| CONFLICT)?
         {
             return Err(CONFLICT);
@@ -248,6 +301,9 @@ pub(super) async fn publish(app: &App, b: &Submission, id: &str) -> Result<Outco
         })
         .await
         .map_err(|_| UNAVAILABLE)?;
+        if let Err(ref e) = result {
+            tracing::warn!(event="zenodo_deposit_stopped",commit=?w["commit"],error=%e,revision);
+        }
         let doi = match result {
             Ok(doi) => doi,
             Err(rdm::Error::Rejected(401 | 403)) => {
@@ -260,9 +316,9 @@ pub(super) async fn publish(app: &App, b: &Submission, id: &str) -> Result<Outco
         };
         (doi, revision)
     };
-    if !publication::verified(w, &doi).await {
+    let Some(parent) = publication::verified(w, &doi).await else {
         return Ok(Outcome::Stop("checking"));
-    }
+    };
     solution_paper::originals(app, w, &b.account).await?;
     let mut filter = selector;
     filter.extend(
@@ -271,7 +327,7 @@ pub(super) async fn publish(app: &App, b: &Submission, id: &str) -> Result<Outco
     let saved = app
         .store
         .durable_collection(JOBS)
-        .update_one(filter, doc! {"$set":{"verified":&doi}})
+        .update_one(filter, doc! {"$set":{"verified":&doi,"parent":parent}})
         .await?;
     if saved.matched_count != 1 {
         return Err(CONFLICT);
@@ -302,7 +358,7 @@ async fn state(
     Ok(updated.matched_count == 1)
 }
 
-// verus-boundary 8f2b66f81a4fe5587776d653b20a352cf818955cbe6770d4cd54d38ac6c530cd Consume a durable submission once, preserving untouched items on platform failure and the original handle on restart.
+// verus-boundary a1ac42cdcd82a0064ce02b9428bcd115db33ba896668a49dcc537a74efd07520 Consume a durable submission once, preserving untouched items on platform failure and the original handle on restart.
 async fn process(app: &App, b: Submission) -> Result<()> {
     if !b.valid() || b.origin != site(app)? {
         return Err(CONFLICT);
@@ -316,9 +372,10 @@ async fn process(app: &App, b: Submission) -> Result<()> {
         let outcome = if paused {
             Outcome::Pause
         } else {
-            publish(app, &b, id)
-                .await
-                .unwrap_or(Outcome::Stop("blocked"))
+            publish(app, &b, id).await.unwrap_or_else(|e| {
+                tracing::warn!(event = "zenodo_publish_failed", code = e.1);
+                Outcome::Stop("blocked")
+            })
         };
         let (label, doi) = match outcome {
             Outcome::Verified(doi) => ("verified", Some(doi)),
@@ -329,6 +386,7 @@ async fn process(app: &App, b: Submission) -> Result<()> {
             Outcome::Stop(reason) => (reason, None),
         };
         complete &= doi.is_some();
+        tracing::info!(event = "zenodo_publication_result", state = label);
         state(app, &b, id, label, doi.as_deref()).await?;
     }
     if complete {
@@ -340,10 +398,22 @@ async fn process(app: &App, b: Submission) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary b1450cee4a4679076569f97ec6eeb441d92542c3c56e2023174241b01fe440e5 Drain only explicitly queued submissions for this site on process start or an event, then block on the host notification.
+// verus-boundary 7b1eaee2f0d6f449fa2cccda0a62a34cc15999dfe6091bb3f3cbc011bee111fe Drain only explicitly queued submissions for this site on process start or an event, then block on the host notification.
 pub(crate) async fn run_pending(app: &App) {
+    // After a restart only recover batches previously accepted by this site's
+    // signed release inbox. The journal still fences every external write.
+    if let (Some(_), Ok(origin)) = (&app.zenodo, site(app)) {
+        if app.store.durable_collection(BATCHES).update_many(
+            doc!{"origin":origin,"platform":true,"githubRelease":true,"done":{"$ne":true},"queued":false},
+            doc!{"$set":{"queued":true}}).await.is_err(){
+            tracing::warn!(event="zenodo_release_recovery_unavailable");
+        }
+    }
     loop {
         if let (Some(_), Ok(origin)) = (&app.zenodo, site(app)) {
+            if let Err(e) = release::drain(app).await {
+                tracing::warn!(event = "zenodo_release_inbox_unavailable", code = e.1);
+            }
             let queue = app
                 .store
                 .durable_collection(BATCHES)

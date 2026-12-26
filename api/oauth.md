@@ -100,13 +100,18 @@ The orcidBindings document is the credit receipt. Both the Paper account key and
 
 ## Platform publication on Zenodo
 
-Use a separate Confidential application per site. Inject only `ZENODO_CLIENT_ID` and `ZENODO_CLIENT_SECRET` from that API service's secret store. Both sites target production Zenodo. No personal token, browser grant or callback is used. The backend requests `client_credentials` with `deposit:write deposit:actions`, checks the owner against the approved uploader and verifies expiry. MongoDB serializes exchanges per client and stores a sealed grant. Uncertain exchanges, ownership conflicts and authorization failures pause work. An expired grant may be replaced only after confirmed expiry.
+A GitHub contributor submits the proof and `paper/note.tex` in one pull request. Topic discovery is optional. The contributor can leave after opening the PR. No Lean4Human account, NyxID call, Zenodo login or browser callback is required. A paper-only supplement follows the topic repository's existing permissions.
 
-The [standing authorization](../docs/solution-paper-authorship.zh.md) covers joint attribution to The Omega Institute through the official skills. Document the actual research or checking work done through the project. The contributor is responsible for accuracy and corrections. A joint byline does not imply human review or authorize archiving. Only existing representative receipts use `ZENODO_REPRESENTATIVES`.
+For a joint publication, end the TeX file with one comment starting with `% Lean4Human-Zenodo-v1 ` followed by one JSON object. Supply `title`, `abstract`, ordered personal `authors` (each with `given`, `family`, `contribution` and optional `orcid` and `affiliation`), `project_contribution` and `ai_use`. This declaration requests CC BY 4.0 publication of this edition by the platform under the [standing project byline](../docs/solution-paper-authorship.zh.md). Use self-reported names and optional ORCID iDs. Do not claim identity verification. Keep personal and files-only releases outside platform deposit.
 
-1. When the original task has an authorized joint PDF and source release, the official skill sends a single `POST /api/v1/account/zenodo-submissions` with the personal NyxID identity, top-level `agentDisclosure` and an ordered `papers` array. Each of the 1–100 entries contains only `evidence` (SHA-256 of the private credit, release and rights evidence) and the frozen `work`. See the [field definitions](oauth.zh.md). The server verifies the accepted proof, rights and both files, binds the platform uploader and standing policy, and queues publication automatically. Cite earlier solutions accurately. The site makes no priority, title or content comparisons against other works.
-2. Keep the returned `batch` and ordered `editions` receipts private. GET the same path for account progress. For previously registered editions, submit only their `editions` list and disclosure. Do not mix both inputs. Withdrawal uses the original `edition` at `/api/v1/account/zenodo-editions/withdraw`. Recovery uses the original `batch` at `/api/v1/account/zenodo-submissions/resume`. Include disclosure on each write.
-3. Each edition gets one durable record per release commit. An unknown write stays pending. Recover a lost publication response by reading the original record. Expose the version DOI only after matching the public record, DataCite and both release files. Preserve existing [publication receipts](https://github.com/the-omega-institute/lean4human/issues/2019).
+The signed GitHub workflow notification starts the backend. Verify the accepted proof, merged PR and Release artifacts, then persist one operation per root repository and paper commit. Record the PR submitter separately from the creators and application owner. The latter obtains `deposit:write deposit:actions` via `client_credentials`. Keep the credentials in the API secret store. No personal token fallback.
+
+| Site | Confidential client secrets | Service and readback |
+|---|---|---|
+| Staging | `ZENODO_SANDBOX_CLIENT_ID`, `ZENODO_SANDBOX_CLIENT_SECRET` | sandbox.zenodo.org only. Link 10.5072 test records directly to Sandbox. |
+| Production | `ZENODO_CLIENT_ID`, `ZENODO_CLIENT_SECRET` | zenodo.org only. Require the 10.5281 version DOI and a matching findable DataCite record. |
+
+Verify the public parent, creators, license and both files before displaying the version DOI and concept DOI on the topic page. A revision creates a new version on the previous record. A repeated delivery reuses the operation. Reconcile an uncertain publication by reading the original record only. The existing account endpoints remain separate from this workflow.
 
 ## Link a GitHub account
 

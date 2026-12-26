@@ -5,7 +5,6 @@ use reqwest::{header, Client, Method, Request, Response, Url};
 use serde_json::Value;
 use std::{future::Future, time::Duration};
 
-const RECORDS: &str = "https://zenodo.org/api/records";
 const DATACITE: &str = "https://api.datacite.org/dois";
 const RDM: &str = "application/vnd.inveniordm.v1+json";
 const CAP: usize = 2 * 1024 * 1024;
@@ -68,14 +67,14 @@ fn draft(work: &Value) -> Option<Value> {
     rdm::metadata::draft(work, &rdm::operation_key(work).ok()?).ok()
 }
 
-// verus-boundary a5d72194037e64d44e9d6875103bf765a40f7f2e2538b22742ba8759172cc8d4 Decode the member DOI to a canonical positive record number before constructing either URL.
-fn number(doi: &str) -> Option<u64> {
-    let digits = doi.strip_prefix("10.5281/zenodo.")?;
+// verus-boundary 2d16879d4e8932dbad52cbfa08a2a0d8574903c0ec133e63c87a984c65e84157 Decode the member DOI to a canonical positive record number before constructing either URL.
+fn number(doi: &str, prefix: &str) -> Option<u64> {
+    let digits = doi.strip_prefix(prefix)?;
     let id = digits.parse::<u64>().ok()?;
     (id > 0 && digits == id.to_string()).then_some(id)
 }
 
-// verus-boundary f66f4b5a56026999a4e48a683c40468c1ba7d629a4236f51a5d4c642aa932bd1 Bind the public RDM publication, version PID, distinct parent and exact file inventory to the approved draft.
+// verus-boundary 3658acc3b238f4842fad6dfa363d927d559ba35af3270bdd3f60617f44ddb129 Bind the public RDM publication, version PID, distinct parent and exact file inventory to the approved draft.
 fn same_record(r: &Value, expected: &Value, work: &Value, id: u64, doi: &str) -> bool {
     let Some(parent) = r["parent"]["id"].as_str() else {
         return false;
@@ -83,7 +82,7 @@ fn same_record(r: &Value, expected: &Value, work: &Value, id: u64, doi: &str) ->
     let Some(files) = r["files"]["entries"].as_object() else {
         return false;
     };
-    rdm::metadata::verify(r, expected, id, true).is_ok()
+    rdm::metadata::verify(r, expected, work, id, true).is_ok()
         && r["status"] == "published"
         && r["is_draft"] == false
         && r["pids"]["doi"]["provider"] == "datacite"
@@ -91,9 +90,10 @@ fn same_record(r: &Value, expected: &Value, work: &Value, id: u64, doi: &str) ->
         && parent
             .parse::<u64>()
             .is_ok_and(|n| n > 0 && n != id && n.to_string() == parent)
+        && work.get("parent_record").is_none_or(|p| p == parent)
         && r["parent"]["pids"]
             .get("doi")
-            .is_none_or(|pid| pid["identifier"] == format!("10.5281/zenodo.{parent}"))
+            .is_none_or(|pid| pid["identifier"] == format!("{}{parent}", super::registry(work).1))
         && files.len() == FILES.len()
         && FILES.iter().all(|&(kind, name)| {
             files.get(name).is_some_and(|item| {
@@ -187,62 +187,64 @@ async fn same_file(r: Response, descriptor: &Value) -> bool {
     descriptor["sha256"] == hash
 }
 
-// verus-boundary 03ec7ec75c5bbd4a0626dea3b2ba2327b26f044e1c17dc4b497288f836a5c253 Read just the version record, its DataCite registration and both fixed file paths, stopping on missing evidence.
+// verus-boundary 1c7fdb08421bbb66c516e03ab4c96794127524c2e202308ccda6d29117194603 Verify a fixed deployment's public version and both files. Only production registers a findable DOI at DataCite.
+async fn verified_parent<F: Future<Output = Option<Response>>>(
+    work: &Value,
+    doi: &str,
+    send: impl Fn(Request) -> F,
+) -> Option<String> {
+    let (base, prefix) = super::registry(work);
+    let id = number(doi, prefix)?;
+    let expected = draft(work)?;
+    let record: Value = read(&send, Url::parse(&format!("{base}/{id}")).ok()?, RDM).await?;
+    if !same_record(&record, &expected, work, id, doi) {
+        return None;
+    }
+    let parent = record["parent"]["id"].as_str()?;
+    if prefix == "10.5281/zenodo." {
+        let d: Value = read(
+            &send,
+            Url::parse(&format!("{DATACITE}/{doi}")).ok()?,
+            "application/json",
+        )
+        .await?;
+        if !same_registration(&d, &expected, doi, parent) {
+            return None;
+        }
+    } else if record["parent"]["pids"]["doi"]["identifier"] != format!("{prefix}{parent}") {
+        return None;
+    }
+    for (kind, name) in FILES {
+        let response = send(get(
+            Url::parse(&format!("{base}/{id}/files/{name}/content")).ok()?,
+            "*/*",
+        ))
+        .await?;
+        if !same_file(response, &work[kind]).await {
+            return None;
+        }
+    }
+    Some(parent.to_owned())
+}
+
+#[cfg(test)]
 async fn verify_with<F: Future<Output = Option<Response>>>(
     work: &Value,
     doi: &str,
     send: impl Fn(Request) -> F,
 ) -> bool {
-    let (Some(id), Some(expected)) = (number(doi), draft(work)) else {
-        return false;
-    };
-    let (Ok(zenodo), Ok(datacite)) = (
-        Url::parse(&format!("{RECORDS}/{id}")),
-        Url::parse(&format!("{DATACITE}/{doi}")),
-    ) else {
-        return false;
-    };
-    let Some(record) = read(&send, zenodo, RDM).await else {
-        return false;
-    };
-    if !same_record(&record, &expected, work, id, doi) {
-        return false;
-    }
-    let Some(d) = read(&send, datacite, "application/json").await else {
-        return false;
-    };
-    if !same_registration(
-        &d,
-        &expected,
-        doi,
-        record["parent"]["id"].as_str().unwrap_or_default(),
-    ) {
-        return false;
-    }
-    for (kind, name) in FILES {
-        let Ok(url) = Url::parse(&format!("{RECORDS}/{id}/files/{name}/content")) else {
-            return false;
-        };
-        let Some(r) = send(get(url, "*/*")).await else {
-            return false;
-        };
-        if !same_file(r, &work[kind]).await {
-            return false;
-        }
-    }
-    true
+    verified_parent(work, doi, send).await.is_some()
 }
 
-// verus-boundary 12ebad8526e22eebb414e437f226bb6b77b0bb0f39350d440ac034861789795c Run anonymous readback for a previously published DOI using the frozen pre-upload work with a null DOI.
-pub(super) async fn verified(work: &Value, doi: &str) -> bool {
-    let Some(client) = client() else { return false };
-    verify_with(work, doi, |req| {
+// verus-boundary 148d770bcf9e7ca37cbc1632c8730a311e4fde4b17101044b859ca0539b68d1e Keep the production and sandbox registries separate and return only the verified concept identifier.
+pub(super) async fn verified(work: &Value, doi: &str) -> Option<String> {
+    let client = client()?;
+    verified_parent(work, doi, |req| {
         let client = &client;
         async move { client.execute(req).await.ok() }
     })
     .await
 }
-
 #[cfg(test)]
 #[path = "../../tests/zenodo_publication.rs"]
 mod tests;

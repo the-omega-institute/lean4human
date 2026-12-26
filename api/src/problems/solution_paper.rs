@@ -29,6 +29,7 @@ use std::{
 use utoipa::ToSchema;
 
 const NOTE: &str = "paper/note.tex";
+pub(crate) const RELEASE_PATH: &str = ".github/workflows/layer-lean4human-solution-paper.yml";
 const WORKFLOW: &str = "layer-lean4human-solution-paper.yml";
 const TEX_LIMIT: usize = 256 * 1024;
 const READ: FailureCode = FailureCode::TargetReadUnavailable;
@@ -115,6 +116,8 @@ pub(super) struct PaperMetadata {
     source_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     doi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    concept_doi: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +134,9 @@ struct Manifest {
 
 #[derive(Clone)]
 struct Paper {
+    tex: Bytes,
+    published: Option<String>,
+    run: Option<u64>,
     metadata: PaperMetadata,
     pdf: Bytes,
     source: Bytes,
@@ -147,6 +153,8 @@ struct Asset {
 // Keep immutable bytes together for the two follow-up downloads.
 #[derive(PartialEq, Eq)]
 struct Version {
+    published: Option<String>,
+    run: Option<u64>,
     topic: Topic,
     main: String,
     commit: String,
@@ -365,7 +373,7 @@ impl Reader<'_> {
         ) == Some(true))
     }
 
-    // verus-boundary 015fa7fe24c844df41a093a64eff467ae7022ada5cef8a3f6c18fd5031f60632 Bind GitHub workflow, repository, branch, tag and release responses using paper_run, paper_main and paper_release.
+    // verus-boundary 247fbbf6a5b840c4617f5811a7971206171fe9f31da6c57d2d6073484d968b4d Bind GitHub workflow, repository, branch, tag and release responses using paper_run, paper_main and paper_release.
     async fn version(&self, requested: Option<&str>) -> Result<Version> {
         let listing = self
             .json(&format!(
@@ -425,6 +433,8 @@ impl Reader<'_> {
             return Err(MISSING);
         }
         Ok(Version {
+            published: release["published_at"].as_str().map(str::to_owned),
+            run: run["id"].as_u64(),
             topic: self.topic.clone(),
             main: main.into(),
             commit: commit.into(),
@@ -494,7 +504,7 @@ impl Reader<'_> {
         Ok(tex)
     }
 
-    // verus-boundary c5e4a26a73f5e6fe681cde76a21c689170387f55803143652f3de16d46ed53b3 Read cached immutable bytes after version revalidation, or apply paper_manifest and inspect the downloaded ZIP and PDF on the blocking pool.
+    // verus-boundary 16cf86813902e30c518c7d8234f4f390f771f0a3174ab4a5bb42f4aeb7f27a77 Read cached immutable bytes after version revalidation, or apply paper_manifest and inspect the downloaded ZIP and PDF on the blocking pool.
     async fn load(&self, cache: &Cache, requested: Option<&str>) -> Result<Paper> {
         let version = self.version(requested).await?;
         if let Some((_, paper)) = cache
@@ -528,11 +538,16 @@ impl Reader<'_> {
             "/api/v1/problems/{}/solution-paper/{}",
             self.topic.problem, m.commit
         );
+        let published = version.published.clone();
+        let run = version.run;
         let paper = tokio::task::spawn_blocking(move || {
             check_source(&source, &tex)?;
             crate::papers::files::inspect(&pdf, pdf.len() as i64, &m.pdf_sha256)
                 .map_err(|_| MISSING)?;
             Ok::<_, ApiError>(Paper {
+                tex: tex.into(),
+                published,
+                run,
                 pdf: pdf.into(),
                 source: source.into(),
                 metadata: PaperMetadata {
@@ -546,6 +561,7 @@ impl Reader<'_> {
                     pdf_url: format!("{url}/paper.pdf"),
                     source_url: format!("{url}/source.zip"),
                     doi: None,
+                    concept_doi: None,
                 },
             })
         })
@@ -574,7 +590,7 @@ async fn verified(app: &App, problem: &str, requested: Option<&str>) -> Result<(
     Ok((topic, paper))
 }
 
-// verus-boundary 054866ee767900c491f274a2e67f94fbac7aee946083d6899c8e7d42e2564204 Bind publication to the accepted proof and its account. Literature roles describe the paper, not access.
+// verus-boundary abf0939b2052e3202d12ffa3c9d4a4f13d55b1927736b5abd003bddc28127505 Bind publication to the accepted proof and its account. Literature roles describe the paper, not access.
 pub(crate) async fn current(app: &App, work: &Value, account: &str) -> Result<()> {
     let problem = work["problem"].as_str().ok_or(MISSING)?;
     let mut filter = published_evidence();
@@ -594,6 +610,9 @@ pub(crate) async fn current(app: &App, work: &Value, account: &str) -> Result<()
         return Err(MISSING);
     }
     {
+        if crate::zenodo::release::source_key(work) == account {
+            return Ok(());
+        }
         let binding = app
             .store
             .durable_collection("githubIdentities")
@@ -646,12 +665,84 @@ pub(crate) async fn originals(app: &App, work: &Value, account: &str) -> Result<
     Ok((paper.pdf, paper.source))
 }
 
+// verus-boundary b1c1820dca552f16736b134a015ba90bc39d0ca08fcfcd84fd855b6a17ac923d Read the same verified release as anonymous downloads and require its unique merged GitHub pull, independent of any website account.
+pub(crate) async fn github_paper(
+    app: &App,
+    problem: &str,
+    repo: u64,
+    commit: &str,
+    run: u64,
+) -> Result<(Value, Bytes)> {
+    let (topic, paper) = verified(app, problem, Some(commit)).await?;
+    if topic.id != repo || paper.run != Some(run) {
+        return Err(MISSING);
+    }
+    let access = app
+        .problem_provisioner
+        .proof_access(&topic.installation, topic.id)
+        .await
+        .map_err(provider_error)?;
+    let reader = Reader {
+        access: &access,
+        http: &app.http,
+        topic: &topic,
+    };
+    let associated = reader.json(&format!("/commits/{commit}/pulls")).await?;
+    let [pull] = associated.as_array().ok_or(MISSING)?.as_slice() else {
+        return Err(MISSING);
+    };
+    if pull["merge_commit_sha"] != commit
+        || !pull["merged_at"].is_string()
+        || pull["base"]["repo"]["id"] != repo
+        || pull["base"]["ref"] != "main"
+        || !pull["head"]["sha"].as_str().is_some_and(proofs::sha)
+    {
+        return Err(MISSING);
+    }
+    let author = pull["user"]["id"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or(MISSING)?;
+    let number = pull["number"].as_u64().filter(|n| *n > 0).ok_or(MISSING)?;
+    let mut filter = published_evidence();
+    filter.extend(problem_identifier_filter(problem).ok_or(MISSING)?);
+    filter.insert("acceptedSolution.mergeSha", &topic.first);
+    let row=app.public_problems.evidence_collection(&app.store).await?.aggregate([
+        doc!{"$match":filter},proofs::with_accepted_solution(),
+        doc!{"$match":{"acceptedSolutionReceipt.proofSha":&topic.proof}},
+        doc!{"$project":{"author":{"$arrayElemAt":["$acceptedSolutionReceipt.author.githubId",0]}}}
+    ]).collation(catalog_collation()).max_time(MAX_TIME).await?.try_next().await?.ok_or(MISSING)?;
+    let first = row.get_str("author").map_err(|_| MISSING)?;
+    if topic.first == commit && (first != author.to_string() || pull["head"]["sha"] != topic.proof)
+    {
+        return Err(MISSING);
+    }
+    let m = paper.metadata;
+    let origin = proofs::PaperOrigin {
+        problem,
+        repository: &topic.repository,
+        id: repo,
+        target: &topic.target,
+        proof: &topic.proof,
+        commit,
+        tex: &m.tex_sha256,
+    };
+    Ok((
+        serde_json::json!({"problem":problem,"repository":topic.repository,"repository_id":repo.to_string(),
+      "target_sha256":topic.target,"proof_sha":topic.proof,"first_merge":topic.first,"first_github_id":first,
+      "commit":commit,"tex_sha256":m.tex_sha256,"published_on":paper.published.ok_or(MISSING)?,
+      "github_pull":number,"github_submitter":author.to_string(),"work":origin.work().ok_or(MISSING)?,
+      "pdf":{"sha256":m.pdf_sha256,"bytes":paper.pdf.len()},"source":{"sha256":m.source_sha256,"bytes":paper.source.len()}}),
+        paper.tex,
+    ))
+}
+
 /// Read the currently verified solution paper and its version-bound download URLs.
 #[utoipa::path(get,path="/api/v1/problems/{problemId}/solution-paper",operation_id="getSolutionPaper",
     params(("problemId"=String,Path)),responses(
         (status=200,description="Verified paper metadata and download URLs for the latest published merge.",body=PaperMetadata),
         (status=404,description="No verified paper"),(status=503,description="Provider unavailable")))]
-// verus-boundary f1cd0a57739baf02e06e14f11339b7abb020d12109233cbad90ccb6fc8044da6 Serialize verified version metadata with the optional Mathesis DOI looked up by both artifact hashes.
+// verus-boundary 8bbe095a3a32630b5c61fd5f5f32dbded7131876daac8bca032b4611e497b51e Serialize verified version metadata with the optional Mathesis DOI looked up by both artifact hashes.
 pub(super) async fn metadata(
     State(app): State<App>,
     Path(problem): Path<String>,
@@ -676,7 +767,11 @@ pub(super) async fn metadata(
     )
     .await
     {
-        Ok(Some(doi)) => Some(doi),
+        Ok(Some((doi, concept))) => {
+            paper.concept_doi = concept;
+            Some(doi)
+        }
+        Ok(None) if origin.repository.starts_with("lean4human-staging/") => None,
         Ok(None) => {
             proofs::solution_doi(&app.http, origin, &paper.pdf_sha256, &paper.source_sha256).await
         }
