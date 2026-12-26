@@ -26,7 +26,7 @@ impl OAuth {
     fn cache_key(&self) -> String {
         auth::sha256(&format!("{}/{}", self.origin, self.client))
     }
-    // verus-boundary 713eea069c7c448ceb22619ee7704c248fd72a32576f60a92933b0e0f72487ce Read platform settings and build the no-proxy, no-redirect, no-retry client only with an available sealing key.
+    // verus-boundary 2ee2d81029b9f07bc19d7445eeb1211c19d8d50b41dc57b72466d3cff3fcd670 Read platform settings and build the no-proxy, no-redirect, no-retry client only with an available sealing key.
     pub(crate) fn configured(
         env: &Settings,
         browser: Option<&Browser>,
@@ -47,6 +47,7 @@ impl OAuth {
         }
         let http = reqwest::Client::builder()
             .no_proxy()
+            .user_agent("Lean4Human-Zenodo/1.0 (+https://lean4human.org)")
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(EXCHANGE_TIMEOUT)
@@ -177,6 +178,31 @@ fn cached(browser: &Browser, row: &Document, context: &str) -> Option<String> {
     (auth::sha256(&token) == row.get_str("fingerprint").ok()?).then_some(token)
 }
 
+// verus-boundary cd34ba2289b822fb0d228ae0a9917370fa20d6d308630b0d276ec47761eaf4e6 Read the one pre-identification initial claim and bind its generation to the documented refusal, without exposing a credential or exchanging it.
+pub(super) async fn refused_initial(app: &App) -> super::Result<Option<String>> {
+    let Some(oauth) = app
+        .zenodo
+        .as_ref()
+        .filter(|o| o.origin == "https://zenodo.org")
+    else {
+        return Ok(None);
+    };
+    let key = oauth.cache_key();
+    let Some(row) = app
+        .store
+        .durable_collection(GRANTS)
+        .find_one(doc! {
+            "_id":&key,"phase":"pending","exchangeStarted":true,"uploader":{"$exists":false}
+        })
+        .await?
+    else {
+        return Ok(None);
+    };
+    let generation = row.get_str("generation").map_err(|_| super::CONFLICT)?;
+    Ok((row.len() == 4 && auth::valid_state(generation))
+        .then(|| auth::sha256(&format!("{key}/{generation}"))))
+}
+
 // verus-boundary ee20b900a883b17d9bb7e4a338ba1dd8175c110fb3c10bc21eed46878e29b069 Register the verified application owner without returning the bearer to the edition endpoint.
 pub(super) async fn owner(app: &App, release: Option<&Document>) -> Option<String> {
     obtain(app, None, release).await.map(|(owner, _)| owner)
@@ -189,7 +215,7 @@ pub(super) async fn access(app: &App, uploader: &str) -> Option<String> {
         .map(|(_, token)| token)
 }
 
-// verus-boundary 10105aa16869e4a52e1b826c416a1174a7ed04089e5c4d3d86972d9291c043ca Fence each client exchange by majority CAS, apply zenodo_reacquire and seal the acknowledged grant for the pinned owner.
+// verus-boundary 183a023d4b5f96c69dc07ecc83ddc8a0489699f5040b5a377b785310c980a6c5 Fence each client exchange by majority CAS, apply zenodo_reacquire and seal the acknowledged grant for the pinned owner.
 async fn obtain(
     app: &App,
     expected: Option<&str>,
@@ -207,7 +233,7 @@ async fn obtain(
     // The marker is written before the request, including on renewals. A
     // timeout or crash must never look like a pre-upgrade owner lookup.
     let mut pending =
-        doc! {"_id": &key, "generation": &generation, "phase": "pending", "exchangeStarted":true};
+        doc! {"_id": &key, "generation": &generation, "phase": "pending", "exchangeStarted":2};
     let pinned = match grants.find_one(doc! {"_id": &key}).await.ok()? {
         None => {
             if let Some(owner) = expected {
@@ -235,9 +261,22 @@ async fn obtain(
             } else {
                 false
             };
+            let refused = phase == "pending"
+                && uploader.is_none()
+                && row.len() == 4
+                && row.get_bool("exchangeStarted").ok() == Some(true)
+                && release.is_some_and(|r| {
+                    r.get_str("origin").ok() == Some(browser.public_origin())
+                        && r.get_str("state").ok() == Some("failed")
+                        && !r.contains_key("batch")
+                        && r.get_str("refusedInitial").ok()
+                            == Some(&auth::sha256(&format!("{key}/{old}")))
+                });
             if !policy::zenodo_reacquire(
                 expected.is_none() || uploader == expected,
-                phase == "rejected" && row.get_str("origin").ok() == Some(browser.public_origin()),
+                refused
+                    || (phase == "rejected"
+                        && row.get_str("origin").ok() == Some(browser.public_origin())),
                 witnessed,
                 unbound,
             ) {

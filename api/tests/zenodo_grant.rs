@@ -36,6 +36,7 @@ struct Provider {
 
 async fn issue(
     State(provider): State<Provider>,
+    headers: axum::http::HeaderMap,
     Form(mut fields): Form<HashMap<String, String>>,
 ) -> Response {
     let seq = provider.requests.fetch_add(1, Ordering::SeqCst) + 1;
@@ -49,6 +50,11 @@ async fn issue(
         Some("deposit:write deposit:actions")
     );
     assert!(fields.remove("client_secret").as_deref() == Some("synthetic-confidential"));
+    if headers.get("user-agent").and_then(|s| s.to_str().ok())
+        != Some("Lean4Human-Zenodo/1.0 (+https://lean4human.org)")
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let mut reply = json!({"scope":SCOPE,"token_type":"Bearer","user":{"id":"42"},
         "access_token":format!("mock-grant-{seq}"),"expires_in":300});
     match fields["client_id"].as_str() {
@@ -98,6 +104,106 @@ async fn issue(
         _ => panic!("unexpected mock client"),
     }
     Json(reply).into_response()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn only_the_observed_forbidden_migration_can_reclaim_its_exact_generation() {
+    use crate::zenodo::release;
+    use mongodb::bson::DateTime;
+    let (mut env, db) = mongo_fixture().await;
+    env.insert("PUBLIC_BASE_URL".into(), "https://lean4human.org".into());
+    let (mock, provider) = start_mock().await;
+    let repo = 1490760938u64;
+    let sha = "b8bac7e21dec068696f31f7951c97708cf346664";
+    let run = 52005823765u64;
+    let inbox = db.collection::<Document>("zenodoReleases");
+    let grants = db.collection::<Document>(GRANTS);
+    for case in [
+        "site",
+        "time",
+        "seen",
+        "batch",
+        "uploader",
+        "generation",
+        "interrupted",
+        "ok",
+    ] {
+        let mut local = env.clone();
+        if case == "site" {
+            local.insert("PUBLIC_BASE_URL".into(), "https://other.example".into());
+        }
+        configured(
+            &mut local,
+            if case == "interrupted" {
+                "interrupted"
+            } else {
+                "ok"
+            },
+        );
+        let app = replica(&local, &mock).await;
+        let key = app.zenodo.as_ref().unwrap().cache_key();
+        let origin = app.browser.as_ref().unwrap().public_origin();
+        let mut pending =
+            doc! {"_id":&key,"phase":"pending","generation":auth::secret(),"exchangeStarted":true};
+        if case == "uploader" {
+            pending.insert("uploader", "42");
+        }
+        grants.insert_one(pending).await.unwrap();
+        let mut failed = doc! {"_id":format!("{repo}:{sha}"),"origin":origin,"problem":"topic","repo":repo.to_string(),
+        "commit":sha,"run":run.to_string(),"attempt":1i64,"queued":false,"state":"failed",
+        "grantSeenAt":DateTime::from_millis(1798327420922),"requeuedAt":DateTime::from_millis(1798327433911),
+        "grantObservation":"a".repeat(64)};
+        match case {
+            "time" => {
+                failed.insert("requeuedAt", DateTime::from_millis(1798327441000));
+            }
+            "seen" => {
+                failed.remove("grantObservation");
+            }
+            "batch" => {
+                failed.insert("batch", "accepted");
+            }
+            _ => {}
+        }
+        inbox.insert_one(&failed).await.unwrap();
+        let before = provider.requests.load(Ordering::SeqCst);
+        assert!(owner(&app, None).await.is_none());
+        release::received(&app, "topic", repo, sha, run, 1)
+            .await
+            .unwrap();
+        let row = inbox.find_one(doc! {"queued":true}).await.unwrap().unwrap();
+        if case == "generation" {
+            grants
+                .update_one(
+                    doc! {"_id":&key},
+                    doc! {"$set":{"generation":auth::secret()}},
+                )
+                .await
+                .unwrap();
+        }
+        let (b, c) = tokio::join!(replica(&local, &mock), replica(&local, &mock));
+        let (x, y, z) = tokio::join!(
+            owner(&app, Some(&row)),
+            owner(&b, Some(&row)),
+            owner(&c, Some(&row))
+        );
+        assert_eq!(x.or(y).or(z).is_some(), case == "ok", "{case}");
+        if case != "ok" {
+            assert!(owner(&b, Some(&row)).await.is_none());
+        }
+        assert_eq!(
+            provider.requests.load(Ordering::SeqCst) - before,
+            usize::from(matches!(case, "ok" | "interrupted")),
+            "{case}"
+        );
+        grants.delete_one(doc! {"_id":key}).await.unwrap();
+        inbox
+            .delete_one(doc! {"_id":format!("{repo}:{sha}")})
+            .await
+            .unwrap();
+    }
+    db.drop().await.unwrap();
 }
 
 #[tokio::test]
