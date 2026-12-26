@@ -1,17 +1,16 @@
 {
   "title": "关于 Lean4Human",
-  "intro": "我们是一群用 Lean 验证数学和物理命题的研究者和开发者。",
-  "process": "我们从论文中提取命题，用形式化语言写下来，再对照原文核实，寻找证明或反例。每份证明都由 Lean 内核检查。",
+  "intro": "研究者和开发者在这里共同核验数学与物理论文中的命题。",
+  "process": "我们用 Lean 写出命题，逐条对照原文，再寻找证明或反例。每份证明都由 Lean 内核检查。",
   "projects": "相关项目",
-  "newTab": "在新标签页中打开",
   "atlas": "trureturing 数学图谱",
-  "atlasDescription": "从一条定理出发，追溯证明用到的定义和其他定理。",
+  "atlasDescription": "追溯一份证明用到的定义和定理。",
   "books": "trureturing 书库",
-  "booksDescription": "阅读研究专著，分辨已通过 Lean 验证的结论、书面证明和开放问题。",
+  "booksDescription": "阅读研究专著，区分 Lean 已验证的结论、书面证明和开放问题。",
   "live": "TRURETURING // LIVE",
-  "liveDescription": "在三维观测站里跟踪数学研究和 Lean 验证的进展。",
+  "liveDescription": "在三维观测站跟踪研究和验证进展。",
   "chrono": "ChronoAI",
-  "chronoDescription": "了解研究者如何与 AI 智能体协作，让研究结果可供核验。",
-  "github": "The Omega Institute · GitHub",
-  "githubDescription": "查看 Lean4Human、trureturing 等项目的源码和公开讨论。"
+  "chronoDescription": "了解研究者如何与 AI 智能体协作。",
+  "github": "The Omega Institute",
+  "githubDescription": "在 GitHub 组织主页浏览各项目的源码与讨论。"
 }

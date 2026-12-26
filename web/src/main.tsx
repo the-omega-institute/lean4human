@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { ArrowUpRight } from 'lucide-react'
+import { ArrowUpRight, Mail } from 'lucide-react'
 import '@fontsource-variable/mona-sans/wght.css'
 import '@fontsource-variable/geist/wght.css'
 import '@fontsource-variable/inter/wght.css'
@@ -34,6 +34,7 @@ const AgentActivityPage = lazy(() => import('./AgentActivityPage'))
 const PapersPage = lazy(() => import('./PapersPage'))
 
 const languageKey = 'chrono-app:language'
+const contactEmail = 'contact@lean4human.org'
 
 function readRoute() {
   let saved: string | null = null
@@ -141,6 +142,17 @@ function Application() {
   const theme = base?.theme ?? 'nyx'
   useLayoutEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
 
+  const contacts = <nav className="contact-links" aria-label={t.contact}>
+    <a className={page === 'about' ? 'primary-button' : undefined}
+      href="https://discord.gg/az8cgXh7SX" target="_blank" rel="noreferrer" aria-describedby="new-tab">
+      {t.joinDiscord} <ArrowUpRight size={15} aria-hidden="true" />
+    </a>
+    <a href="https://x.com/lean4human" target="_blank" rel="noreferrer" aria-describedby="new-tab">
+      {t.followX} <ArrowUpRight size={15} aria-hidden="true" />
+    </a>
+    <a href={'mailto:' + contactEmail} translate="no"><Mail size={16} aria-hidden="true" />{contactEmail}</a>
+  </nav>
+
   return <div className="site" onClick={event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     const link = event.target instanceof Element ? event.target.closest('a[href]') : null
@@ -151,6 +163,7 @@ function Application() {
     event.preventDefault()
     navigateTo(link.pathname + link.search + link.hash)
   }}>
+    <span hidden id="new-tab">{t.newTab}</span>
     <header className="topbar portal-header"><div className="topbar-inner">
       <a className="portal-brand" href={pageHref(locale, 'home')} aria-label={t.brand}>
         <BrandMark />Lean4Human
@@ -160,7 +173,7 @@ function Application() {
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
         <a aria-current={atOrganizations ? 'page' : undefined} href={pageHref(locale, 'research-organizations')}>{organizations.nav}</a>
         <a aria-current={page === 'story' ? 'page' : undefined} href={pageHref(locale, 'story')}>{t.story}</a>
-        {page === 'home' && <a href={liveHref} target="_blank" rel="noreferrer">
+        {page === 'home' && <a href={liveHref} target="_blank" rel="noreferrer" aria-describedby="new-tab">
           {t.civilization} <ArrowUpRight size={12} aria-hidden="true" />
         </a>}
       </nav>
@@ -179,21 +192,29 @@ function Application() {
       : page === 'paper-contributor' ? <PaperContributorPage key={contributorId} locale={locale} alias={contributorId ?? ''} />
       : page === 'contributor' ? <ContributorPage key={JSON.stringify([contributorId, locale])} locale={locale} contributorId={contributorId} />
       : page === 'story' ? <StoryPage locale={locale} />
-      : page === 'about' ? <AboutPage locale={locale} />
+      : page === 'about' ? <AboutPage locale={locale} contacts={contacts} />
       : shell.content}
     <footer className="footer">
-      <p className="footer-brand">
-        <BrandMark size={20} className="footer-mark" /><span>Lean4Human</span><small>{t.tagline}</small>
-      </p>
+      <div>
+        <p className="footer-brand">
+          <BrandMark size={22} className="footer-mark" /><span translate="no">Lean4Human</span><small>{t.tagline}</small>
+        </p>
+        {page !== 'about' && contacts}
+      </div>
       <nav className="footer-links" aria-label={t.footerNav}>
-        <a aria-current={page === 'about' ? 'page' : undefined} href={pageHref(locale, 'about')}>{t.about}</a>
-        <a href={pageHref(locale, 'story')}>{t.story}</a>
-        <a href={pageHref(locale, 'problems')}>{t.problems}</a>
-        <a href={pageHref(locale, 'papers')}>{t.papers}</a>
-        <a href={pageHref(locale, 'leaderboard')}>{t.leaderboard}</a>
-        <a href={contributionTermsHref(locale)}>{t.contributionTerms}</a>
-        <a href={transparencyHref(location.hostname)} target="_blank" rel="noreferrer">{t.transparency} <ArrowUpRight size={12} aria-hidden="true" /></a>
-        <a href={import.meta.env.VITE_SOURCE_URL} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={12} aria-hidden="true" /></a>
+        <div>
+          {(['about', 'story', 'problems', 'papers', 'leaderboard'] as const).map(id =>
+            <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
+        </div>
+        <div>
+          <a href={contributionTermsHref(locale)}>{t.contributionTerms}</a>
+          <a href={transparencyHref(location.hostname)} target="_blank" rel="noreferrer" aria-describedby="new-tab">
+            {t.transparency} <ArrowUpRight size={13} aria-hidden="true" />
+          </a>
+          <a href={import.meta.env.VITE_SOURCE_URL} target="_blank" rel="noreferrer" aria-describedby="new-tab">
+            {t.source} <ArrowUpRight size={13} aria-hidden="true" />
+          </a>
+        </div>
       </nav>
     </footer>
     {portal && (account.session || account.error) && <Assistant portal={portal}
