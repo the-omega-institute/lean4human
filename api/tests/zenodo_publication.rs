@@ -162,7 +162,6 @@ async fn bad_edition_or_doi_never_leaves_the_process() {
         let mut bad = w.clone();
         *bad.pointer_mut(path).unwrap() = val;
         assert!(!verify_with(&bad, DOI, async |_| panic!("unexpected request")).await);
-        assert!(!unique_with(&bad, async |_| panic!("unexpected search")).await);
     }
 }
 
@@ -281,91 +280,11 @@ async fn hashes_lengths_and_http_failures_stop_without_retry() {
     assert!(!verify_with(&w, DOI, async |_| None).await);
 }
 
-#[tokio::test]
-async fn empty_search_requires_both_terms_complete_count_and_no_hits() {
-    let mut w = work();
-    w["title"] = json!("A \"quoted\" \\ sample &size=9");
-    for (hits, want) in [
-        (json!({"hits":[],"total":0}), true),
-        (json!({"hits":[],"total":{"relation":"eq","value":0}}), true),
-        (
-            json!({"hits":[],"total":{"relation":"gte","value":0}}),
-            false,
-        ),
-        (json!({"hits":[],"total":1}), false),
-        (json!({"hits":[{}],"total":0}), false),
-        (json!({"hits":[{}],"total":1}), false),
-        (json!({"total":0}), false),
-        (json!({"hits":[]}), false),
-    ] {
-        let calls = RefCell::new(0);
-        let ok = unique_with(&w, async |req| {
-            *calls.borrow_mut() += 1;
-            request_is_public(&req, RDM);
-            let (base, _) = req.url().as_str().split_once('?').unwrap();
-            assert_eq!(base, RECORDS);
-            let q: Vec<_> = req.url().query_pairs().collect();
-            assert_eq!(q.len(), 3);
-            assert_eq!(q[0].0, "q");
-            assert_eq!(
-                q[0].1,
-                format!(
-                    r#""{}" OR "A \"quoted\" \\ sample &size=9""#,
-                    w["work"].as_str().unwrap()
-                )
-            );
-            assert_eq!(q[1], ("all_versions".into(), "true".into()));
-            assert_eq!(q[2], ("size".into(), "1".into()));
-            Some(response(200, json!({"hits":hits}).to_string().into_bytes()))
-        })
-        .await;
-        assert_eq!(ok, want);
-        assert_eq!(*calls.borrow(), 1);
-    }
-    for body in [
-        "not json",
-        r#"{"timed_out":true,"hits":{"hits":[],"total":0}}"#,
-        r#"{"hits":{"hits":[],"total":2,"total":0}}"#,
-    ] {
-        assert!(!unique_with(&w, async |_| Some(response(200, body.as_bytes().to_vec()))).await);
-    }
-    assert!(!unique_with(&w, async |_| None).await);
-    assert!(
-        !unique_with(&w, async |_| Some(response(
-            302,
-            br#"{"hits":{"hits":[],"total":0}}"#.to_vec()
-        )))
-        .await
-    );
-}
-
 #[test]
-fn both_public_futures_can_be_sent_to_the_host_runtime() {
+fn public_verification_can_be_sent_to_the_host_runtime() {
     fn assert_send(_: impl Send) {}
     let w = work();
-    assert_send(unique(&w));
     assert_send(verified(&w, DOI));
-}
-
-#[tokio::test]
-async fn incomplete_results_are_not_unique() {
-    for mut problem in [
-        json!({"_shards":{"failed":1}}),
-        json!({"links":{"next":"https://example.invalid/more"}}),
-        json!({"errors":[{"field":"q","messages":["partial query"]}]}),
-        json!({"error":"query ignored"}),
-        json!({"status":400}),
-    ] {
-        problem["hits"] = json!({"hits":[],"total":0});
-        assert!(
-            !unique_with(&work(), async |_| Some(response(
-                200,
-                problem.to_string().into_bytes()
-            )))
-            .await,
-            "{problem}"
-        );
-    }
 }
 
 #[tokio::test]

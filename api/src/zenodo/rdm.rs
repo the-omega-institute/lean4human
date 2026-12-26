@@ -143,7 +143,7 @@ const STEPS: [&str; 7] = [
 const KIND: &str = "lean4human.rdm-joint.v1";
 
 /// The caller owns version-specific consent, OAuth account binding, exclusion,
-/// duplicate discovery and subsequent public DataCite and artifact verification.
+/// subsequent public DataCite and artifact verification.
 /// A published DOI is obtained only from the original, published RDM record.
 // verus-boundary 700a66c6082e69c04680d20cb90396bf0b5d1ca2ec71dbd3ae92482423fcd4a5 Construct the blocking fixed-origin client for one OAuth grant and pass the host checkpoint adapter to run.
 pub fn deposit(

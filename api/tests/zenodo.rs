@@ -14,6 +14,10 @@ async fn platform_only_no_browser_authorization() {
         assert!(paths.get("/api/auth/zenodo/callback").is_none());
         assert!(paths["/api/v1/account/zenodo-submissions"]["post"].is_object());
         assert!(paths["/api/v1/account/zenodo-submissions"]["get"].is_object());
+        assert_eq!(
+            spec["components"]["schemas"]["Editions"]["properties"]["papers"]["type"],
+            "array"
+        );
     }
 }
 
@@ -108,11 +112,13 @@ async fn reject_self_approval_cross_site_and_missing_credit() {
     let mut r = valid.clone();
     r.approval.work["authorize_zenodo"] = json!(false);
     assert!(r.validate(&a).is_err());
-    for k in ["first_github_id", "prior_publication_checked"] {
-        let mut r = valid.clone();
-        r.approval.work.as_object_mut().unwrap().remove(k);
-        assert!(r.validate(&a).is_err());
-    }
+    let mut r = valid.clone();
+    r.approval
+        .work
+        .as_object_mut()
+        .unwrap()
+        .remove("first_github_id");
+    assert!(r.validate(&a).is_err());
     let unconfigured = Application::new(defaults(), &settings()).await.unwrap();
     assert!(valid.validate(&unconfigured).is_err());
 }
@@ -271,6 +277,9 @@ fn agent_edition(seed: u8) -> Receipt {
         .as_object_mut()
         .unwrap()
         .remove("company_approval");
+    work.as_object_mut()
+        .unwrap()
+        .remove("prior_publication_checked");
     let mut receipt = Receipt::agent(ORIGIN, account, Approval { evidence, work }).unwrap();
     receipt.approval.uploader = uploader;
     receipt
@@ -324,7 +333,6 @@ async fn standing_authority_is_server_bound_and_does_not_supply_rights() {
         ("/authorship/joint_policy", json!("unknown")),
         ("/authorize_publication", json!(false)),
         ("/authorize_zenodo", json!(false)),
-        ("/prior_publication_checked", json!(false)),
     ] {
         let mut bad = r.clone();
         *bad.approval.work.pointer_mut(path).unwrap() = value;

@@ -1,8 +1,7 @@
-//! Anonymous readback only. Search cannot replace the durable per-work claim.
+//! Anonymous readback of the specific publication returned by Zenodo.
 //! A failed post-publication check must never cause another deposit.
 use super::rdm;
 use reqwest::{header, Client, Method, Request, Response, Url};
-use serde::Deserialize;
 use serde_json::Value;
 use std::{future::Future, time::Duration};
 
@@ -238,85 +237,6 @@ async fn verify_with<F: Future<Output = Option<Response>>>(
 pub(super) async fn verified(work: &Value, doi: &str) -> bool {
     let Some(client) = client() else { return false };
     verify_with(work, doi, |req| {
-        let client = &client;
-        async move { client.execute(req).await.ok() }
-    })
-    .await
-}
-
-#[derive(Deserialize)]
-struct Search {
-    hits: Hits,
-    error: Option<serde::de::IgnoredAny>,
-    errors: Option<Vec<serde::de::IgnoredAny>>,
-    status: Option<u16>,
-    links: Option<Links>,
-    #[serde(default)]
-    timed_out: bool,
-    #[serde(rename = "_shards")]
-    shards: Option<Shards>,
-}
-#[derive(Deserialize)]
-struct Links {
-    next: Option<serde::de::IgnoredAny>,
-}
-#[derive(Deserialize)]
-struct Shards {
-    failed: u64,
-}
-#[derive(Deserialize)]
-struct Hits {
-    hits: Vec<serde::de::IgnoredAny>,
-    total: Count,
-}
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Count {
-    Exact(u64),
-    Estimate { value: u64, relation: String },
-}
-
-// verus-boundary 20bf137d026fe2cc9652d724fc1c76b7ce02597d218e49662a4f1433f12f89bf Map the search status, pagination links, shard failures and exact hit count to the preflight decision.
-fn empty_search(s: Search) -> bool {
-    !s.timed_out
-        && s.error.is_none()
-        && s.errors.is_none_or(|errors| errors.is_empty())
-        && s.status.is_none_or(|status| status == 200)
-        && s.links.is_none_or(|links| links.next.is_none())
-        && s.shards.is_none_or(|shards| shards.failed == 0)
-        && s.hits.hits.is_empty()
-        && match s.hits.total {
-            Count::Exact(n) => n == 0,
-            Count::Estimate { value, relation } => value == 0 && relation == "eq",
-        }
-}
-
-// verus-boundary 895fea00d2908c6060498dd3e2a9fe446bdc837d164afd4df20582b0f98c25bf Encode two quoted search phrases as one all-versions Zenodo query and read its bounded result.
-async fn unique_with<F: Future<Output = Option<Response>>>(
-    work: &Value,
-    send: impl Fn(Request) -> F,
-) -> bool {
-    let (Some(key), Some(title)) = (work["work"].as_str(), work["title"].as_str()) else {
-        return false;
-    };
-    if draft(work).is_none() || title.chars().any(char::is_control) {
-        return false;
-    }
-    let title = title.replace('\\', "\\\\").replace('"', "\\\"");
-    let Ok(mut url) = Url::parse(RECORDS) else {
-        return false;
-    };
-    url.query_pairs_mut()
-        .append_pair("q", &format!(r#""{key}" OR "{title}""#))
-        .append_pair("all_versions", "true")
-        .append_pair("size", "1");
-    read(&send, url, RDM).await.is_some_and(empty_search)
-}
-
-// verus-boundary 591c9c309a97d10d244b133d2ef73b18aead68cf0ef7da6c80c2143addd083c0 Check public duplicate evidence before first submission and stop on any search or client failure.
-pub(super) async fn unique(work: &Value) -> bool {
-    let Some(client) = client() else { return false };
-    unique_with(work, |req| {
         let client = &client;
         async move { client.execute(req).await.ok() }
     })

@@ -1,4 +1,4 @@
-//! One journaled operation per work. The compare-and-set before each request
+//! One journaled operation per release. The compare-and-set before each request
 //! serializes writers even if multiple API replicas recover the same batch.
 use super::*;
 use mongodb::{options::IndexOptions, IndexModel};
@@ -6,20 +6,10 @@ use tokio::runtime::Handle;
 
 const JOBS: &str = "zenodoDeposits";
 
-// verus-boundary 0d8f513d5cfbec0efd947941930fb70fef9538c03b919faa88bab086b491c144 Establish unique release and original-file identities and indexes for private account and queue reads before admitting work.
+// verus-boundary 8b66ad0270852ba1ee396799b8c7086f28203aba35d6b165379b26837bee45cc Establish indexes for private account and queue reads before admitting work.
 pub(super) async fn prepare(app: &App) -> Result<()> {
     app.zenodo_indexes
         .get_or_try_init(|| async {
-            let unique = IndexOptions::builder().unique(true).build();
-            app.store
-                .durable_collection(JOBS)
-                .create_indexes(["pdf", "source", "tex"].map(|field| {
-                    IndexModel::builder()
-                        .keys(doc! {(field):1})
-                        .options(unique.clone())
-                        .build()
-                }))
-                .await?;
             let scoped = IndexOptions::builder()
                 .unique(true)
                 .partial_filter_expression(doc! {"platform":true})
@@ -54,9 +44,11 @@ struct Journal {
 }
 
 impl Journal {
-    // verus-boundary 77a720722b015fa765f27cc5a50ac13f62d9ffe52a953f64eec979b567e98be8 Bind the journal and its compare-and-set filter to the exact approved submission and byte descriptors.
+    // verus-boundary 98154c4856bb23305ba28496bb275897c5110994d7c54a399592ffa0820ffdcf Bind the journal and its compare-and-set filter to the exact approved submission and byte descriptors.
     async fn load(app: &App, b: &Submission, id: &str, w: &Value) -> Result<Self> {
-        let selector = doc! {"_id":w["work"].as_str().ok_or(INVALID)?,"edition":id,"batch":&b.id,
+        let work = w["work"].as_str().ok_or(INVALID)?;
+        let commit = w["commit"].as_str().ok_or(INVALID)?;
+        let mut selector = doc! {"_id":{"$in":[format!("{work}:{commit}"),work]},"edition":id,"batch":&b.id,
         "origin":&b.origin,"account":&b.account,"uploader":&b.uploader,
         "problem":w["problem"].as_str().ok_or(INVALID)?,"commit":w["commit"].as_str().ok_or(INVALID)?,
         "repository":w["repository"].as_str().ok_or(INVALID)?,"repoId":w["repository_id"].as_str().ok_or(INVALID)?,
@@ -69,8 +61,12 @@ impl Journal {
             .find_one(selector.clone())
             .await?;
         let (revision, previous) = match job {
-            None => (0, None),
+            None => {
+                selector.insert("_id", format!("{work}:{commit}"));
+                (0, None)
+            }
             Some(row) => {
+                selector.insert("_id", row.get_str("_id").map_err(|_| CONFLICT)?);
                 let job: Value = serde_json::from_str(row.get_str("job").map_err(|_| CONFLICT)?)
                     .map_err(|_| CONFLICT)?;
                 (row.get_i64("revision").map_err(|_| CONFLICT)?, Some(job))
@@ -85,7 +81,7 @@ impl Journal {
         })
     }
 
-    // verus-boundary 4e704091e6561e43dc853efccb9190d2270cd63b2d660d80d44d3d80b074bf1c Serialize the engine checkpoint as JSON and commit the exact revision using majority journaled MongoDB writes.
+    // verus-boundary 020e4058ec1e955f035f775cd87cdd8b1bb5f0dfcc34923c29da0a8d2a0e0a5a Serialize the engine checkpoint as JSON and commit the exact revision using majority journaled MongoDB writes.
     fn persist(&mut self, job: &Value, create: bool) -> rdm::Result<()> {
         let collection = self.app.store.durable_collection(JOBS);
         let next = self
@@ -113,9 +109,7 @@ impl Journal {
                 Ok(())
             }
             Ok(false) => Err(rdm::Error::Conflict("journal moved")),
-            Err(e) if store::duplicate_key(&e) => {
-                Err(rdm::Error::Conflict("existing work or file"))
-            }
+            Err(e) if store::duplicate_key(&e) => Err(rdm::Error::Conflict("existing release")),
             Err(_) => Err(rdm::Error::Dependency("journal unavailable")),
         }
     }
@@ -129,7 +123,7 @@ impl rdm::Checkpoints for Journal {
         }
         Ok(self.previous.clone())
     }
-    // verus-boundary 8399d3f1e7c8bcc3893b1b9dfb82f6d3379f675d646ebe61a585b3c4000f5983 Insert the first immutable identity, relying on the unique work and file indexes for exclusion.
+    // verus-boundary 8399d3f1e7c8bcc3893b1b9dfb82f6d3379f675d646ebe61a585b3c4000f5983 Insert the first immutable identity, relying on the release key for exclusion.
     fn create(&mut self, job: &Value) -> rdm::Result<()> {
         self.persist(job, true)
     }
@@ -139,7 +133,7 @@ impl rdm::Checkpoints for Journal {
     }
 }
 
-// verus-boundary e16a6406866ea028d0da07dea15e2ca5a9c03492cf23a33102ee6cdd110cd0f4 Read only a verified direct DOI whose provider ID and original release still match the public page.
+// verus-boundary 14ec074a7d8e3ae7df243cff835369ed3e832dc0b15b4718b81fcfc0bf7f667e Read only a verified direct DOI whose provider ID and original release still match the public page.
 pub(crate) async fn readback(
     app: &App,
     origin: &proofs::PaperOrigin<'_>,
@@ -152,7 +146,7 @@ pub(crate) async fn readback(
     };
     let Ok(site) = site(app) else { return Ok(None) };
     let Some(row)=app.store.durable_collection(JOBS).find_one(doc!{
-        "_id":work,"origin":site,"problem":origin.problem,"repository":origin.repository,"repoId":origin.id.to_string(),
+        "_id":{"$in":[format!("{work}:{}",origin.commit),work]},"origin":site,"problem":origin.problem,"repository":origin.repository,"repoId":origin.id.to_string(),
         "target":origin.target,"first":first,"proof":origin.proof,"commit":origin.commit,
         "tex":origin.tex,"pdf":pdf,"source":source,"verified":{"$exists":true}
     }).await? else{return Ok(None)};
@@ -202,7 +196,7 @@ pub(super) enum Outcome {
     Verified(String),
 }
 
-// verus-boundary 2c3f95ce9c06b84678dc7377d472424bf12d9e650d6b9a64d58dcd6277e9cb07 Resolve approved originals, reconcile the one durable operation, then persist a public citation only after complete verification.
+// verus-boundary 0d3ed65cfa8b8f7e5e79a396225cbe7fcbfa382b2d9960f7d84db88f98757130 Resolve approved originals, reconcile the one durable operation, then persist a public citation only after complete verification.
 pub(super) async fn publish(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
     let (r, enabled) = receipt(app, id, &b.account).await?;
     if !enabled || r.approval.uploader != b.uploader {
@@ -214,11 +208,6 @@ pub(super) async fn publish(app: &App, b: &Submission, id: &str) -> Result<Outco
     let mut journal = Journal::load(app, b, id, w).await?;
     let selector = journal.selector.clone();
     let previous = journal.previous.as_ref();
-    if previous.is_none_or(|j| j["cursor"] == 0 && j["phase"] != "uncertain")
-        && !publication::unique(w).await
-    {
-        return Ok(Outcome::Stop("blocked"));
-    }
     let (doi, revision) = if let Some(done) = previous.filter(|j| j["phase"] == "published") {
         let doi = done["doi"].as_str().ok_or(CONFLICT)?;
         let record = done["deposit_id"]

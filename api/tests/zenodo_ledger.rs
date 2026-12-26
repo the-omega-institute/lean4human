@@ -76,14 +76,18 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
         server.counts()
     );
     assert_eq!(server.counts(), (7, 12));
-    let duplicate = approved(2);
-    let j = Journal::load(&a, &batch, &duplicate.id(), &duplicate.approval.work)
+    // Another released commit is independent even when the test files match.
+    let mut next = approved(1);
+    next.approval.work["commit"] = json!("a".repeat(40));
+    let j = Journal::load(&a, &batch, &next.id(), &next.approval.work)
         .await
         .unwrap();
+    let second = LostPublish::default();
     assert!(matches!(
-        attempt(j, duplicate.approval.work, server.clone()).await,
-        Err(rdm::Error::Conflict(_))
+        attempt(j, next.approval.work, second.clone()).await,
+        Err(rdm::Error::Uncertain(_))
     ));
+    assert_eq!(second.counts(), (7, 11));
     assert_eq!(server.counts(), (7, 12));
     tokio::task::spawn_blocking(move || {
         assert!(matches!(

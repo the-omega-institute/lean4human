@@ -630,7 +630,7 @@ async fn public_downloads_require_the_original_receipt_and_preserve_its_attribut
         .insert_one(doc! {"githubId":"456","issuer":"https://issuer.test","subject":"ada"})
         .await
         .unwrap();
-    assert!(current(&app, &work, &owner).await.is_err());
+    current(&app, &work, &owner).await.unwrap();
     problems
         .update_one(
             doc! {"problemId":NAME},
@@ -640,7 +640,6 @@ async fn public_downloads_require_the_original_receipt_and_preserve_its_attribut
         .unwrap();
     current(&app, &work, &owner).await.unwrap();
     assert!(current(&app, &work, &other).await.is_err());
-    register_joint(&app, &data, &db).await;
     work["first_github_id"] = json!("457");
     assert!(current(&app, &work, &owner).await.is_err());
     work["first_github_id"] = json!("456");
@@ -652,8 +651,17 @@ async fn public_downloads_require_the_original_receipt_and_preserve_its_attribut
             )
             .await
             .unwrap();
-        assert!(current(&app, &work, &owner).await.is_err());
+        current(&app, &work, &owner).await.unwrap();
     }
+    problems
+        .update_one(
+            doc! {"problemId":NAME},
+            doc! {"$set":{"tags":[{"category":"form","key":"written-result"}]}},
+        )
+        .await
+        .unwrap();
+    register_joint(&app, &data, &db).await;
+    assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 1);
     records
         .update_one(
             doc! {"_id":receipt},
@@ -712,7 +720,7 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
             "proof_sha":LATER,"commit":MERGE,"tex_sha256":hash(TEX),"first_github_id":"456",
             "work":format!("lean4human-{}",hash(NAME.as_bytes())),"current_version":1,"doi":null,
             "title":"Synthetic fixture","published_on":"2099-02-03T00:00:00Z","abstract_text":"Test",
-            "license":"CC-BY-4.0","prior_publication_checked":true,"authorize_publication":true,"authorize_zenodo":true,
+            "license":"CC-BY-4.0","authorize_publication":true,"authorize_zenodo":true,
             "pdf":{"sha256":hash(&f.pdf),"bytes":f.pdf.len()},"source":{"sha256":hash(&f.source),"bytes":f.source.len()},
             "authors":[{"name":"Ada Example"},{"name":"The Omega Institute","affiliation":"A project of ChronoAI Pte. Ltd., Singapore"}],
             "authorship":{"track":"joint","authors_approved":true,"ai_use":"Test solver and verification","corresponding_author":0,
@@ -773,17 +781,46 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
         "chronoai-lean4human-agent-joint-v1"
     );
     assert!(!byline.contains_key("company_approval"));
+    // The authorized release is enough. No prior-publication assertion or
+    // separate approval request is needed, including for a known proof.
+    let publish = "/api/v1/account/zenodo-submissions";
+    let batch = json!({"papers":[request.clone()]});
+    expect(app, Method::POST, publish, &user("eve"), batch.clone(), 404).await;
+    expect(
+        app,
+        Method::POST,
+        publish,
+        &user("ada"),
+        json!({"papers":[request.clone()],"editions":[id]}),
+        400,
+    )
+    .await;
+    let queued = expect(app, Method::POST, publish, &user("ada"), batch.clone(), 200).await;
+    assert_eq!(queued["editions"], json!([id]));
+    assert!(crate::auth::valid_state(queued["batch"].as_str().unwrap()));
+    assert_eq!(
+        queued,
+        expect(app, Method::POST, publish, &user("ada"), batch.clone(), 200).await
+    );
+    let queue = db.collection::<Document>("zenodoSubmissions");
+    assert_eq!(queue.count_documents(doc! {}).await.unwrap(), 1);
+    assert_eq!(
+        queue
+            .count_documents(doc! {"queued":true,"editions":[id]})
+            .await
+            .unwrap(),
+        1
+    );
     let stop = format!("{path}/withdraw");
     expect(app, Method::POST, &stop, &user("eve"), first.clone(), 404).await;
     expect(app, Method::POST, &stop, &user("ada"), first, 200).await;
     expect(app, Method::POST, path, &user("ada"), request, 409).await;
-    for c in ["zenodoSubmissions", "zenodoDeposits"] {
-        assert_eq!(
-            db.collection::<Document>(c)
-                .count_documents(doc! {})
-                .await
-                .unwrap(),
-            0
-        );
-    }
+    expect(app, Method::POST, publish, &user("ada"), batch, 409).await;
+    assert_eq!(
+        db.collection::<Document>("zenodoDeposits")
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
 }

@@ -991,3 +991,13 @@ pub fn zenodo_edition(
 ) -> bool {
     authority && account && evidence && publication && deposit && byline
 }
+
+/// A submission either carries the releases themselves or existing receipt IDs.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == ((papers > 0 && papers <= 100 && editions == 0)
+        || (editions > 0 && editions <= 100 && papers == 0)),
+))]
+pub fn zenodo_inputs(papers: usize, editions: usize) -> bool {
+    (papers > 0 && papers <= 100 && editions == 0)
+        || (editions > 0 && editions <= 100 && papers == 0)
+}

@@ -574,15 +574,12 @@ async fn verified(app: &App, problem: &str, requested: Option<&str>) -> Result<(
     Ok((topic, paper))
 }
 
-// verus-boundary e7141c54b52ada0a2f4decb0bb2cf2c8dad6f13d65bad35d882d0d7d58e92ec0 Match the accepted solution, source form and literature roles in the same registered problem before any deposit.
+// verus-boundary 054866ee767900c491f274a2e67f94fbac7aee946083d6899c8e7d42e2564204 Bind publication to the accepted proof and its account. Literature roles describe the paper, not access.
 pub(crate) async fn current(app: &App, work: &Value, account: &str) -> Result<()> {
-    use crate::catalog_policy::portal::{excluded_solution_roles, SourceForm, SourceFormSelection};
     let problem = work["problem"].as_str().ok_or(MISSING)?;
     let mut filter = published_evidence();
     filter.extend(problem_identifier_filter(problem).ok_or(MISSING)?);
-    let (proof, solution) = excluded_solution_roles(true).ok_or(MISSING)?;
     filter.extend(doc! {
-        "references.role":{"$nin":[proof,solution]}, "tagMigrationError":{"$exists":false},
         "repository.id":work["repository_id"].as_str().ok_or(MISSING)?,
         "target.digest":work["target_sha256"].as_str().ok_or(MISSING)?,
         "acceptedSolution.mergeSha":work["first_merge"].as_str().ok_or(MISSING)?,
@@ -590,20 +587,8 @@ pub(crate) async fn current(app: &App, work: &Value, account: &str) -> Result<()
     let row = app.public_problems.evidence_collection(&app.store).await?
         .aggregate([doc! {"$match":filter}, proofs::with_accepted_solution(),
             doc! {"$match":{"acceptedSolutionReceipt.proofSha":work["proof_sha"].as_str().ok_or(MISSING)?}},
-            doc! {"$project":{"tags":1,"author":{"$arrayElemAt":["$acceptedSolutionReceipt.author.githubId",0]}}}])
+            doc! {"$project":{"author":{"$arrayElemAt":["$acceptedSolutionReceipt.author.githubId",0]}}}])
         .collation(catalog_collation()).max_time(MAX_TIME).await?.try_next().await?.ok_or(MISSING)?;
-    let tags = row.get_array("tags").map_err(|_| MISSING)?;
-    let forms = tags
-        .iter()
-        .filter_map(|t| t.as_document())
-        .filter(|d| d.get_str("category").ok() == Some("form"))
-        .map(|d| d.get_str("key").unwrap_or(""));
-    if !matches!(
-        crate::tags::source_forms(forms),
-        SourceFormSelection::One(SourceForm::Conjecture | SourceForm::OpenQuestion)
-    ) {
-        return Err(MISSING);
-    }
     let author = row.get_str("author").map_err(|_| MISSING)?;
     if !github::valid_id(author) || work["first_github_id"] != author {
         return Err(MISSING);
