@@ -1,11 +1,24 @@
 //! Bind independent inventory audits to the same source and Lean bytes consumed
 //! by the Problem publication pipeline.
 use super::*;
+use crate::provisioning::ReviewInputError;
 use mathesis_proof_harness::paper::source_review;
 use ring::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
 
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_paper_source_review");
 const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "stale_paper_source_review");
+
+// verus-boundary 89c32fc20ef8b96a938d1911fb7ea1d44a9af863171dd2c3acb82ce49cb25c38 Serializes the real Lean input and maps the checked proposal error into an inventory pointer.
+pub(crate) fn validate_author(
+    publication: &Content,
+    proposal: &Value,
+    quote: &str,
+    prefix: &str,
+) -> std::result::Result<(), JsonError> {
+    let lean = provisioning::lean_input(publication.lean_input_kind, &publication.lean_statement);
+    provisioning::validate_review_proposal(proposal, &lean, quote)
+        .map_err(|error| error.at(prefix).into())
+}
 
 // verus-boundary 22e121c4a596731c0df37d25c5943e90f7b33236e70f6614f3d0f1ecdbcf1400 Extracts a borrowed string from the MongoDB review document and maps its type error.
 fn field<'a>(doc: &'a Document, key: &str) -> Result<&'a str> {
@@ -110,19 +123,19 @@ impl Materials {
         })
     }
 
-    // verus-boundary b51e8a0d1f858f7b5413bed4f5c5acb91b5b39042aab6628c3aa5667f9748c14 Checks same_review_digests then invokes the Mathesis harness on the hydrated proposal and independent audit.
+    // verus-boundary 2fc8e2bd2dcf1be5c32e5c365b3bebdf8bae90600168b52c6c113bbd86611456 Checks same_review_digests then invokes the Mathesis harness on the hydrated proposal and independent audit.
     fn check(
         &self,
         reviewer: &str,
         source: Option<&str>,
         target: Option<&str>,
         audit: Option<&Value>,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), ReviewInputError> {
         if !crate::repository_policy::same_review_digests(
             source == self.expected["source"]["sha256"].as_str(),
             target == self.expected["target_digest"].as_str(),
         ) {
-            return Err(CHANGED);
+            return Err(CHANGED.into());
         }
         let target_digest = target.ok_or(INVALID)?.to_owned();
         let profile = source_review::preparation_profile("mathlib").map_err(|_| BAD_DATA)?;
@@ -147,8 +160,8 @@ impl Materials {
             &profile["environment"],
             &repository,
             &self.lean,
-        )
-        .map_err(|error| error.code)?;
+            &self.manuscript,
+        )?;
         source_review::prepare_independent(
             &repository,
             &profile,
@@ -157,7 +170,12 @@ impl Materials {
             &review.audit,
             &self.manuscript,
         )
-        .map_err(|_| INVALID)?;
+        .map_err(|message| ReviewInputError {
+            code: INVALID,
+            path: mathesis_proof_harness::preparation::diagnostic_path(&message)
+                .unwrap_or_default()
+                .to_owned(),
+        })?;
         Ok(())
     }
 }
@@ -174,7 +192,7 @@ pub(crate) fn material(
     )
 }
 
-// verus-boundary ca53641b20778497ecfa676e094309019691615448904bd37120a2eb04de3dcb Reconstructs the round and point materials and invokes their digest and Mathesis check.
+// verus-boundary 8f3b0f734e8f1f22390f37c677612e3490f6216ad902ea6489ec53fa7c4658cd Reconstructs the round and point materials and invokes their digest and Mathesis check.
 pub(crate) fn check(
     round: &Document,
     point: &Document,
@@ -182,11 +200,11 @@ pub(crate) fn check(
     source: Option<&str>,
     target: Option<&str>,
     audit: Option<&Value>,
-) -> Result<()> {
+) -> std::result::Result<(), ReviewInputError> {
     Materials::new(round, point, None)?.check(reviewer, source, target, audit)
 }
 
-// verus-boundary e9b93f80e08cb604fe4b5e4ef5bdf6b6c7645ac4d12988ceb1a683be93d21a57 Reads votes and assignments from BSON and applies independent_receipt, accepted_paper_check and complete_receipts before returning evidence.
+// verus-boundary c7b549f92bd4c70e583941f7b3763efaf685064c8960a472ef7987543633b656 Reads votes and assignments from BSON and applies independent_receipt, accepted_paper_check and complete_receipts before returning evidence.
 pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document> {
     let m = Materials::new(round, point, None)?;
     let owner = field(round, "owner")?;
@@ -238,7 +256,8 @@ pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document
             check.get_str("sourceDigest").ok(),
             check.get_str("targetDigest").ok(),
             Some(&value),
-        )?;
+        )
+        .map_err(|error| error.code)?;
         receipts.push(
             doc! {"reviewerKey":signer,"assignmentId":field(vote,"id")?,"audit":audit.clone()},
         );
