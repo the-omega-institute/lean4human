@@ -17,11 +17,13 @@ pub(crate) use ledger::readback;
 
 const EDITIONS: &str = "zenodoEditions";
 const BATCHES: &str = "zenodoSubmissions";
+// The standing mandate is an explicit policy revision, never a person's signature.
+const JOINT_POLICY: &str = "chronoai-lean4human-agent-joint-v1";
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "zenodo_submission_changed");
 const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "zenodo_unavailable");
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_zenodo_edition");
 
-// verus-boundary 895ceb7ac69d576e2e2f2c739257eeac30f1ff3d78e6211bb80129c581919def Attach the account and independent representative endpoints without a browser authorization route.
+// verus-boundary 895ceb7ac69d576e2e2f2c739257eeac30f1ff3d78e6211bb80129c581919def Attach the participant edition and submission endpoints without a browser authorization route.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -36,13 +38,17 @@ pub(crate) fn routes() -> Router<App> {
 #[derive(Deserialize, Serialize, ToSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Approval {
-    /// Issuer-scoped Lean4Human account key of the original submitter.
-    account: String,
-    /// Approved platform uploader, a canonical decimal Zenodo user ID.
-    uploader: String,
-    /// Digest of the rights, priority and authorship evidence retained by the representative.
+    /// SHA-256 of the private rights, authorship and priority evidence.
     evidence: String,
-    /// Frozen public metadata, provenance and byte descriptors, never file URLs or credentials.
+    /// Frozen edition with actual contributions. The server supplies the joint policy.
+    work: Value,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct BoundApproval {
+    account: String,
+    uploader: String,
+    evidence: String,
     work: Value,
 }
 #[derive(Deserialize, ToSchema)]
@@ -64,18 +70,71 @@ pub(crate) struct Batch {
 #[derive(Serialize, Deserialize, Clone)]
 struct Receipt {
     origin: String,
-    representative: String,
-    approval: Approval,
+    // Preserve the digest and withdrawal authority of previously registered records.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    representative: Option<String>,
+    approval: BoundApproval,
 }
 
 impl Receipt {
-    // verus-boundary 39be25acf1f98cdb1e0fb9c575cf97d248fe61f2a1ee017cce6849c23864286c Canonicalize the registered representative, site and complete authorization before hashing the private receipt.
+    // verus-boundary 92be51f7e2584284f8f928fba11cbcc85fedd3bb43e407dd4b20cddc9777620d Freeze the authenticated participant and insert only the site's joint policy into the supplied authorship object.
+    fn agent(origin: &str, account: String, input: Approval) -> Result<Self> {
+        let Approval { evidence, mut work } = input;
+        let byline = work
+            .get_mut("authorship")
+            .and_then(Value::as_object_mut)
+            .ok_or(INVALID)?;
+        if byline.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "track"
+                    | "authors_approved"
+                    | "contributions"
+                    | "corresponding_author"
+                    | "ai_use"
+                    | "project"
+                    | "company"
+                    | "platform"
+            )
+        }) || byline
+            .get("project")
+            .is_some_and(|v| v != "The Omega Institute")
+            || byline
+                .get("company")
+                .is_some_and(|v| v != "ChronoAI Pte. Ltd.")
+            || byline.get("platform").is_some_and(|v| v != "Lean4Human")
+        {
+            return Err(INVALID);
+        }
+        byline.insert("joint_policy".into(), json!(JOINT_POLICY));
+        Ok(Self {
+            origin: origin.into(),
+            representative: None,
+            approval: BoundApproval {
+                account,
+                uploader: String::new(),
+                evidence,
+                work,
+            },
+        })
+    }
+
+    // verus-boundary 39be25acf1f98cdb1e0fb9c575cf97d248fe61f2a1ee017cce6849c23864286c Canonicalize the site, version and authority before hashing the private receipt.
     fn id(&self) -> String {
         rdm::digest(&json!(self))
     }
 
-    // verus-boundary 7f2ffbbaf0edc684080aceb115305af36bd775b82d6fb69373852596a89ec9e9 Decode the public JSON byline, approved material and site-specific root repository for the verified release.
+    // verus-boundary d6ad7cb2924535f1120414bc18b3d3032a121a3424445f707b359da0a73511c4 Check the pinned platform owner at acceptance and before the worker writes.
     fn validate(&self, app: &App) -> Result<()> {
+        let id = &self.approval.uploader;
+        if !proofs::evidence_id(proofs::EvidenceId::Public(id.parse::<u64>().is_ok()), id) {
+            return Err(INVALID);
+        }
+        self.validate_material(app)
+    }
+
+    // verus-boundary 78b320c8bbb62df31b36ac4aa3e516bf5831572c9868427033d1b7f712647391 Decode the byline and apply zenodo_joint_authority and zenodo_edition before any grant lookup.
+    fn validate_material(&self, app: &App) -> Result<()> {
         let a = &self.approval;
         let w = &a.work;
         let problem = w["problem"].as_str().ok_or(INVALID)?;
@@ -84,15 +143,25 @@ impl Receipt {
             "https://just-for-staging.lean4human.org" => "lean4human-staging",
             _ => return Err(DENIED),
         };
-        if !policy::zenodo_representative(
-            app.zenodo_representatives.contains(&self.representative),
-            self.representative != a.account,
-            auth::valid_state(&a.account),
-            proofs::evidence_id(proofs::EvidenceId::Digest, &a.evidence),
-            w["authorize_publication"] == true,
-            w["authorize_zenodo"] == true,
-            proofs::staging_byline(w),
-        ) {
+        let rep = self.representative.as_ref();
+        let standing = w["authorship"].get("joint_policy");
+        if self.origin != site(app)?
+            || !policy::zenodo_edition(
+                policy::zenodo_joint_authority(
+                    rep.is_some(),
+                    rep.is_some_and(|id| app.zenodo_representatives.contains(id))
+                        && standing.is_none(),
+                    rep.is_some_and(|id| id != &a.account),
+                    standing.is_some_and(|v| v == JOINT_POLICY)
+                        && w["authorship"].get("company_approval").is_none(),
+                ),
+                auth::valid_state(&a.account),
+                proofs::evidence_id(proofs::EvidenceId::Digest, &a.evidence),
+                w["authorize_publication"] == true,
+                w["authorize_zenodo"] == true,
+                proofs::staging_byline(w),
+            )
+        {
             return Err(DENIED);
         }
         if !crate::problem_ids::valid(problem)
@@ -132,10 +201,6 @@ impl Receipt {
                     )
                 })
             })
-            || !proofs::evidence_id(
-                proofs::EvidenceId::Public(a.uploader.parse::<u64>().is_ok()),
-                &a.uploader,
-            )
             || w["commit"]
                 .as_str()
                 .is_none_or(|v| v.len() != 40 || !proofs::sha(v))
@@ -201,28 +266,19 @@ async fn participant(app: &App, h: &HeaderMap) -> Result<String> {
     Ok(auth::account_key(&issuer, &subject))
 }
 
-/// Record an independently authorized joint edition. Only the designated company representative can attest it.
+/// Register the solver's joint edition under the standing Agent byline policy.
 #[utoipa::path(post,path="/api/v1/account/zenodo-editions",operation_id="approveZenodoEdition",
     security(("NyxIDProxy"=[])), request_body=Approval,
-    responses((status=200,description="Private immutable edition digest"),(status=403,description="Representative required"),(status=409,description="Withdrawn or changed")))]
-// verus-boundary 834ebdc94484bdf679b30988afde3a94a77952456bc77abcbf8424e0b7238f0e Authenticate the independent representative, verify the exact original files and insert one immutable MongoDB approval.
+    responses((status=200,description="Private immutable edition digest"),(status=403,description="Missing rights or incompatible byline"),(status=409,description="Withdrawn or changed"),(status=503,description="Platform uploader unavailable")))]
+// verus-boundary 2e26284ff62878267589e5022bb9e35f6f8e517beb53c94aefc9622a890a99da Authenticate the solver and disclosure, verify the approved release, then bind the OAuth owner in the immutable MongoDB receipt.
 pub(crate) async fn approve(
     State(app): State<App>,
     h: HeaderMap,
     Json(approval): Json<Approval>,
 ) -> Result<Json<Value>> {
-    let representative = participant(&app, &h).await?;
-    let receipt = Receipt {
-        origin: site(&app)?.into(),
-        representative,
-        approval,
-    };
-    receipt.validate(&app)?;
-    let id = receipt.id();
-    let data = bson::serialize_to_document(&receipt).map_err(|_| INVALID)?;
-    if bson::serialize_to_vec(&data).map_err(|_| INVALID)?.len() > 128 * 1024 {
-        return Err(INVALID);
-    }
+    let account = participant(&app, &h).await?;
+    let mut receipt = Receipt::agent(site(&app)?, account, approval)?;
+    receipt.validate_material(&app)?;
     solution_paper::originals(&app, &receipt.approval.work, &receipt.approval.account).await?;
     let w = &receipt.approval.work;
     let field = |k: &str| w[k].as_str().ok_or(INVALID);
@@ -245,6 +301,12 @@ pub(crate) async fn approve(
             .is_some()
     {
         return Err(CONFLICT);
+    }
+    receipt.approval.uploader = grant::owner(&app).await.ok_or(UNAVAILABLE)?;
+    let id = receipt.id();
+    let data = bson::serialize_to_document(&receipt).map_err(|_| INVALID)?;
+    if bson::serialize_to_vec(&data).map_err(|_| INVALID)?.len() > 128 * 1024 {
+        return Err(INVALID);
     }
     let result = app
         .store

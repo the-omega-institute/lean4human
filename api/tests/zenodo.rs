@@ -50,8 +50,8 @@ pub(super) fn approved(seed: u8) -> Receipt {
         json!(["Developed the lemma", "Checked the construction"]);
     Receipt {
         origin: ORIGIN.to_owned(),
-        representative: auth::account_key("https://issuer.test", "representative"),
-        approval: Approval {
+        representative: Some(auth::account_key("https://issuer.test", "representative")),
+        approval: BoundApproval {
             account: auth::account_key("https://issuer.test", "ada"),
             uploader: "77".into(),
             evidence: "d".repeat(64),
@@ -71,7 +71,10 @@ async fn seed_edition(app: &App, r: &Receipt) -> String {
 }
 pub(super) fn env_with_representative(mut env: Settings) -> Settings {
     env.insert("PUBLIC_BASE_URL".into(), ORIGIN.into());
-    env.insert("ZENODO_REPRESENTATIVES".into(), approved(1).representative);
+    env.insert(
+        "ZENODO_REPRESENTATIVES".into(),
+        approved(1).representative.unwrap(),
+    );
     env
 }
 
@@ -83,7 +86,7 @@ async fn reject_self_approval_cross_site_and_missing_credit() {
     let valid = approved(1);
     valid.validate(&a).unwrap();
     let mut r = valid.clone();
-    r.approval.account = r.representative.clone();
+    r.approval.account = r.representative.clone().unwrap();
     assert!(r.validate(&a).is_err());
     let mut r = valid.clone();
     r.approval.work["repository"] = json!("lean4human/Other");
@@ -118,13 +121,14 @@ async fn reject_self_approval_cross_site_and_missing_credit() {
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn two_accounts_cross_replica_scope_and_withdrawal() {
     let (env, db) = mongo_fixture().await;
-    let env = env_with_representative(env);
+    let mut env = env;
+    env.insert("PUBLIC_BASE_URL".into(), ORIGIN.into());
     let a = Application::new(defaults(), &env).await.unwrap();
     let b = Application::new(defaults(), &env).await.unwrap();
-    let one = approved(1);
+    let one = agent_edition(1);
     let owner = one.approval.account.clone();
     let first = seed_edition(&a, &one).await;
-    let second = seed_edition(&a, &approved(2)).await;
+    let second = seed_edition(&a, &agent_edition(2)).await;
     let ids = vec![first.clone(), second.clone()];
     for bad in [
         vec![],
@@ -163,7 +167,7 @@ async fn two_accounts_cross_replica_scope_and_withdrawal() {
     assert!(accept(&a, owner.clone(), vec![first.clone()])
         .await
         .is_err());
-    let third = seed_edition(&b, &approved(3)).await;
+    let third = seed_edition(&b, &agent_edition(3)).await;
     assert!(
         accept(&a, owner.clone(), vec![first.clone(), third.clone()])
             .await
@@ -217,4 +221,113 @@ async fn two_accounts_cross_replica_scope_and_withdrawal() {
     assert!(receipt(&a, &first, &owner).await.is_err());
     assert!(accept(&b, owner, vec![third]).await.is_ok());
     db.drop().await.unwrap();
+}
+#[tokio::test]
+async fn agent_registers_own_edition_without_a_representative() {
+    for path in ["/api/openapi.json", "/api/nyxid/openapi.json"] {
+        let app = Application::new(defaults(), &settings()).await.unwrap();
+        let spec = expect(
+            &app,
+            Method::GET,
+            path,
+            &browser(&app, "ada", None),
+            Value::Null,
+            200,
+        )
+        .await;
+        let schema = &spec["components"]["schemas"]["Approval"];
+        assert!(schema["properties"].get("account").is_none());
+        assert!(schema["properties"].get("uploader").is_none());
+    }
+    let item = approved(1);
+    let mut work = item.approval.work;
+    work["authorship"]
+        .as_object_mut()
+        .unwrap()
+        .remove("company_approval");
+    let input = json!({"evidence":"d".repeat(64),"work":work});
+    assert!(serde_json::from_value::<Approval>(input.clone()).is_ok());
+    for key in [
+        "account",
+        "uploader",
+        "representative",
+        "company_approval",
+        "joint_policy",
+    ] {
+        let mut spoofed = input.clone();
+        spoofed[key] = json!("42");
+        assert!(serde_json::from_value::<Approval>(spoofed).is_err());
+    }
+}
+
+fn agent_edition(seed: u8) -> Receipt {
+    let BoundApproval {
+        account,
+        uploader,
+        evidence,
+        mut work,
+    } = approved(seed).approval;
+    work["authorship"]
+        .as_object_mut()
+        .unwrap()
+        .remove("company_approval");
+    let mut receipt = Receipt::agent(ORIGIN, account, Approval { evidence, work }).unwrap();
+    receipt.approval.uploader = uploader;
+    receipt
+}
+
+#[tokio::test]
+async fn standing_authority_is_server_bound_and_does_not_supply_rights() {
+    let mut env = settings();
+    env.insert("PUBLIC_BASE_URL".into(), ORIGIN.into());
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let r = agent_edition(1);
+    r.validate(&a).unwrap();
+    assert_ne!(r.id(), approved(1).id());
+    assert!(approved(1).validate(&a).is_err());
+    assert!(json!(r).get("representative").is_none());
+    assert!(r.approval.work["authorship"]
+        .get("company_approval")
+        .is_none());
+    let mut other = r.clone();
+    other.origin = "https://lean4human.org".into();
+    assert!(other.validate(&a).is_err());
+    for key in [
+        "company_approval",
+        "joint_policy",
+        "account",
+        "representative",
+        "uploader",
+        "archive_doi",
+    ] {
+        let mut work = r.approval.work.clone();
+        work["authorship"]
+            .as_object_mut()
+            .unwrap()
+            .remove("joint_policy");
+        work["authorship"][key] = json!("a".repeat(40));
+        assert!(Receipt::agent(
+            ORIGIN,
+            r.approval.account.clone(),
+            Approval {
+                work,
+                evidence: r.approval.evidence.clone()
+            }
+        )
+        .is_err());
+    }
+    for (path, value) in [
+        ("/authorship/track", json!("individual")),
+        ("/authorship/authors_approved", json!(false)),
+        ("/authorship/ai_use", json!("")),
+        ("/authorship/contributions/1", json!(" ")),
+        ("/authorship/joint_policy", json!("unknown")),
+        ("/authorize_publication", json!(false)),
+        ("/authorize_zenodo", json!(false)),
+        ("/prior_publication_checked", json!(false)),
+    ] {
+        let mut bad = r.clone();
+        *bad.approval.work.pointer_mut(path).unwrap() = value;
+        assert!(bad.validate(&a).is_err(), "{path}");
+    }
 }

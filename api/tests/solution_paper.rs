@@ -37,7 +37,7 @@ const FIRST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const LATER: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const TEX: &[u8] = b"\\documentclass{article}\n\\begin{document}Proof.\\end{document}\n";
-const REPO: &str = "lean4human/test";
+const REPO: &str = "lean4human/L4H-20261201-235959-CDEF-AddZero";
 const TARGET: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
 
 fn zip_source(files: &[(&str, &[u8])]) -> Vec<u8> {
@@ -508,9 +508,35 @@ async fn public_downloads_require_the_original_receipt_and_preserve_its_attribut
 
     let (mut env, db) = mongo_fixture().await;
     env.extend(settings());
+    use axum::routing::{get, post};
+    let auth = MockServer::start(Router::new()
+        .route("/keys",get(crate::auth::tests::jwks))
+        .route("/api/v1/users/me/authorization",get(|h: HeaderMap| async move {
+            Json(json!({"id":h["authorization"].to_str().unwrap().strip_prefix("Bearer ").unwrap(),"is_active":true}))
+        }))
+        .route("/oauth/token",post(||async {
+            Json(json!({"access_token":"mock-token","user":{"id":77},"token_type":"Bearer",
+                "scope":"deposit:write deposit:actions","expires_in":300}))
+        }))).await;
+    for (key, value) in [
+        ("PUBLIC_BASE_URL", "https://lean4human.org"),
+        ("NYXID_JWT_ISSUER", "https://issuer.test"),
+        ("NYXID_JWKS_URL", "https://issuer.test/keys"),
+        ("NYXID_JWT_AUDIENCE", "portal"),
+        ("NYXID_SERVICE_ID", "service"),
+        ("ZENODO_CLIENT_ID", "mock-client"),
+        ("ZENODO_CLIENT_SECRET", "mock-secret"),
+    ] {
+        env.insert(key.into(), value.into());
+    }
     let (provider, data) = server().await;
     let mut app = crate::Application::new(defaults(), &env).await.unwrap();
     let mutable = Arc::get_mut(&mut app).unwrap();
+    mutable
+        .identity
+        .test_key_url(auth.url.join("keys").unwrap());
+    mutable.org_base = auth.url.clone();
+    mutable.zenodo.as_mut().unwrap().mock_endpoint(&auth.url);
     mutable
         .problem_provisioner
         .set_test_origin(provider.url.clone());
@@ -614,6 +640,7 @@ async fn public_downloads_require_the_original_receipt_and_preserve_its_attribut
         .unwrap();
     current(&app, &work, &owner).await.unwrap();
     assert!(current(&app, &work, &other).await.is_err());
+    register_joint(&app, &data, &db).await;
     work["first_github_id"] = json!("457");
     assert!(current(&app, &work, &owner).await.is_err());
     work["first_github_id"] = json!("456");
@@ -657,4 +684,106 @@ fn source_contains_one_unambiguous_regular_utf8_note() {
         duplicate[i..i + 8].copy_from_slice(b"note.tex");
     }
     assert!(check_source(&duplicate, TEX).is_err());
+}
+
+// Exercise the real account API with isolated GitHub, NyxID and OAuth responders.
+async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Database) {
+    use crate::{
+        auth::tests::signed_with_kid,
+        identity::now,
+        test_http::{expect, raw_call},
+    };
+    use mongodb::bson::{oid::ObjectId, Document};
+    let user = |sub: &str| {
+        let mut h = HeaderMap::new();
+        let claims = json!({"iss":"https://issuer.test","aud":"portal","sub":sub,"sa":false,
+        "nyx_service_id":"service","iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()});
+        h.insert(
+            crate::auth::IDENTITY_HEADER,
+            signed_with_kid(&claims, "test").parse().unwrap(),
+        );
+        h.insert(crate::auth::DELEGATION_HEADER, sub.parse().unwrap());
+        h
+    };
+    let request = {
+        let f = data.lock().unwrap();
+        json!({"evidence":"a".repeat(64),"work":{
+            "problem":NAME,"repository":REPO,"repository_id":"42","target_sha256":TARGET,"first_merge":MERGE,
+            "proof_sha":LATER,"commit":MERGE,"tex_sha256":hash(TEX),"first_github_id":"456",
+            "work":format!("lean4human-{}",hash(NAME.as_bytes())),"current_version":1,"doi":null,
+            "title":"Synthetic fixture","published_on":"2099-02-03T00:00:00Z","abstract_text":"Test",
+            "license":"CC-BY-4.0","prior_publication_checked":true,"authorize_publication":true,"authorize_zenodo":true,
+            "pdf":{"sha256":hash(&f.pdf),"bytes":f.pdf.len()},"source":{"sha256":hash(&f.source),"bytes":f.source.len()},
+            "authors":[{"name":"Ada Example"},{"name":"The Omega Institute","affiliation":"A project of ChronoAI Pte. Ltd., Singapore"}],
+            "authorship":{"track":"joint","authors_approved":true,"ai_use":"Test solver and verification","corresponding_author":0,
+                "contributions":["Checked the lemma using agents","Compared the proof and the target"]},
+            "creators":[{"person_or_org":{"type":"personal","family_name":"Example","given_name":"Ada"}},
+              {"person_or_org":{"type":"organizational","name":"The Omega Institute"},"affiliations":[{"name":"A project of ChronoAI Pte. Ltd., Singapore"}]}]
+        }})
+    };
+    let path = "/api/v1/account/zenodo-editions";
+    assert_eq!(
+        raw_call(app, Method::POST, path, user("ada"), request.clone())
+            .await
+            .2["error"],
+        "agent_disclosure_required"
+    );
+    expect(app, Method::POST, path, &user("eve"), request.clone(), 404).await;
+    let mut wrong = request.clone();
+    wrong["work"]["pdf"]["sha256"] = json!("0".repeat(64));
+    expect(app, Method::POST, path, &user("ada"), wrong, 404).await;
+    let mut forged = request.clone();
+    forged["work"]["authorship"]["company_approval"] = json!("c".repeat(40));
+    expect(app, Method::POST, path, &user("ada"), forged, 400).await;
+    let editions = db.collection::<Document>("zenodoEditions");
+    assert_eq!(editions.count_documents(doc! {}).await.unwrap(), 0);
+    assert_eq!(
+        db.collection::<Document>("zenodoClientGrants")
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+    let start = Instant::now();
+    let first = expect(app, Method::POST, path, &user("ada"), request.clone(), 200).await;
+    println!("joint edition from verified files {:?}", start.elapsed());
+    let id = first["edition"].as_str().unwrap();
+    assert_eq!(id.len(), 64);
+    assert_eq!(
+        first,
+        expect(app, Method::POST, path, &user("ada"), request.clone(), 200).await
+    );
+    assert_eq!(editions.count_documents(doc! {}).await.unwrap(), 1);
+    let stored = editions.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    let record = stored.get_document("receipt").unwrap();
+    assert!(!record.contains_key("representative"));
+    let a = record.get_document("approval").unwrap();
+    assert_eq!(
+        a.get_str("account").unwrap(),
+        crate::auth::account_key("https://issuer.test", "ada")
+    );
+    assert_eq!(a.get_str("uploader").unwrap(), "77");
+    let byline = a
+        .get_document("work")
+        .unwrap()
+        .get_document("authorship")
+        .unwrap();
+    assert_eq!(
+        byline.get_str("joint_policy").unwrap(),
+        "chronoai-lean4human-agent-joint-v1"
+    );
+    assert!(!byline.contains_key("company_approval"));
+    let stop = format!("{path}/withdraw");
+    expect(app, Method::POST, &stop, &user("eve"), first.clone(), 404).await;
+    expect(app, Method::POST, &stop, &user("ada"), first, 200).await;
+    expect(app, Method::POST, path, &user("ada"), request, 409).await;
+    for c in ["zenodoSubmissions", "zenodoDeposits"] {
+        assert_eq!(
+            db.collection::<Document>(c)
+                .count_documents(doc! {})
+                .await
+                .unwrap(),
+            0
+        );
+    }
 }

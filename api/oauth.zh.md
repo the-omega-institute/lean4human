@@ -102,11 +102,11 @@ orcidBindings 按 Paper 账号键和规范 iD 分别保证唯一。该记录同�
 
 预发布站和正式站各用自己的 Confidential 应用，都连接正式 Zenodo。仅通过各站 API 服务的密钥存储注入 `ZENODO_CLIENT_ID` 和 `ZENODO_CLIENT_SECRET`。后端以 `client_credentials` 申请 `deposit:write deposit:actions`，核实有效期与上传账号。投稿人无需登录 Zenodo、授权回调或提供个人令牌。各副本通过 MongoDB 的 `zenodoClientGrants` 共用加密凭据。换取结果不明、身份不符或失权时暂停。确认原令牌过期后才能重新领取。
 
-仅为公司实际指定的代表设置 `ZENODO_REPRESENTATIVES`，以空格分隔。每项为已核 NyxID 身份 `[issuer,subject]` 紧凑 JSON 的 UTF-8 字节经 SHA-256 后做无填充 base64url 编码的账号键。默认留空，无法批准新稿。代表和投稿人必须是不同账号。应用所有者管理存档，作者按获批稿件列名。
+[公司常设授权](../docs/solution-paper-authorship.zh.md)允许使用官方技能的 Agent 默认将 The Omega Institute 列在个人作者之后。用户对论文忠实性、答疑和更正负责。核实本题实际研究贡献，不将项目联署写成人工审阅。只提供托管时不能推定有学术贡献。旧回执仍按原有代表和撤回记录核验，`ZENODO_REPRESENTATIVES` 只用于那类回执。新稿无需代表账号。
 
-1. 代表逐版核对[署名、优先权、查重、版权和平台发布许可](../docs/solution-paper-authorship.zh.md)。用本人 NyxID 向 `POST /api/v1/account/zenodo-editions` 提交投稿人账号键 `account`、平台账号十进制字符串 `uploader`、私下保留的证据 SHA-256 `evidence` 和定稿 `work`。返回本版 `edition` 摘要。代表或投稿人可用该字段向 `POST /api/v1/account/zenodo-editions/withdraw` 撤回后续写入。已发表记录保留。
+1. Agent 核实本版署名、优先权、查重、版权和平台发布许可。以投稿人本人的 NyxID 向 `POST /api/v1/account/zenodo-editions` 提交私下保存的本版证据 SHA-256 `evidence` 和定稿 `work`，另附顶层 `agentDisclosure`。原站从身份取得账号，核实首解归属及同版原件后，从机密应用的令牌响应取得并固定上传账号。仅返回本版 `edition` 摘要。此时尚未投稿。投稿人可用该摘要向 `POST /api/v1/account/zenodo-editions/withdraw` 撤回后续写入。已发表记录保留。
 2. 定稿包含题号 `problem`、完整根仓名 `repository`、仓号字符串 `repository_id`、`target_sha256`、`proof_sha`、`first_merge`、首解 GitHub 数字 ID 字符串 `first_github_id`、含稿合入 `commit` 和 `tex_sha256`。投稿账号须与本题已核实的首解 GitHub 身份绑定。作品号 `work` 为 `lean4human-` 加题号的 SHA-256，预发布改用完整根仓名计算。版本 `current_version` 为 1，`doi` 为 null。两个原件 `pdf`、`source` 各含 `bytes`、`sha256`。摘要均为小写十六进制。
-3. 同一份定稿还包括 `title`、`abstract_text`、RFC 3339 的 `published_on`、`license` 为 `CC-BY-4.0`、有序 `authors` 与对应的 RDM `creators`。个人在前，组织末位。`authorship` 包括 `track=joint`、`authors_approved=true`、独立批准修订号 `company_approval`、从零计的个人通讯作者下标 `corresponding_author`、逐人及团队 `contributions` 和 `ai_use`。仅在属实时将 `prior_publication_checked`、`authorize_publication`、`authorize_zenodo` 设为真。批准摘要不能替代原件。
+3. 同一份定稿还包括 `title`、`abstract_text`、RFC 3339 的 `published_on`、`license` 为 `CC-BY-4.0`、有序 `authors` 与对应的 RDM `creators`。个人在前，组织末位。`authorship` 包括 `track=joint`、`authors_approved=true`、从零计的个人通讯作者下标 `corresponding_author`、逐人及团队 `contributions` 和 `ai_use`。仅在属实时将 `prior_publication_checked`、`authorize_publication`、`authorize_zenodo` 设为真。不得指定 `account`、`uploader`、`company_approval` 或 `joint_policy`。原站将常设规则 `chronoai-lean4human-agent-joint-v1` 写入 `work.authorship.joint_policy` 并绑定本版回执，上传前复核。联署授权不转让版权，也不授权归档其他版本。
 4. 投稿人以本人 NyxID 向 `POST /api/v1/account/zenodo-submissions` 一次提交按原顺序排列的 `editions` 数组，包含 1 到 100 个获批摘要。所有 Agent 写入均附顶层 `agentDisclosure`。保存返回的 `batch`，同路径 GET 只查看本人进度。仅故障恢复时将原 `batch` 发往 `POST /api/v1/account/zenodo-submissions/resume`。202 只表示已受理恢复。
 5. 后端逐篇校权、查重、核对题仓原件及草稿。写前保存意图，结果未知时停在原记录，发布响应丢失时只读原号。核对正式记录、DataCite 和同版 PDF、源码后，才以 `verified` 在账号页和题页提供正式版本 DOI。新稿无需 Catalog 或 Mathesis 受理。
 

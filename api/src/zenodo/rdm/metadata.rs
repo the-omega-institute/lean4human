@@ -8,7 +8,7 @@ fn escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
-// verus-boundary db5824c128157dcf14c63a40efe941af307aa9ecc005749b2c9adc6f9c72165c Apply eligible to the frozen work and translate approved authors, affiliations, date and subjects to RDM JSON.
+// verus-boundary 7f808373a9b1890aab643c4ef4ee5d0916c67465ed0db003ae20748a3b18a6d0 Apply eligible to the frozen work and translate approved authors, affiliations, date and subjects to RDM JSON.
 pub(crate) fn draft(w: &Value, key: &str) -> Result<Value> {
     let a = &w["authorship"];
     ensure(
@@ -17,7 +17,11 @@ pub(crate) fn draft(w: &Value, key: &str) -> Result<Value> {
             w.get("doi") == Some(&Value::Null),
             a["track"] == "joint",
             a["authors_approved"] == true,
-            hex(text(&a["company_approval"]), 40),
+            match (a.get("joint_policy"), a.get("company_approval")) {
+                (Some(rule), None) => rule == crate::zenodo::JOINT_POLICY,
+                (None, Some(id)) => hex(text(id), 40),
+                _ => false,
+            },
             a.get("archive_doi").is_none(),
         ),
         "joint approval and uncited edition required",

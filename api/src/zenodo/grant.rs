@@ -66,8 +66,8 @@ struct Token {
     user: User,
 }
 
-// verus-boundary cf89caa4e4112405cf82b9a916b6009710d118295c626b1762b8cc247a82a763 POST one client_credentials form, bound the JSON with body_fits and apply valid_oauth_grant to the owner, token, scopes and lifetime.
-async fn exchange(oauth: &OAuth, uploader: &str) -> Option<(String, u64, u64)> {
+// verus-boundary e4dd734bce398de58a73cb70e34e161a597be863bd482b1727d3b064e3df0191 POST one client_credentials form, bound the JSON with body_fits and apply valid_oauth_grant to the owner, token, scopes and lifetime.
+async fn exchange(oauth: &OAuth, expected: Option<&str>) -> Option<(String, String, u64, u64)> {
     #[cfg(not(test))]
     let endpoint = TOKEN_URL;
     #[cfg(test)]
@@ -98,8 +98,11 @@ async fn exchange(oauth: &OAuth, uploader: &str) -> Option<(String, u64, u64)> {
     }
     let reply: Token = serde_json::from_slice(&bytes).ok()?;
     let id = &reply.user.id;
-    let expected =
-        id.as_str() == Some(uploader) || id.as_u64().is_some_and(|n| n.to_string() == uploader);
+    let uploader = if let Some(n) = id.as_u64() {
+        n.to_string()
+    } else {
+        id.as_str()?.to_owned()
+    };
     if !policy::valid_oauth_grant(
         reply.error.is_some(),
         reply.token_type.eq_ignore_ascii_case("bearer"),
@@ -109,7 +112,14 @@ async fn exchange(oauth: &OAuth, uploader: &str) -> Option<(String, u64, u64)> {
             reply.scope.as_str(),
             SCOPE | "deposit:actions deposit:write"
         ),
-        expected,
+        policy::zenodo_grant_owner(
+            proofs::evidence_id(
+                proofs::EvidenceId::Public(uploader.parse::<u64>().is_ok()),
+                &uploader,
+            ),
+            expected.is_some(),
+            expected == Some(uploader.as_str()),
+        ),
     ) {
         return None;
     }
@@ -118,7 +128,12 @@ async fn exchange(oauth: &OAuth, uploader: &str) -> Option<(String, u64, u64)> {
     let received = identity::now();
     let until = issued.checked_add(reply.expires_in)?;
     let replace_after = received.checked_add(reply.expires_in)?.checked_add(1)?;
-    policy::unexpired(until, received).then_some((reply.access_token, until, replace_after))
+    policy::unexpired(until, received).then_some((
+        uploader,
+        reply.access_token,
+        until,
+        replace_after,
+    ))
 }
 
 // verus-boundary 06fb2564267f78b40dd38af24dccbd785992cb2a69915d02242f719454487193 Validate the approved numeric uploader with evidence_id and bind both sealed values to the client, account and generation.
@@ -136,29 +151,45 @@ fn cached(browser: &Browser, row: &Document, context: &str) -> Option<String> {
     (auth::sha256(&token) == row.get_str("fingerprint").ok()?).then_some(token)
 }
 
-// verus-boundary 508b69899e7b68ae5ae83d5f932157652d3699485f4fa544263a491cc4a84177 Serialize first use by unique MongoDB insert and renewal by generation CAS, then seal and commit the single acknowledged exchange.
+// verus-boundary 1ff94a69dcd16a1d778ddabb099f9b0531d01085bcecb6e3c36ceb3b6ebcac70 Register the verified application owner without returning the bearer to the edition endpoint.
+pub(super) async fn owner(app: &App) -> Option<String> {
+    obtain(app, None).await.map(|(owner, _)| owner)
+}
+
+// verus-boundary 7a27d70caa68f87c7314440a09198af06ce93df912ed240d560100ebb5393c57 Only a grant for the uploader pinned in the frozen receipt can be used by a publishing worker.
 pub(super) async fn access(app: &App, uploader: &str) -> Option<String> {
+    obtain(app, Some(uploader)).await.map(|(_, token)| token)
+}
+
+// verus-boundary 49c7a2730d06dffd6c3f485d57f0da7f681adc5991cbd18364f41022613f22a5 Serialize the first owner lookup and all renewals by client, then seal a single acknowledged grant for that same owner.
+async fn obtain(app: &App, expected: Option<&str>) -> Option<(String, String)> {
     let oauth = app.zenodo.as_ref()?;
     let browser = app.browser.as_ref()?;
     // A different requested uploader must not induce another token exchange.
     let key = auth::sha256(&oauth.client);
     let generation = auth::secret();
-    let context = purpose(&key, uploader, &generation)?;
+    if let Some(owner) = expected {
+        purpose(&key, owner, &generation)?;
+    }
     let grants = app.store.durable_collection(GRANTS);
-    let pending =
-        doc! {"_id": &key, "uploader": uploader, "generation": &generation, "phase": "pending"};
-    match grants.find_one(doc! {"_id": &key}).await.ok()? {
+    let mut pending = doc! {"_id": &key, "generation": &generation, "phase": "pending"};
+    let pinned = match grants.find_one(doc! {"_id": &key}).await.ok()? {
         None => {
+            if let Some(owner) = expected {
+                pending.insert("uploader", owner);
+            }
             grants.insert_one(&pending).await.ok()?;
+            expected.map(str::to_owned)
         }
         Some(row) => {
-            if row.get_str("phase").ok()? != "ready" || row.get_str("uploader").ok()? != uploader {
+            let uploader = row.get_str("uploader").ok()?;
+            if row.get_str("phase").ok()? != "ready" || expected.is_some_and(|v| v != uploader) {
                 return None;
             }
             let old = row.get_str("generation").ok()?;
             let old_context = purpose(&key, uploader, old)?;
             if let Some(token) = cached(browser, &row, &old_context) {
-                return Some(token);
+                return Some((uploader.to_owned(), token));
             }
             // A bad ciphertext, changed site or missing key is not proof of expiry.
             let replace_after: u64 =
@@ -166,6 +197,7 @@ pub(super) async fn access(app: &App, uploader: &str) -> Option<String> {
             if policy::unexpired(replace_after, identity::now()) {
                 return None;
             }
+            pending.insert("uploader", uploader);
             let cas = grants
                 .replace_one(
                     doc! {
@@ -178,11 +210,13 @@ pub(super) async fn access(app: &App, uploader: &str) -> Option<String> {
             if cas.matched_count != 1 {
                 return None;
             }
+            Some(uploader.to_owned())
         }
-    }
+    };
     // A crash, timeout, invalid identity or ambiguous commit leaves the claim
     // blocked. No elapsed time alone can turn a pending claim into a retry.
-    let (token, until, replace_after) = exchange(oauth, uploader).await?;
+    let (uploader, token, until, replace_after) = exchange(oauth, pinned.as_deref()).await?;
+    let context = purpose(&key, &uploader, &generation)?;
     let sealed = browser.seal(&context, &token, until);
     // This separate, authenticated renewal time contains no credential.
     let renewal = browser.seal(&format!("{context}/renew"), replace_after, u64::MAX);
@@ -190,12 +224,13 @@ pub(super) async fn access(app: &App, uploader: &str) -> Option<String> {
         .update_one(
             pending,
             doc! {"$set":{
-                "phase":"ready", "grant":sealed, "renew":renewal, "fingerprint":auth::sha256(&token)
+                "phase":"ready", "uploader":&uploader, "grant":sealed, "renew":renewal, "fingerprint":auth::sha256(&token)
             }},
         )
         .await
         .ok()?;
-    (stored.matched_count == 1 && policy::unexpired(until, identity::now())).then_some(token)
+    (stored.matched_count == 1 && policy::unexpired(until, identity::now()))
+        .then_some((uploader, token))
 }
 
 // verus-boundary 2f0c38a2dafc919dd6296ee5b8b0d7b323a5fb77dccaf1e0d38d001f72b70263 Read the majority-committed grant and check the exact sealed bearer and expiry without invoking the provider.
