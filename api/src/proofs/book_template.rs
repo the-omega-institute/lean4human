@@ -730,7 +730,7 @@ async fn read_tree(access: &ProofAccess<'_>, prefix: &str, oid: &str) -> Verific
 
 // Git objects in the template need not exist in the topic repository. Fetch
 // the selected text blobs together, then send their bytes inline in one tree.
-// verus-boundary bf157aeaad1b93b026c4dfe8e0a69bed5549c2c092a7da810e3b3494d0ffe985 Reads official GitHub blobs by OID under the JSON size bound, recovering transformed text via a bounded raw Git read and checking every object ID.
+// verus-boundary b69fef4ba7b9118326e17abf0cb274396445014418b0725c14b86af468060882 Reads official GitHub blobs by OID under the JSON size bound, recovering transformed text via a bounded raw Git read and checking every object ID.
 async fn official_blobs<'a>(
     access: &ProofAccess<'_>,
     source: &str,
@@ -758,7 +758,11 @@ async fn official_blobs<'a>(
     )
     .await?;
     let repo = &response["data"]["repository"];
-    if repo["fullDatabaseId"] != id.to_string() {
+    if repo["fullDatabaseId"]
+        .as_str()
+        .and_then(|value| value.parse::<u64>().ok())
+        != Some(id)
+    {
         return Err(INVALID);
     }
     let mut result = BTreeMap::new();
