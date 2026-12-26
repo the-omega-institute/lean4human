@@ -8,10 +8,14 @@
 .about-introduction { width: min(38rem, 54%); }
 .about-introduction h1 {
   font: 650 3rem/1.15 var(--heading-font);
+  letter-spacing: var(--display-tracking);
   text-wrap: balance;
 }
 .about-introduction p { margin-top: 16px; font-size: 1.1875rem; line-height: 1.6; text-wrap: pretty; }
-.about-introduction p + p { color: var(--muted); font-size: 1rem; line-height: 1.75; }
+.about-introduction p + p { color: var(--muted); font-size: 1rem; line-height: 1.75; text-wrap: balance; }
+.about-introduction .contact-links { margin-top: 24px; gap: 4px 22px; }
+.about-introduction .contact-links a { min-height: 44px; }
+.about-introduction .primary-button { padding-inline: 14px; color: #000; }
 .about-page h2 { font-size: 1.375rem; }
 .about-links { list-style: none; margin: 16px 0 0; padding: 0; border-top: 1px solid var(--gold-border); }
 .about-links li { border-bottom: 1px solid var(--line); }
@@ -35,7 +39,7 @@
 @media (max-width: 960px) {
   .about-introduction h1 { font-size: 2rem; }
   .about-links a { grid-template-columns: auto 1fr; column-gap: 12px; padding: 16px 0; }
-  .about-links span:not(.visually-hidden) { grid-column: 2; }
+  .about-links span { grid-column: 2; }
 }
 @media (max-width: 640px) {
   .about-hero { flex-direction: column; padding-block: 20px 8px; min-height: 0; }
@@ -44,4 +48,5 @@
   .about-introduction h1 { font-size: 1.8125rem; }
   .about-introduction p { font-size: 1.0625rem; margin-top: 12px; }
   .about-introduction p + p { font-size: .9375rem; line-height: 1.6; }
+  .about-introduction .contact-links { margin-top: 18px; gap: 2px 16px; }
 }
