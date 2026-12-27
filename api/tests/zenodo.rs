@@ -17,6 +17,38 @@ async fn platform_only_no_browser_authorization() {
     }
 }
 
+#[tokio::test]
+async fn paper_points_and_zenodo_resume_expose_their_own_request_fields() {
+    let app = Application::new(defaults(), &settings()).await.unwrap();
+    let h = browser(&app, "ada", None);
+    for path in ["/api/openapi.json", "/api/nyxid/openapi.json"] {
+        let spec = expect(&app, Method::GET, path, &h, Value::Null, 200).await;
+        let request_fields = |route: &str| {
+            let reference = spec["paths"][route]["post"]["requestBody"]["content"]
+                ["application/json"]["schema"]["$ref"]
+                .as_str()
+                .unwrap();
+            &spec.pointer(reference.strip_prefix('#').unwrap()).unwrap()["properties"]
+        };
+        let points = request_fields("/api/v1/account/paper-trees/{id}/points");
+        for (field, kind) in [
+            ("requestId", "string"),
+            ("expectedRevision", "integer"),
+            ("node", "string"),
+            ("contentLicense", "string"),
+            ("points", "array"),
+        ] {
+            assert_eq!(points[field]["type"], kind, "{path}: {field}");
+        }
+        assert!(points.get("batch").is_none(), "{path}");
+        assert!(points["agentDisclosure"].is_object(), "{path}");
+        let resume = request_fields("/api/v1/account/zenodo-submissions/resume");
+        assert_eq!(resume["batch"]["type"], "string", "{path}");
+        assert!(resume.get("points").is_none(), "{path}");
+        assert!(resume["agentDisclosure"].is_object(), "{path}");
+    }
+}
+
 use crate::auth::tests::mongo_fixture;
 
 #[tokio::test]
