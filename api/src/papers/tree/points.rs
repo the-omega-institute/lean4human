@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[schema(as = PaperPointBatch)]
 pub(in crate::papers) struct Batch {
     request_id: String,
     expected_revision: i64,
