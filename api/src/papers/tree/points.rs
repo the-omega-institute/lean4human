@@ -161,14 +161,8 @@ pub(super) fn validate_proposal(point: &Value, path: &str) -> std::result::Resul
     Ok(())
 }
 
-// verus-boundary 5d2448ea86079fff3a3623b4f69f1362212daf9b365b044b9e611dde4dc54782 Formats per-item outcomes and delegates accumulated count and byte decisions to leaf_fits.
-fn apply_batch(
-    node: &str,
-    current: &mut Vec<Value>,
-    batch: Vec<Value>,
-    base: usize,
-    mut rejected: HashMap<usize, JsonError>,
-) -> Vec<Value> {
+// verus-boundary 0da432c5de158be129f39453d8b0582b561fd17ebbf56c824f1e5ee7fa20b6e7 Formats per-item outcomes and delegates accumulated count and byte decisions to leaf_fits.
+fn apply_batch(node: &str, current: &mut Vec<Value>, batch: Vec<Value>, base: usize) -> Vec<Value> {
     let mut results = Vec::new();
     let mut seen = HashSet::new();
     let mut bytes = serde_json::to_vec(current).expect("JSON array").len();
@@ -178,7 +172,7 @@ fn apply_batch(
         if valid_key(&key) {
             receipt["key"] = json!(key);
         }
-        if let Some((_, Json(error))) = rejected.remove(&i) {
+        if let Err((_, Json(error))) = validate(&p, &format!("/points/{i}")) {
             receipt["error"] = error["diagnostic"].clone();
             receipt["path"] = error["path"].clone();
         } else {
@@ -217,7 +211,7 @@ fn apply_batch(
     results
 }
 
-// verus-boundary 4c38538cebfba5411a45a16c4a2b423bcd990835a1b374a83fba85668eaec4f5 Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
+// verus-boundary c3458e15b2f703063026c2aa288f6fc86408a053c7169afb622eb7db74d25c37 Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/points",operation_id="savePaperPoints",
 params(("id"=String,Path)),request_body=Batch,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
@@ -276,26 +270,7 @@ pub(in crate::papers) async fn save(
         .ok_or(DATA)?
         .checked_sub(v["pointPins"][node]["bytes"].as_u64().unwrap_or_default())
         .ok_or(DATA)? as usize;
-    let mut sources = reference_sources::Check::new(&a);
-    let mut rejected = HashMap::new();
-    for (i, p) in batch.points.iter().enumerate() {
-        if let Err(error) = validate(p, &format!("/points/{i}")) {
-            rejected.insert(i, error);
-            continue;
-        }
-        if let Some(refs) = p.pointer("/publication/references") {
-            if let Err(e) = sources
-                .references(refs, &format!("/points/{i}/publication"))
-                .await
-            {
-                if e.error.0.is_server_error() {
-                    return Ok(e.into_response());
-                }
-                rejected.insert(i, e.json());
-            }
-        }
-    }
-    let results = apply_batch(node, &mut items, batch.points, base, rejected);
+    let results = apply_batch(node, &mut items, batch.points, base);
     if !items.is_empty() {
         let text = json!(items).to_string();
         v["pointPins"][node] = json!({"revision":next,"digest":auth::sha256(&text),"count":items.len(),"bytes":text.len()});
@@ -378,24 +353,6 @@ pub(in crate::papers) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn apply_batch(
-        node: &str,
-        current: &mut Vec<Value>,
-        batch: Vec<Value>,
-        base: usize,
-    ) -> Vec<Value> {
-        let rejected = batch
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| {
-                validate(p, &format!("/points/{i}"))
-                    .err()
-                    .map(|error| (i, error))
-            })
-            .collect();
-        super::apply_batch(node, current, batch, base, rejected)
-    }
 
     fn sample(key: usize) -> Value {
         let v: Value =

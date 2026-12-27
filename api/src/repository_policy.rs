@@ -1700,54 +1700,6 @@ pub(crate) fn github_id(parsed: u64, canonical: bool) -> bool {
     parsed > 0 && canonical
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(check => ensures
-    check == (blocked.len() > 0 && !confirmed),
-))]
-pub(crate) fn check_reference_sources(blocked: &[u64], confirmed: bool) -> bool {
-    !blocked.is_empty() && !confirmed
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(owner => ensures
-    owner == (if same_resource && valid_identity && id > 0 { Some(id) } else { None }),
-))]
-pub(crate) fn reference_identity(
-    same_resource: bool,
-    valid_identity: bool,
-    id: u64,
-) -> Option<u64> {
-    if same_resource && valid_identity && id > 0 {
-        Some(id)
-    } else {
-        None
-    }
-}
-
-/// None means that a GitHub owner could not be established. A confirmed
-/// match is distinct from a temporary inability to verify the reference.
-#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-    result.is_some() == (owner matches Some(id) && id > 0),
-    owner matches Some(id) ==> id > 0 ==> (
-        result == Some(true) <==> forall|i:int| 0 <= i < blocked.len() ==> blocked@[i] != id),
-))]
-pub(crate) fn reference_owner(blocked: &[u64], owner: Option<u64>) -> Option<bool> {
-    let id = match owner {
-        Some(id) if id > 0 => id,
-        _ => return None,
-    };
-    let mut i = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant owner == Some(id), id > 0, i <= blocked.len(), forall|j:int| 0 <= j < i ==> blocked@[j] != id,
-        decreases blocked.len() - i,
-    ))]
-    while i < blocked.len() {
-        if blocked[i] == id {
-            return Some(false);
-        }
-        i += 1;
-    }
-    Some(true)
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (first && !saved && !other_subject && !known_label)))]
 pub(crate) fn new_subject_key(
     first: bool,

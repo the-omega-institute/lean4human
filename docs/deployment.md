@@ -23,10 +23,6 @@ Open the `url` from the create or update response. Run the Summary’s status co
 
 ## Deploy on merge
 
-**Reference sources.** Set `L4H_BLOCKED_GITHUB_OWNER_IDS` privately on the API service in each environment. Use comma-separated positive decimal GitHub account or organization IDs without leading zeroes. Missing or blank disables the filter. Invalid values stop startup with `reference_source_config`. Roll all API replicas and wait for the old writers to retire. Restore the previous secret and roll again to revert. No data migration is required.
-
-For direct GitHub reference links, the API looks up public metadata anonymously once per distinct resource per request. It sends only the resource identifier, omitting credentials, query strings and the list. On `reference_source_unavailable`, check connectivity and anonymous rate limits before replaying the same request. Keep actual settings out of tickets and diagnostic output.
-
 Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app starts with two web replicas, three API replicas and its own MongoDB database. For CPU autoscaling in staging and production, the web minimum is two and the API minimum is three. Each service uses the maximum replica count granted to the organization by the platform. [Production](https://lean4human.org) · [Staging](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
 ### NyxID environments
