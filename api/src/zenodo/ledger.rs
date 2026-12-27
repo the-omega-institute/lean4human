@@ -599,12 +599,51 @@ async fn process(app: &App, b: Submission) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary baabfbf8669273b9dd1ba28d31a73d7916df95916be75baffe8cf2805a07461f Drain notified submissions and use a skip-on-delay interval to reclaim due, site-scoped intake failures without replaying submissions.
+// verus-boundary 66e54aeca82bd477cb7994a8c9ba7af13ddf168f761a33e56757295ffca94224 Poll the site-scoped timer and the ordinary queue independently under the worker's lifetime.
 pub(crate) async fn run_pending(app: &App) {
-    tracing::info!(
-        event = "zenodo_retry_worker_started",
-        enabled = app.zenodo.is_some() && site(app).is_ok()
-    );
+    let enabled = app.zenodo.is_some() && site(app).is_ok();
+    tracing::info!(event = "zenodo_retry_worker_started", enabled);
+    let retries = async {
+        if !enabled {
+            return;
+        }
+        let mut timer = tokio::time::interval(std::time::Duration::from_secs(60));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut initialized = false;
+        loop {
+            // Tokio's first tick is immediate. Never wait for a different
+            // release's GitHub request or publication to finish before it.
+            timer.tick().await;
+            if !initialized {
+                if let Err(e) = release::seed_legacy(app).await {
+                    tracing::warn!(
+                        event = "zenodo_retry_setup_failed",
+                        stage = "legacy",
+                        code = e.1
+                    );
+                    continue;
+                }
+                if let Err(e) = prepare(app).await {
+                    tracing::warn!(
+                        event = "zenodo_retry_setup_failed",
+                        stage = "indexes",
+                        code = e.1
+                    );
+                    continue;
+                }
+                initialized = true;
+                tracing::info!(event = "zenodo_retry_ready");
+            }
+            if let Err(e) = release::retry_due(app).await {
+                tracing::warn!(event = "zenodo_retry_failed", code = e.1);
+            }
+        }
+    };
+    tokio::join!(retries, run_queue(app));
+}
+
+// verus-boundary 36bcd4cc88855692baedb31a096ef5ce236a56bcbf49bee37fe0c2528bd72c51 Recover accepted batches, drain signed notices and serialize publications on notification.
+async fn run_queue(app: &App) {
     // After a restart only recover batches previously accepted by this site's
     // signed release inbox. The journal still fences every external write.
     if let (Some(_), Ok(origin)) = (&app.zenodo, site(app)) {
@@ -614,9 +653,6 @@ pub(crate) async fn run_pending(app: &App) {
             tracing::warn!(event="zenodo_release_recovery_unavailable");
         }
     }
-    let mut timer = tokio::time::interval(std::time::Duration::from_secs(60));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut initialized = false;
     loop {
         if site(app).is_ok() {
             if let Err(e) = release::drain(app).await {
@@ -641,26 +677,7 @@ pub(crate) async fn run_pending(app: &App) {
                 }
             }
         }
-        loop {
-            tokio::select! {
-                _ = app.zenodo_wakeup.notified() => break,
-                _ = timer.tick(), if app.zenodo.is_some() => {
-                    if !initialized {
-                        if let Err(e) = async {
-                            prepare(app).await?;
-                            release::seed_legacy(app).await
-                        }.await {
-                            tracing::warn!(event="zenodo_retry_setup_failed",code=e.1);
-                            continue;
-                        }
-                        initialized = true;
-                    }
-                    if let Err(e) = release::retry_due(app).await {
-                        tracing::warn!(event="zenodo_retry_failed",code=e.1);
-                    }
-                }
-            }
-        }
+        app.zenodo_wakeup.notified().await;
     }
 }
 
