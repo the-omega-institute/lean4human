@@ -295,13 +295,8 @@ async fn insert_numbered(c: &Collection<Document>, source: &Document) -> Result<
     ))
 }
 
-// verus-boundary 1e73e9c7cd762df9f23ef8370bf9deff21279f281bbb8216e4ec3391d2f98b13 Resolves MongoDB drafts through the insertion decision and writes a local receipt for a separately owned publication.
-async fn handle_item(
-    c: &Collection<Document>,
-    item: &Item,
-    commit: bool,
-    sources: &mut crate::reference_sources::Check<'_>,
-) -> Result<Document> {
+// verus-boundary 13aef1a8e917308f16f82e60855c11f490b37fc6653cb6ce6f9ab8bbe4fa67d7 Resolves MongoDB drafts through the insertion decision and writes a local receipt for a separately owned publication.
+async fn handle_item(c: &Collection<Document>, item: &Item, commit: bool) -> Result<Document> {
     if item
         .external
         .is_some_and(|e| e != workflow::ExternalEvidence::Lean)
@@ -314,12 +309,6 @@ async fn handle_item(
     let mut receipt = item.receipt.clone();
     if let Some(draft) = &item.draft {
         let found = inspect_draft(c, draft).await?;
-        if let Some(refs) = draft
-            .get("references")
-            .filter(|_| sources.should_check(found.is_some()))
-        {
-            sources.references(refs, "").await.map_err(|e| e.error)?;
-        }
         if found.is_none() && !crate::problem_ids::valid_new_slug(field(draft, "statementSlug")?) {
             return Err(crate::invalid("invalid_statement_slug"));
         }
@@ -387,7 +376,7 @@ fn executable_rounds() -> Document {
     ]}
 }
 
-// verus-boundary 0cb9bc817e25794eea772e18177bde2842bf71e8e3f772b407fc5386460440fa Loads the durable round and election, applies admitted, step and pending_item, and persists each materialization receipt with a guarded cursor advance.
+// verus-boundary 3a00146274649d1205eed5d193e928ea15ccc10300180c8240f9726ef81e2810 Loads the durable round and election, applies admitted, step and pending_item, and persists each materialization receipt with a guarded cursor advance.
 pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     let papers = super::collection(a).await?;
     let mut selection = executable_rounds();
@@ -448,10 +437,9 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
             })
             .await?;
     }
-    let mut sources = crate::reference_sources::Check::new(a);
     if status == "verified" {
         for item in &items {
-            if let Err(error) = handle_item(problems, item, false, &mut sources).await {
+            if let Err(error) = handle_item(problems, item, false).await {
                 return hold(papers, base, error, item.receipt.get_str("locator").ok()).await;
             }
         }
@@ -527,7 +515,7 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
         progress.remove("pauseRequested");
         progress.insert("writingPoint", cursor);
         let item = policy::pending_item(&items, cursor, next).ok_or(INVALID)?;
-        let receipt = match handle_item(problems, item, true, &mut sources).await {
+        let receipt = match handle_item(problems, item, true).await {
             Ok(receipt) => receipt,
             Err(error) => {
                 return hold(

@@ -289,7 +289,7 @@ async fn reply(a: &App, row: &Document) -> Result<Response> {
     responses((status=200,description="Private Paper review round, or the existing receipt for an unchanged node."),
     (status=400,description="Missing review evidence."),(status=409,description="Freeze first. Resolve missing premises, child votes or missing page ranges. For paper_child_supplement_required, freeze a newer revision and submit the named child with supplementOf set to the returned round ID. For paper_range_already_submitted, keep the original node key for that material and range."),
     (status=429,description="The ordinary pending Paper limit also applies to tree nodes.")))]
-// verus-boundary 4be30d8f3a3590c280412d9ac400464761c0f9cb167e865163649ee7a0c331d3 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
+// verus-boundary 0d699393a8ce02a787dbf595af41c2f83a4a0c921ea8e59f74d2fe7f18fa9416 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
 pub(in crate::papers) async fn submit_node(
     State(a): State<App>,
     h: HeaderMap,
@@ -369,9 +369,6 @@ pub(in crate::papers) async fn submit_node(
             Ok(converted) => points.push(converted),
             Err(e) => return Ok(e.into_response()),
         }
-    }
-    if let Err(e) = check_references(&a, raw).await {
-        return Ok(e.into_response());
     }
     let (refs, pinned) = match approved_children(
         c,

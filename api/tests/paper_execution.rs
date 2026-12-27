@@ -11,10 +11,6 @@ const OLD: &str = "L4H-20261201-235959-CDEF-AddZero";
 const TITLE: &str = "Adding zero";
 
 async fn setup() -> (App, MockServer, Arc<AsyncMutex<provider::Mock>>) {
-    setup_on(mongo_settings()).await
-}
-
-async fn setup_on(mut env: Settings) -> (App, MockServer, Arc<AsyncMutex<provider::Mock>>) {
     let github = Arc::new(AsyncMutex::new(provider::Mock::default()));
     let upstream = MockServer::start(
         Router::new().route("/keys", get(jwks)).fallback_service(
@@ -24,6 +20,7 @@ async fn setup_on(mut env: Settings) -> (App, MockServer, Arc<AsyncMutex<provide
         ),
     )
     .await;
+    let mut env = mongo_settings();
     enable_proxy(&mut env);
     env.extend(provider::settings());
     let mut a = Application::new(defaults(), &env).await.unwrap();
@@ -1674,133 +1671,4 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
         assert_eq!(provider.lock().await.generate_calls, 1);
         a.store.db.drop().await.unwrap();
     }
-}
-
-#[tokio::test]
-#[ignore = "requires TEST_MONGODB_URI"]
-async fn reference_sources_inventory_and_mixed_tree_reject_only_restricted_references() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let (mut app, _server, _) = setup().await;
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counter = calls.clone();
-    let upstream = MockServer::start(Router::new().route(
-        "/repos/fixture-org/sample",
-        get(move || {
-            let call = counter.fetch_add(1,Ordering::SeqCst);
-            async move {
-                let status = if call == 1 {StatusCode::TOO_MANY_REQUESTS} else {StatusCode::OK};
-                (status, Json(json!({"full_name":"fixture-org/sample","owner":{"id":42,"login":"fixture-org"}})))
-            }
-        }),
-    ))
-    .await;
-    let env = Settings::from([("L4H_BLOCKED_GITHUB_OWNER_IDS".into(), "42".into())]);
-    let sources = &mut Arc::get_mut(&mut app).unwrap().reference_sources;
-    *sources = crate::reference_sources::Sources::new(&env).unwrap();
-    sources.test_origin(upstream.url.clone());
-    let owner = || agent("paper-author", None);
-    let mut input = inventory(STATEMENT);
-    let link = "https://github.com/fixture-org/sample";
-    input["points"][0]["disposition"]["searchEvidence"] = json!(link);
-    input["points"][0]["disposition"]["publication"]["references"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"citation":"Listing","url":link}));
-    let denied = expect(&app, M::POST, PAPERS, &owner(), input.clone(), 400).await;
-    assert_eq!(
-        denied["path"],
-        "/points/0/disposition/publication/references/1/url"
-    );
-    let d = &input["points"][0]["disposition"];
-    let root = "/api/v1/account/paper-trees";
-    let uuid = || uuid::Uuid::new_v4().to_string();
-    let draft = json!({"requestId":uuid(),"expectedRevision":0,"contentLicense":"CC-BY-4.0",
-        "nodes":[{"key":"root","title":"Book"}],"edit":{"node":"root","text":STATEMENT}});
-    let tree = expect(&app, M::POST, root, &owner(), draft, 200).await;
-    let bad = json!({"key":"proof","locator":"Theorem 1","form":"proved-in-source",
-        "statement":{"en":STATEMENT,"zh":d["publication"]["translations"]["zh"]["statement"]},
-        "quote":STATEMENT,"origin":"Original statement","disposition":"create","reason":d["reason"],
-        "evidence":{"searchEvidence":link},"publication":d["publication"],"proposal":d["proposal"]});
-    let mut good = serde_json::from_str::<Value>(include_str!("../../spec/paper-tree-cases.json"))
-        .unwrap()["point"]
-        .clone();
-    good["key"] = json!("other");
-    let mut invalid = bad.clone();
-    invalid["key"] = json!("");
-    invalid["publication"]["references"][1]["url"] = json!("https://github.com/fixture-org/unused");
-    let batch = json!({"requestId":uuid(),"expectedRevision":1,"contentLicense":"CC-BY-4.0",
-        "node":"root","points":[good,bad,invalid]});
-    let path = format!("{root}/{}/points", tree["treeId"].as_str().unwrap());
-    let unavailable = expect(&app, M::POST, &path, &owner(), batch.clone(), 503).await;
-    assert_eq!(unavailable["error"], "reference_source_unavailable");
-    let lookup = format!("{root}/requests/{}", batch["requestId"].as_str().unwrap());
-    expect(&app, M::GET, &lookup, &owner(), Value::Null, 404).await;
-    let receipt = expect(&app, M::POST, &path, &owner(), batch.clone(), 200).await;
-    assert_eq!(receipt["revision"], 2);
-    assert_eq!(receipt["results"][2]["path"], "/points/2/key");
-    assert_eq!(receipt["results"][0]["status"], "saved", "{receipt}");
-    assert_eq!(receipt["results"][1]["status"], "rejected");
-    assert_eq!(
-        receipt["results"][1]["path"],
-        "/points/1/publication/references/1/url"
-    );
-    assert_eq!(
-        expect(&app, M::POST, &path, &owner(), batch, 200).await,
-        receipt
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
-    input["points"][0]["disposition"]["publication"]["references"]
-        .as_array_mut()
-        .unwrap()
-        .pop();
-    expect(&app, M::POST, PAPERS, &owner(), input, 200).await;
-    app.store.db.drop().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires TEST_MONGODB_URI"]
-async fn reference_sources_worker_rechecks_before_numbering() {
-    let mut env = mongo_settings();
-    let (old, _old_server, _) = setup_on(env.clone()).await;
-    let mut input = inventory(STATEMENT);
-    input["points"][0]["disposition"]["publication"]["references"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"citation":"Listing","url":"https://github.com/fixture-org/sample"}));
-    let id = verified(&old, input).await;
-    env.insert("L4H_BLOCKED_GITHUB_OWNER_IDS".into(), "42".into());
-    let (mut app, _server, _) = setup_on(env).await;
-    let upstream = MockServer::start(Router::new().route(
-        "/repos/fixture-org/sample",
-        get(|| async {
-            Json(json!({"full_name":"fixture-org/sample","owner":{"id":42,"login":"fixture-org"}}))
-        }),
-    ))
-    .await;
-    let sources = &mut Arc::get_mut(&mut app).unwrap().reference_sources;
-    sources.test_origin(upstream.url.clone());
-    execute(&app, id).await.unwrap();
-    let round = app
-        .store
-        .db
-        .collection::<Document>("papers")
-        .find_one(doc! {"_id":id})
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        round.get_str("blockedReason").unwrap(),
-        "reference_source_not_allowed"
-    );
-    assert_eq!(
-        app.store
-            .problems()
-            .await
-            .unwrap()
-            .count_documents(doc! {})
-            .await
-            .unwrap(),
-        0
-    );
-    app.store.db.drop().await.unwrap();
 }
