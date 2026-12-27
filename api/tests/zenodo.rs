@@ -426,3 +426,154 @@ fn files_only_and_invalid_release_declarations_never_authorize_deposit() {
     assert!(release::byline(&mut w, format!("{marker}{note}").as_bytes()).is_err());
     assert_eq!(w, json!({}));
 }
+
+#[test]
+fn automatic_intake_has_a_bounded_schedule() {
+    for (done, seconds) in [
+        (-1, 0),
+        (0, 60),
+        (1, 300),
+        (2, 900),
+        (3, 3600),
+        (11, 3600),
+        (12, 0),
+        (i64::MAX, 0),
+    ] {
+        assert_eq!(policy::zenodo_intake_delay(true, true, done), seconds);
+        assert_eq!(policy::zenodo_intake_delay(false, true, done), 0);
+        assert_eq!(policy::zenodo_intake_delay(true, false, done), 0);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn timed_recovery_claim_is_scoped_exclusive_and_restartable() {
+    let (mut env, db) = mongo_fixture().await;
+    for (name, value) in [
+        ("PUBLIC_BASE_URL", "https://lean4human.org"),
+        ("ZENODO_BASE_URL", "https://zenodo.org"),
+        ("ZENODO_CLIENT_ID", "test"),
+        ("ZENODO_CLIENT_SECRET", "test"),
+    ] {
+        env.insert(name.to_owned(), value.to_owned());
+    }
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let b = Application::new(defaults(), &env).await.unwrap();
+    let c = Application::new(defaults(), &env).await.unwrap();
+    let inbox = db.collection::<Document>("zenodoReleases");
+    ledger::prepare(&a).await.unwrap();
+    let id = "1512891115:94eb375db9738d7a065d5d3cb8f16046d56d966c";
+    let original = doc! {"_id":id,"state":"failed","queued":false,"origin":"https://lean4human.org",
+    "problem":"L4H-20261226-183311-9220-DegreeThreeCommonSumOfSquaresMultiplier",
+    "repo":"1512891115","commit":"94eb375db9738d7a065d5d3cb8f16046d56d966c",
+    "run":"52030444925","attempt":1i64};
+    for mutation in [
+        doc! {"run":"999"},
+        doc! {"attempt":2i64},
+        doc! {"requeuedAt":DateTime::now()},
+        doc! {"batch":"exists"},
+        doc! {"state":"files_only"},
+        doc! {"failureCode":"invalid_zenodo_edition"},
+    ] {
+        let mut row = original.clone();
+        row.extend(mutation);
+        inbox.insert_one(row).await.unwrap();
+        release::seed_legacy(&a).await.unwrap();
+        assert!(release::claim_due(&a).await.unwrap().is_none());
+        inbox.delete_one(doc! {"_id":id}).await.unwrap();
+    }
+    inbox.insert_one(original).await.unwrap();
+    env.insert(
+        "ZENODO_BASE_URL".into(),
+        "https://sandbox.zenodo.org".into(),
+    );
+    let other = Application::new(defaults(), &env).await.unwrap();
+    release::seed_legacy(&other).await.unwrap();
+    assert!(release::claim_due(&a).await.unwrap().is_none());
+    release::seed_legacy(&a).await.unwrap();
+    let scheduled = inbox.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    assert_eq!(
+        scheduled.get_str("retryManifest").unwrap(),
+        "aa5aada719647009292c3964de8863022b79975ae95b8be9c99410694df1cf06"
+    );
+    assert!(release::claim_due(&other).await.unwrap().is_none());
+    let start = std::time::Instant::now();
+    let (x, y, z) = tokio::join!(
+        release::claim_due(&a),
+        release::claim_due(&b),
+        release::claim_due(&c)
+    );
+    let mut taken = [x.unwrap(), y.unwrap(), z.unwrap()].into_iter().flatten();
+    let old = taken.next().unwrap();
+    assert!(taken.next().is_none());
+    println!(
+        "three replicas, one due release, one claim {:?}",
+        start.elapsed()
+    );
+    release::seed_legacy(&c).await.unwrap();
+    assert!(release::claim_due(&c).await.unwrap().is_none());
+    // A process dies while holding the claim. Expire only the inbox lease.
+    let due = DateTime::from_millis(0);
+    inbox
+        .update_one(doc! {"_id":id}, doc! {"$set":{"retryAt":due}})
+        .await
+        .unwrap();
+    let current = release::claim_due(&b).await.unwrap().unwrap();
+    release::finish(&a, &old, Err(INVALID)).await.unwrap();
+    release::finish(&b, &current, Err(UNAVAILABLE))
+        .await
+        .unwrap();
+    let row = inbox.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    assert_eq!(row.get_i64("retryCount").unwrap(), 1);
+    assert!(
+        row.get_datetime("retryAt").unwrap().timestamp_millis()
+            > DateTime::now().timestamp_millis() + 290_000
+    );
+    for mutation in [
+        doc! {"origin":"https://other.example"},
+        doc! {"batch":"accepted"},
+        doc! {"state":"submitted"},
+        doc! {"state":"waiting"},
+        doc! {"state":"files_only"},
+        doc! {"queued":true},
+        doc! {"failureCode":"permanent"},
+        doc! {"retryManifest":"bad"},
+        doc! {"retryCount":12i64},
+    ] {
+        let mut row = scheduled.clone();
+        row.extend(mutation);
+        inbox.replace_one(doc! {"_id":id}, row).await.unwrap();
+        assert!(release::claim_due(&a).await.unwrap().is_none());
+    }
+    let mut final_try = scheduled;
+    final_try.insert("retryCount", 11i64);
+    inbox.replace_one(doc! {"_id":id}, final_try).await.unwrap();
+    let last = release::claim_due(&b).await.unwrap().unwrap();
+    release::finish(&b, &last, Err(UNAVAILABLE)).await.unwrap();
+    release::seed_legacy(&a).await.unwrap();
+    assert_eq!(
+        inbox
+            .count_documents(doc! {"retryCount":12i64,"retryAt":{"$exists":false}})
+            .await
+            .unwrap(),
+        1
+    );
+    inbox
+        .insert_many((0..1000).map(
+            |i| doc! {"_id":i,"origin":"https://lean4human.org","state":"submitted","queued":false},
+        ))
+        .await
+        .unwrap();
+    let mut times = Vec::new();
+    for _ in 0..40 {
+        let start = std::time::Instant::now();
+        assert!(release::claim_due(&a).await.unwrap().is_none());
+        times.push(start.elapsed());
+    }
+    times.sort();
+    println!(
+        "1001 inactive releases, 40 idle claims, P95 {:?}",
+        times[37]
+    );
+    db.drop().await.unwrap();
+}

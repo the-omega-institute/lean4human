@@ -98,6 +98,9 @@ async fn issue(
         "other" => reply["token_type"] = json!("other"),
         "denied" => return StatusCode::UNAUTHORIZED.into_response(),
         "forbidden" => return StatusCode::FORBIDDEN.into_response(),
+        "limited" => {
+            return (StatusCode::TOO_MANY_REQUESTS, "private upstream details").into_response()
+        }
         "unavailable" => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         "interrupted" => return "{".into_response(),
         "oversize" => reply["unknown"] = json!("x".repeat(65536)),
@@ -325,6 +328,74 @@ async fn replica(env: &Settings, mock: &MockServer) -> App {
         .unwrap()
         .mock_endpoint(&mock.url);
     app
+}
+
+#[tokio::test]
+async fn zenodo_diagnostics_separate_http_failures_without_sensitive_fields() {
+    summer::log::install_bootstrap_logger();
+    let mut env = settings();
+    let browser = Browser::new(&env).unwrap().unwrap();
+    let (mock, provider) = start_mock().await;
+    for (client, status, outcome) in [
+        ("forbidden", 403, "forbidden"),
+        ("limited", 429, "rate_limited"),
+        ("unavailable", 503, "upstream_5xx"),
+        ("interrupted", 200, "http_success"),
+        ("ok", 200, "http_success"),
+    ] {
+        configured(&mut env, client);
+        let mut oauth = OAuth::configured(&env, Some(&browser)).unwrap().unwrap();
+        oauth.mock_endpoint(&mock.url);
+        let (grant, logs) = crate::logging::tests::capture(exchange(&oauth, None)).await;
+        assert_eq!(grant.is_some(), client == "ok");
+        let events: Vec<_> = logs
+            .iter()
+            .map(|v| &v["fields"])
+            .filter(|f| f["event"] == "zenodo_http")
+            .collect();
+        assert_eq!(events.len(), 1, "{client}");
+        let event = events[0];
+        assert_eq!(event["stage"], "oauth");
+        assert_eq!(event["status"], status);
+        assert_eq!(event["outcome"], outcome);
+        assert!(event["duration_ms"].is_number());
+        assert_eq!(event.as_object().unwrap().len(), 5);
+        assert_eq!(
+            logs.iter()
+                .any(|v| v["fields"]["event"] == "zenodo_oauth_invalid_response"),
+            client == "interrupted"
+        );
+        for private in [
+            "private upstream details",
+            "synthetic-confidential",
+            "mock-grant-",
+            "/oauth/token",
+        ] {
+            assert!(!json!(logs).to_string().contains(private));
+        }
+    }
+    assert_eq!(provider.requests.load(Ordering::SeqCst), 5);
+    let stalled = MockServer::start(Router::new().route(
+        "/oauth/token",
+        post(|| async { std::future::pending::<StatusCode>().await }),
+    ))
+    .await;
+    let mut oauth = OAuth::configured(&env, Some(&browser)).unwrap().unwrap();
+    oauth.mock_endpoint(&stalled.url);
+    oauth.http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(100))
+        .build()
+        .unwrap();
+    let (grant, logs) = crate::logging::tests::capture(exchange(&oauth, None)).await;
+    assert!(grant.is_none());
+    let event = logs
+        .iter()
+        .map(|v| &v["fields"])
+        .find(|v| v["event"] == "zenodo_http")
+        .unwrap();
+    assert_eq!(event["outcome"], "timeout");
+    assert!(event.get("status").is_none());
 }
 
 #[tokio::test]

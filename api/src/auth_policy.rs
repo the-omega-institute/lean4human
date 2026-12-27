@@ -1006,6 +1006,26 @@ pub fn zenodo_bearer_rejected(status: u16) -> bool {
     status == 401
 }
 
+/// Delay before the next automatic intake, in seconds. A timer never
+/// authorizes an exchange or a deposit, and only a pinned edition can retry.
+#[cfg_attr(verus_keep_ghost, verus_spec(delay => ensures
+    delay == (if !transient || !pinned || completed < 0 || completed >= 12 { 0i64 }
+        else if completed == 0 { 60 } else if completed == 1 { 300 }
+        else if completed == 2 { 900 } else { 3600 }),
+))]
+pub fn zenodo_intake_delay(transient: bool, pinned: bool, completed: i64) -> i64 {
+    if !transient || !pinned {
+        return 0;
+    }
+    match completed {
+        0 => 60,
+        1 => 300,
+        2 => 900,
+        3..=11 => 3600,
+        _ => 0,
+    }
+}
+
 /// Only the archived delivery in #2107 is evidence of a pre-upgrade HTTP 403.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (same_site && same_release && run == 52005823765 && attempt == 1),
