@@ -926,10 +926,20 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
                 .unwrap();
             let reading = Arc::new(tokio::sync::Notify::new());
             data.lock().unwrap().on_request = Some(reading.clone());
-            tokio::select! {
-                _ = crate::zenodo::run_pending(&app) => panic!("worker exited"),
-                result = tokio::time::timeout(std::time::Duration::from_secs(10), reading.notified()) => result.unwrap(),
-            }
+            let (_, startup) = crate::logging::tests::capture(async {
+                tokio::select! {
+                    _ = crate::zenodo::run_pending(&app) => panic!("worker exited"),
+                    result = tokio::time::timeout(std::time::Duration::from_secs(10), reading.notified()) => result.unwrap(),
+                }
+            }).await;
+            assert!(startup.iter().any(|r| r["fields"]
+                == json!({
+                    "event":"zenodo_retry_worker_started", "enabled":true
+                })));
+            assert!(startup
+                .iter()
+                .any(|r| r["fields"]["event"] == "zenodo_retry_claimed"
+                    && r["fields"]["release"] == failed.get_str("_id").unwrap()));
             assert_eq!(
                 inbox
                     .count_documents(doc! {"state":"failed","queued":false,

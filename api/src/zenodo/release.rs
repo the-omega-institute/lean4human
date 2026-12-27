@@ -420,32 +420,76 @@ pub(crate) async fn drain(app: &App) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary c735bcda20874c3a1f41bc522b001f71f6bc697ad38c33a0c84ffcc0c5a77bb1 Backfill the missing failure classification from #2116 for the exact production release and original manifest.
+// verus-boundary e454d99841d5043735229f52c705f264fdb6eef8c9ad4a35f4fa5669fcbaf26f Backfill the missing failure classification from #2116 for the exact production release and original manifest.
 pub(super) async fn seed_legacy(app: &App) -> Result<()> {
-    if site(app)? != "https://lean4human.org"
+    let origin = site(app)?;
+    if origin != "https://lean4human.org"
         || app
             .zenodo
             .as_ref()
             .is_none_or(|oauth| oauth.origin != "https://zenodo.org")
     {
+        tracing::info!(
+            event = "zenodo_retry_skipped",
+            reason = "other_site_or_service"
+        );
         return Ok(());
     }
     let id = "1512891115:94eb375db9738d7a065d5d3cb8f16046d56d966c";
-    let seeded = app.store.durable_collection(RELEASES).update_one(doc! {
-        "_id":id, "origin":site(app)?, "state":"failed","queued":false,"batch":{"$exists":false},
+    let inbox = app.store.durable_collection(RELEASES);
+    let expected = doc! {
+        "_id":id, "origin":origin, "state":"failed","queued":false,"batch":{"$exists":false},
         "problem":"L4H-20261226-183311-9220-DegreeThreeCommonSumOfSquaresMultiplier",
         "repo":"1512891115","commit":"94eb375db9738d7a065d5d3cb8f16046d56d966c",
         "run":"52030444925","attempt":1i64,"retryAt":{"$exists":false},"failureCode":{"$exists":false},
         "retryCount":{"$exists":false},"requeuedAt":{"$exists":false},
-    }, doc! {"$set":{"failureCode":UNAVAILABLE.1,"retryCount":0i64,
-        "retryManifest":"aa5aada719647009292c3964de8863022b79975ae95b8be9c99410694df1cf06",
-        "retryService":"https://zenodo.org","retryAt":DateTime::from_millis(0)}}).await?;
+    };
+    let seeded = inbox
+        .update_one(
+            expected.clone(),
+            doc! {"$set":{"failureCode":UNAVAILABLE.1,"retryCount":0i64,
+            "retryManifest":"aa5aada719647009292c3964de8863022b79975ae95b8be9c99410694df1cf06",
+            "retryService":"https://zenodo.org","retryAt":DateTime::from_millis(0)}},
+        )
+        .await?;
     if seeded.matched_count == 1 {
         tracing::info!(
             event = "zenodo_retry_scheduled",
             release = id,
             reason = "verified_legacy_outage"
         );
+    } else {
+        // This read describes the current row after a miss, including a competing
+        // replica's success. It must never authorize a write or block other work.
+        let row = inbox
+            .find_one(doc! {"_id":id,"origin":origin})
+            .projection(doc! {"problem":1,"repo":1,"commit":1,"run":1,"attempt":1,
+            "batch":1,"state":1,"queued":1,"requeuedAt":1,"failureCode":1,
+            "retryAt":1,"retryCount":1})
+            .await;
+        let changed = |row: &Document, field: &str| row.get(field) != expected.get(field);
+        let reason = match &row {
+            Err(_) => "read_failed",
+            Ok(None) => "missing",
+            Ok(Some(r)) if r.contains_key("batch") => "batch_exists",
+            Ok(Some(r))
+                if ["failureCode", "retryAt", "retryCount"]
+                    .iter()
+                    .any(|k| r.contains_key(*k)) =>
+            {
+                "classified"
+            }
+            Ok(Some(r)) if ["problem", "repo", "commit"].iter().any(|k| changed(r, k)) => {
+                "identity_changed"
+            }
+            Ok(Some(r)) if changed(r, "run") => "run_changed",
+            Ok(Some(r)) if changed(r, "attempt") => "attempt_changed",
+            Ok(Some(r)) if changed(r, "state") => "not_failed",
+            Ok(Some(r)) if changed(r, "queued") => "not_idle",
+            Ok(Some(r)) if r.contains_key("requeuedAt") => "redelivered",
+            Ok(Some(_)) => "row_changed",
+        };
+        tracing::info!(event = "zenodo_retry_skipped", release = id, reason);
     }
     Ok(())
 }
