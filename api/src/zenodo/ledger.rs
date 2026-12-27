@@ -1,6 +1,7 @@
 //! One journaled operation per release. The compare-and-set before each request
 //! serializes writers even if multiple API replicas recover the same batch.
 use super::*;
+use crate::repository_policy as paper_policy;
 use mongodb::{options::IndexOptions, IndexModel};
 use summer::tracing::Instrument as _;
 use tokio::runtime::Handle;
@@ -199,7 +200,23 @@ impl rdm::Checkpoints for Journal {
     }
 }
 
-// verus-boundary 05d2887fe5251cacbf268e8b06866ca1b92ddf7290a7d05d139d7db4f331ecdb Read only a verified direct DOI whose provider ID and original release still match the public page.
+pub(crate) struct PaperLookup<'a> {
+    pub origin: proofs::PaperOrigin<'a>,
+    pub first: &'a str,
+    pub pdf: &'a str,
+    pub source: &'a str,
+}
+
+// verus-boundary 237a216f8c37f5483ab8e60ab03f690a924489bde0b79fa750e63b705073b2e5 Encode the exact accepted proof and release coordinates as the journal's BSON fields.
+fn binding(origin: &proofs::PaperOrigin<'_>, first: &str, pdf: &str, source: &str) -> Document {
+    doc! {
+        "problem":origin.problem,"repository":origin.repository,"repoId":origin.id.to_string(),
+        "target":origin.target,"first":first,"proof":origin.proof,"commit":origin.commit,
+        "pdf":pdf,"source":source
+    }
+}
+
+// verus-boundary c480f18e7c5ee42b2cd5cc4c1dae0f853d3013e1f71be6107f45dc532ec08b81 Query the two supported archive journal keys and pass the matching BSON document to verified.
 pub(crate) async fn readback(
     app: &App,
     origin: &proofs::PaperOrigin<'_>,
@@ -211,25 +228,37 @@ pub(crate) async fn readback(
         return Ok(None);
     };
     let Ok(site) = site(app) else { return Ok(None) };
-    let Some(row)=app.store.durable_collection(JOBS).find_one(doc!{
-        "_id":{"$in":[format!("{work}:{}",origin.commit),work]},"origin":site,"problem":origin.problem,"repository":origin.repository,"repoId":origin.id.to_string(),
-        "target":origin.target,"first":first,"proof":origin.proof,"commit":origin.commit,
-        "pdf":pdf,"source":source,"verified":{"$exists":true}
-    }).await? else{return Ok(None)};
+    let mut filter = binding(origin, first, pdf, source);
+    filter.extend(doc!{
+        "_id":{"$in":[format!("{work}:{}",origin.commit),work]},"origin":site,"verified":{"$exists":true}
+    });
+    let Some(row) = app.store.durable_collection(JOBS).find_one(filter).await? else {
+        return Ok(None);
+    };
+    verified(&row, origin, pdf, source).map(Some)
+}
+
+// verus-boundary f48b8b3eb9019223d17c3d85d0ffeaccf8ddcd1a531c40535fb0ad0aefc15eba Parse the stored job and numeric Zenodo record, apply paper_deposit to the publication and manifest, then format the optional distinct series DOI.
+fn verified(
+    row: &Document,
+    origin: &proofs::PaperOrigin<'_>,
+    pdf: &str,
+    source: &str,
+) -> Result<(String, Option<String>, Option<String>)> {
     let tex = row.get_str("tex").map_err(|_| CONFLICT)?;
-    if solution_paper::manifest_digest(origin, tex, pdf, source).as_deref() != Some(origin.manifest)
-    {
-        return Err(CONFLICT);
-    }
     let job: Value =
         serde_json::from_str(row.get_str("job").map_err(|_| CONFLICT)?).map_err(|_| CONFLICT)?;
     let doi = row.get_str("verified").map_err(|_| CONFLICT)?;
-    let id = job["deposit_id"]
-        .as_u64()
-        .filter(|n| *n > 0)
-        .ok_or(CONFLICT)?;
+    let id = job["deposit_id"].as_u64().ok_or(CONFLICT)?;
     let (prefix, version) = rdm::record(doi).ok_or(CONFLICT)?;
-    if job["phase"] != "published" || job["doi"] != doi || version != id {
+    if !paper_policy::paper_deposit(
+        solution_paper::manifest_digest(origin, tex, pdf, source).as_deref()
+            == Some(origin.manifest),
+        job["phase"] == "published",
+        job["doi"] == doi,
+        id,
+        version,
+    ) {
         return Err(CONFLICT);
     }
     let concept = row
@@ -241,11 +270,124 @@ pub(crate) async fn readback(
                 .filter(|n| *n > 0 && *n != id && n.to_string() == p)
         })
         .map(|parent| format!("{prefix}/zenodo.{parent}"));
-    Ok(Some((
+    Ok((
         doi.to_owned(),
         concept,
         row.get_str("service").ok().map(str::to_owned),
-    )))
+    ))
+}
+
+pub(crate) struct Publication {
+    pub doi: String,
+    pub concept: Option<String>,
+    pub service: String,
+    row: Document,
+}
+
+/// One indexed query per page. A stale or malformed checkpoint cannot obscure
+/// another paper's DOI. Both the original and the versioned keys are supported.
+// verus-boundary f5942a3112440de347f7d1117dc5a365b63cfc216822178e562299a5ff0167b0 Batch MongoDB journal keys and reduce matching rows to one public_paper_doi result per problem, omitting collisions.
+pub(crate) async fn publications<'a>(
+    app: &App,
+    lookups: impl IntoIterator<Item = PaperLookup<'a>>,
+) -> Result<HashMap<String, Publication>> {
+    let mut records = HashMap::new();
+    let Ok(site) = site(app) else {
+        return Ok(records);
+    };
+    let mut expected = HashMap::new();
+    let mut ids = Vec::new();
+    for lookup in lookups {
+        if let Some(work) = lookup.origin.work() {
+            ids.push(format!("{work}:{}", lookup.origin.commit));
+            ids.push(work.clone());
+            expected.insert(work, lookup);
+        }
+    }
+    if expected.is_empty() {
+        return Ok(records);
+    }
+    let mut cursor = app.store.durable_collection(JOBS)
+        .find(doc!{"_id":{"$in":ids},"origin":site,"verified":{"$exists":true}})
+        .projection(doc!{
+            "origin":1,"problem":1,"repository":1,"repoId":1,"target":1,"first":1,"proof":1,"commit":1,
+            "tex":1,"pdf":1,"source":1,"verified":1,"job":1,"parent":1,"service":1,
+            "edition":1,"account":1,"version":1
+        })
+        .max_time(crate::problems::MAX_TIME)
+        .await?;
+    while let Some(row) = cursor.try_next().await? {
+        let Ok(id) = row.get_str("_id") else { continue };
+        let Some(paper) = expected.get(id.split(':').next().unwrap_or_default()) else {
+            continue;
+        };
+        let origin = &paper.origin;
+        let Ok((doi, concept, Some(service))) = verified(&row, origin, paper.pdf, paper.source)
+        else {
+            continue;
+        };
+        let same = row.get_str("origin").ok() == Some(site)
+            && binding(origin, paper.first, paper.pdf, paper.source)
+                .iter()
+                .all(|(key, value)| row.get(key) == Some(value));
+        if !paper_policy::public_paper_doi(
+            same,
+            service == "https://zenodo.org",
+            doi.starts_with("10.5281/zenodo."),
+        ) {
+            continue;
+        }
+        // A work has at most two matching journal keys. Never choose between conflicting records.
+        if records
+            .insert(
+                origin.problem.to_owned(),
+                Publication {
+                    doi,
+                    concept,
+                    service,
+                    row,
+                },
+            )
+            .is_some()
+        {
+            records.remove(origin.problem);
+        }
+    }
+    Ok(records)
+}
+
+impl Publication {
+    /// Only the detail page reads the immutable receipt. Withdrawal stops future
+    /// writes and does not change an already verified public byline.
+    // verus-boundary e6b2dd0ee23e6c3cfa69aaf244ac4c1e3ce07ee38c4e87c47e12e608024d6850 Load the digest-checked receipt and apply paper_bibliography and RDM metadata validation to its release and byline fields.
+    pub(crate) async fn bibliography(&self, app: &App) -> Option<solution_paper::Bibliography> {
+        let field = |name: &str| self.row.get_str(name).ok();
+        let (edition, _) = receipt(app, field("edition")?, field("account")?)
+            .await
+            .ok()?;
+        let w = &edition.approval.work;
+        if !paper_policy::paper_bibliography(
+            w["problem"] == field("problem")?
+                && w["repository"] == field("repository")?
+                && w["repository_id"] == field("repoId")?,
+            w["first_merge"] == field("first")?
+                && w["proof_sha"] == field("proof")?
+                && w["target_sha256"] == field("target")?,
+            w["work"] == field("_id")?.split(':').next()?
+                && w["commit"] == field("commit")?
+                && w["tex_sha256"] == field("tex")?,
+            w["pdf"]["sha256"] == field("pdf")? && w["source"]["sha256"] == field("source")?,
+            self.row.get_i64("version").ok()?,
+            w["current_version"].as_i64()?,
+        ) {
+            return None;
+        }
+        // This is the same pure metadata validation used at publication. It
+        // checks both ordered author lists, affiliations, ORCIDs and date.
+        let key = rdm::operation_key(w).ok()?;
+        rdm::metadata::draft(w, &key).ok()?;
+        solution_paper::Bibliography::from_work(w)
+    }
 }
 
 // verus-boundary 7341d90c055ef41a3e4313c3c7eb611e0e6ea483129de1bac95c741535771d62 Re-read the original receipt, submission scope, accepted proof and live client grant before each remote mutation.

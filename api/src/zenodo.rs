@@ -14,7 +14,7 @@ mod publication;
 mod rdm;
 pub(crate) mod release;
 pub(crate) use grant::OAuth;
-pub(crate) use ledger::readback;
+pub(crate) use ledger::{publications, readback, PaperLookup};
 
 const EDITIONS: &str = "zenodoEditions";
 const BATCHES: &str = "zenodoSubmissions";

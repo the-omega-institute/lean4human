@@ -2808,6 +2808,288 @@ fn catalog_scale_id(seq: u64) -> String {
     format!("L4H-20261209-120000-{seq:04X}-Catalog")
 }
 
+#[tokio::test]
+async fn catalog_solution_papers_document_the_public_query_and_reject_invalid_values_before_io() {
+    use utoipa::OpenApi;
+    let spec = serde_json::to_value(problems::ProblemCatalog::openapi()).unwrap();
+    let get = &spec["paths"]["/api/v1/problems"]["get"];
+    assert!(get["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "solutionPaper" && p["in"] == "query"));
+    let schemas = &spec["components"]["schemas"];
+    // Subject fields are flattened into ProblemSummary through OpenAPI allOf.
+    assert!(schemas["ProblemSummary"]["allOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|part| part["properties"]["solutionPaper"].is_object()));
+    assert!(schemas["SolutionPaperSummary"]["properties"]["doi"].is_object());
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    for value in [
+        "",
+        "all",
+        "DOI",
+        "doi&solutionPaper=available",
+        "doi&solutionPaper=doi",
+    ] {
+        let error = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/problems?solutionPaper={value}"),
+            &HeaderMap::new(),
+            Value::Null,
+            400,
+        )
+        .await;
+        assert_eq!(error["error"], "invalid_catalog_query");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn catalog_solution_papers_match_current_releases_before_pagination() {
+    let (mut env, db) = mongo_fixture().await;
+    let site = "https://lean4human.org";
+    env.insert("PUBLIC_BASE_URL".into(), site.into());
+    let mut problems = Vec::new();
+    let mut receipts = Vec::new();
+    let mut deposits = Vec::new();
+    let commit = "d".repeat(40);
+    let first = "c".repeat(40);
+    let proof = "b".repeat(40);
+    let (tex, pdf, source) = ("1".repeat(64), "2".repeat(64), "3".repeat(64));
+    // Two DOI results are separated by more than a MongoDB initial cursor batch.
+    for seq in 1..=120 {
+        let id = catalog_scale_id(seq);
+        let repository = format!("lean4human/{id}");
+        let (mut row, receipt) = proof_pair(seq, seq as u32, &id, "42", &[], "proved");
+        row.get_document_mut("repository")
+            .unwrap()
+            .insert("url", format!("https://github.com/{repository}"));
+        let origin = proofs::PaperOrigin {
+            problem: &id,
+            repository: &repository,
+            id: seq,
+            target: VERIFIED_DIGEST,
+            proof: &proof,
+            commit: &commit,
+            manifest: "",
+        };
+        let manifest =
+            problems::solution_paper::manifest_digest(&origin, &tex, &pdf, &source).unwrap();
+        let mut paper = doc! {
+            "repo":seq.to_string(),"repository":&repository,"installation":"123",
+            "target":VERIFIED_DIGEST,"first":&first,"proof":&proof,"commit":&commit,
+            "run":"1","number":1_i64,"attempt":1_i64,"manifest":manifest,
+            "pdf":&pdf,"source":&source
+        };
+        match seq {
+            120 => paper = doc! {"number":1_i64},
+            119 => {
+                paper.remove("source");
+            }
+            118 => {
+                paper.insert("first", "e".repeat(40));
+            }
+            117 => {
+                paper.insert("proof", "e".repeat(40));
+            }
+            116 => {
+                paper.insert("target", "e".repeat(64));
+            }
+            115 => {
+                row.remove("acceptedSolution");
+            }
+            114 => {
+                paper.insert("repo", "900");
+            }
+            110 => {
+                row.insert(
+                    "references",
+                    vec![doc! {
+                        "citation":"Prior publication","locator":"p. 2","role":"prior-solution"
+                    }],
+                );
+            }
+            _ => {}
+        }
+        if seq != 109 {
+            row.insert("solutionPaper", paper);
+        }
+        if matches!(seq, 1 | 108 | 110..=113) {
+            let work = origin.work().unwrap();
+            let number = 1000 + seq;
+            let doi = format!("10.5281/zenodo.{number}");
+            let mut deposit = doc! {
+                "_id":format!("{work}:{commit}"),"problem":&id,"origin":site,
+                "service":"https://zenodo.org","commit":&commit,"repository":&repository,
+                "repoId":seq.to_string(),"target":VERIFIED_DIGEST,"first":&first,
+                "proof":&proof,"pdf":&pdf,"source":&source,"tex":&tex,
+                "verified":&doi,"parent":"40",
+                "job":json!({"deposit_id":number,"phase":"published","doi":doi}).to_string()
+            };
+            match seq {
+                113 => {
+                    deposit.insert("commit", "a".repeat(40));
+                }
+                112 => {
+                    deposit.insert("job", "invalid");
+                }
+                111 => {
+                    deposit.remove("verified");
+                }
+                108 => {
+                    // Conflicting versioned and original keys for the very same files.
+                    let mut other = deposit.clone();
+                    other.insert("_id", work);
+                    other.insert("verified", "10.5281/zenodo.9108");
+                    other.insert(
+                        "job",
+                        json!({"deposit_id":9108,"phase":"published","doi":"10.5281/zenodo.9108"})
+                            .to_string(),
+                    );
+                    deposits.push(other);
+                }
+                _ => {}
+            }
+            deposits.push(deposit);
+        }
+        problems.push(row);
+        receipts.push(receipt);
+    }
+    db.collection::<Document>("proofProblems")
+        .insert_many(problems)
+        .await
+        .unwrap();
+    db.collection::<Document>("proofRecords")
+        .insert_many(receipts)
+        .await
+        .unwrap();
+    let ledger = db.collection::<Document>("zenodoDeposits");
+    ledger.insert_many(deposits).await.unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let headers = HeaderMap::new();
+    let get = async |query: String| {
+        expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/problems?{query}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await
+    };
+    let all = get("status=all".into()).await;
+    for row in &all["problems"].as_array().unwrap()[..7] {
+        assert!(row.get("solutionPaper").is_none(), "{row}");
+    }
+    assert!(all["problems"][11].get("solutionPaper").is_none());
+    let available = get("solutionPaper=available&limit=4".into()).await;
+    assert_eq!(
+        available["problems"].as_array().unwrap(),
+        &all["problems"].as_array().unwrap()[7..11]
+    );
+    for index in 0..3 {
+        assert_eq!(available["problems"][index]["solutionPaper"], json!({}));
+    }
+    assert_eq!(
+        available["problems"][3]["solutionPaper"],
+        json!({"doi":"10.5281/zenodo.1110"})
+    );
+    assert_eq!(available["nextBefore"], catalog_scale_id(110));
+    let next = get(format!(
+        "solutionPaper=available&limit=1&before={}",
+        catalog_scale_id(110)
+    ))
+    .await;
+    assert_eq!(next["problems"][0]["problemId"], catalog_scale_id(108));
+    assert_eq!(next["problems"][0]["solutionPaper"], json!({}));
+    let original = get("solutionPaper=doi&literatureSolution=unrecorded".into()).await;
+    assert_eq!(original["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(original["problems"][0]["problemId"], catalog_scale_id(1));
+    for extra in ["", "&tag.status=proved&sort=resolved&q=English"] {
+        let query = format!("solutionPaper=doi&limit=1{extra}");
+        let page = get(query.clone()).await;
+        assert_eq!(page["problems"][0], available["problems"][3]);
+        let before = page["nextBefore"].as_str().unwrap();
+        let older = get(format!("{query}&before={before}")).await;
+        assert_eq!(older["problems"][0]["problemId"], catalog_scale_id(1));
+        assert_eq!(
+            older["problems"][0]["solutionPaper"]["doi"],
+            "10.5281/zenodo.1001"
+        );
+        assert!(older["nextBefore"].is_null());
+        let after = older["previousAfter"].as_str().unwrap();
+        assert_eq!(get(format!("{query}&after={after}")).await, page);
+    }
+    for extra in ["tag.status=unproved", "q=missing", "status=disproved"] {
+        let page = get(format!("solutionPaper=available&{extra}")).await;
+        assert_eq!(page["problems"], json!([]));
+    }
+    // One batch lookup for a full page, even with a corrupt adjacent DOI record.
+    db.run_command(doc! {"profile":2}).await.unwrap();
+    let full = get("solutionPaper=available&limit=50".into()).await;
+    db.run_command(doc! {"profile":0}).await.unwrap();
+    assert_eq!(full["problems"].as_array().unwrap().len(), 50);
+    // At level 2 MongoDB also records the catalog read and its killCursors.
+    let reads = db.collection::<Document>("system.profile");
+    let namespace = doc! {"ns":format!("{}.zenodoDeposits", db.name())};
+    assert_eq!(reads.count_documents(namespace.clone()).await.unwrap(), 1);
+    let lookup = reads.find_one(namespace).await.unwrap().unwrap();
+    assert_eq!(
+        lookup
+            .get_document("command")
+            .unwrap()
+            .get_str("find")
+            .unwrap(),
+        "zenodoDeposits"
+    );
+    assert!(lookup.get_str("planSummary").unwrap().contains("IXSCAN"));
+    for mode in ["available", "doi"] {
+        let mut samples = Vec::new();
+        for _ in 0..20 {
+            let start = std::time::Instant::now();
+            let page = get(format!("solutionPaper={mode}&limit=50")).await;
+            samples.push(start.elapsed());
+            let expected = if mode == "doi" { 2 } else { 50 };
+            assert_eq!(page["problems"].as_array().unwrap().len(), expected);
+        }
+        samples.sort_unstable();
+        println!(
+            "catalog_solution_papers rows=120 mode={mode} n=20 concurrency=1 in_process_with_router p95_ms={:.3}",
+            samples[18].as_secs_f64() * 1000.0
+        );
+    }
+    // Fail the ledger read within this disposable fixture database only.
+    ledger.drop().await.unwrap();
+    db.collection::<Document>("brokenLedger")
+        .insert_one(doc! {"broken":123})
+        .await
+        .unwrap();
+    db.run_command(doc! {"create":"zenodoDeposits","viewOn":"brokenLedger",
+    "pipeline":[{"$replaceWith":"$broken"}]})
+        .await
+        .unwrap();
+    let degraded = get("solutionPaper=available&limit=4".into()).await;
+    assert_eq!(degraded["problems"][3]["problemId"], catalog_scale_id(110));
+    assert_eq!(degraded["problems"][3]["solutionPaper"], json!({}));
+    expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?solutionPaper=doi",
+        &headers,
+        Value::Null,
+        503,
+    )
+    .await;
+    db.drop().await.unwrap();
+}
+
 const LATEST_RESULTS: &str = "locale=zh&sort=resolved&tag.form=conjecture&tag.form=open-question&tag.status=proved&tag.status=disproved&literatureSolution=unrecorded";
 
 #[tokio::test]

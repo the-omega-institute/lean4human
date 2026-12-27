@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { pageHref, type Locale } from './locale.ts'
 import { paperHref } from './paperRoutes.ts'
+import { bylineOrcid } from './paperCitation.ts'
 import { problemHref, validProblemId } from './problems.ts'
 import { decimalId, honorCategory, validFormFlag, proofProblemId, proofSha, proofTotals, proofVerdict, receiptTime, type HonorCategory } from './leaderboard.ts'
 
@@ -140,17 +141,6 @@ function bylineName(raw: string) {
   if (/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(raw)) return null
   const name = raw.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
   return [...name].length <= 100 ? name : null
-}
-
-function bylineOrcid(raw: string) {
-  const id = raw.trim().replace(/^https:\/\/orcid\.org\//, '')
-  if (!/^(?:\d{15}|(?:\d{4}-){3}\d{3})[\dXx]$/.test(id)) return null
-  const digits = id.replaceAll('-', '').toUpperCase()
-  // ORCID uses ISO 7064 MOD 11-2, with X representing a check digit of ten.
-  let state = 0
-  for (const digit of digits.slice(0, 15)) state = ((state + Number(digit)) * 2) % 11
-  if (digits[15] !== '0123456789X'[(12 - state) % 11]) return null
-  return digits.replace(/(.{4})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4')
 }
 
 // A saved linked preference can outlive the binding. Keep the other fields editable.

@@ -9,7 +9,7 @@ use crate::{
         github::{self, FailureCode, RequestBuilder},
         repository_owner, ProofAccess,
     },
-    repository_policy as policy, ApiError, App, Result, MISSING,
+    repository_policy as policy, zenodo, ApiError, App, Result, MISSING,
 };
 use axum::{
     body::Bytes,
@@ -22,6 +22,7 @@ use mongodb::bson::{self, doc, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     io::{Cursor, Read},
     sync::Mutex,
 };
@@ -49,7 +50,7 @@ struct Topic {
 }
 
 impl Topic {
-    // verus-boundary 27871cbe197689c6afb66a094f5289b5a84f13b513514aef79c8768835ea7d7e Join the current accepted receipt via MongoDB with_accepted_solution and map the scoped database IDs through paper_registration.
+    // verus-boundary 19caa4fdd29f1a6221b6d42fd6821e2e5ecdf22c2209ccd36da4ffaf26988a20 Join the current accepted receipt via MongoDB with_accepted_solution and pass its scoped fields to Topic::from_row.
     async fn read(app: &App, problem: &str) -> Result<(Self, Option<Document>)> {
         let mut filter = published_evidence();
         filter.extend(problem_identifier_filter(problem).ok_or(MISSING)?);
@@ -68,6 +69,14 @@ impl Topic {
             .try_next()
             .await?
             .ok_or(MISSING)?;
+        Ok((
+            Self::from_row(problem, &row)?,
+            row.get_document("solutionPaper").ok().cloned(),
+        ))
+    }
+
+    // verus-boundary 3e73a7d4a64e5bd0137cac7ac86879068b1e3432e3cf8f379a3f9ec81fb8c018 Decode the repository URL and BSON fields and apply paper_registration to the GitHub coordinates.
+    fn from_row(problem: &str, row: &Document) -> Result<Self> {
         let repo = row.get_document("repository").map_err(|_| MISSING)?;
         let base = repository_url(repo.get_str("url").map_err(|_| MISSING)?).ok_or(MISSING)?;
         let slug = base.path().trim_start_matches('/');
@@ -82,26 +91,41 @@ impl Topic {
         ) {
             return Err(MISSING);
         }
-        Ok((
-            Self {
-                problem: problem.into(),
-                installation: installation.into(),
-                id: id.parse().map_err(|_| MISSING)?,
-                repository: slug.into(),
-                target: row
-                    .get_document("target")
-                    .and_then(|d| d.get_str("digest"))
-                    .map_err(|_| MISSING)?
-                    .into(),
-                first: row
-                    .get_document("acceptedSolution")
-                    .and_then(|d| d.get_str("mergeSha"))
-                    .map_err(|_| MISSING)?
-                    .into(),
-                proof: row.get_str("proof").map_err(|_| MISSING)?.into(),
+        Ok(Self {
+            problem: problem.into(),
+            installation: installation.into(),
+            id: id.parse().map_err(|_| MISSING)?,
+            repository: slug.into(),
+            target: row
+                .get_document("target")
+                .and_then(|d| d.get_str("digest"))
+                .map_err(|_| MISSING)?
+                .into(),
+            first: row
+                .get_document("acceptedSolution")
+                .and_then(|d| d.get_str("mergeSha"))
+                .map_err(|_| MISSING)?
+                .into(),
+            proof: row.get_str("proof").map_err(|_| MISSING)?.into(),
+        })
+    }
+
+    // verus-boundary 5b93463e8602187253a6d15a2407308a07b6a70f0c29f9e0497de702fd2b4ccd Map the accepted receipt and pinned release fields to the local journal lookup.
+    fn lookup<'a>(&'a self, paper: &'a PaperMetadata) -> zenodo::PaperLookup<'a> {
+        zenodo::PaperLookup {
+            origin: proofs::PaperOrigin {
+                problem: &self.problem,
+                repository: &paper.repository,
+                id: self.id,
+                target: &paper.target_digest,
+                proof: &self.proof,
+                commit: &paper.commit,
+                manifest: &paper.manifest_sha256,
             },
-            row.get_document("solutionPaper").ok().cloned(),
-        ))
+            first: &self.first,
+            pdf: &paper.pdf_sha256,
+            source: &paper.source_sha256,
+        }
     }
 }
 
@@ -125,7 +149,7 @@ struct PublishedPaper {
 }
 
 impl PublishedPaper {
-    // verus-boundary 785cc14b8cb0f84dee1633ba3f87096b0ea68c5ddf6f0ab1226a2cd50776107b Check the saved receipt coordinates and format URLs from the registered repository and verified SHA.
+    // verus-boundary 9da9f43e936026a985f7a85a40f435c0a919201fde24a79ab56a57133efebf52 Check the saved receipt coordinates via paper_binding and format URLs from the registered repository and verified SHA.
     fn metadata(self, topic: &Topic) -> Result<PaperMetadata> {
         if !policy::paper_binding(
             self.repo == topic.id.to_string()
@@ -158,12 +182,14 @@ impl PublishedPaper {
             doi: None,
             concept_doi: None,
             record_origin: None,
+            bibliography: None,
         })
     }
 }
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = SolutionPaperMetadata)]
 pub(crate) struct PaperMetadata {
     repository: String,
     commit: String,
@@ -180,6 +206,94 @@ pub(crate) struct PaperMetadata {
     concept_doi: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     record_origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bibliography: Option<Bibliography>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Bibliography {
+    title: String,
+    authors: Vec<PaperAuthor>,
+    published_on: String,
+    version: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = SolutionPaperAuthor)]
+pub(crate) struct PaperAuthor {
+    name: String,
+    kind: AuthorKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    affiliation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    orcid: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum AuthorKind {
+    Personal,
+    Organization,
+}
+
+impl Bibliography {
+    // verus-boundary ab59eb2c83baba96a0f852ebe184f84402836ae06ae59cb110f1f4dd0941202c Map the validated public creator JSON in order to typed bylines and canonicalize optional ORCID identifiers.
+    pub(crate) fn from_work(work: &Value) -> Option<Self> {
+        let authors = work["authors"]
+            .as_array()?
+            .iter()
+            .zip(work["creators"].as_array()?)
+            .map(|(author, creator)| {
+                let kind = match creator["person_or_org"]["type"].as_str()? {
+                    "personal" => AuthorKind::Personal,
+                    "organizational" => AuthorKind::Organization,
+                    _ => return None,
+                };
+                Some(PaperAuthor {
+                    name: author["name"].as_str()?.into(),
+                    kind,
+                    affiliation: author["affiliation"].as_str().map(str::to_owned),
+                    orcid: author["orcid"].as_str().and_then(crate::papers::orcid),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            title: work["title"].as_str()?.into(),
+            authors,
+            published_on: work["published_on"].as_str()?.into(),
+            version: work["current_version"].as_i64()?,
+        })
+    }
+}
+
+pub(super) struct CurrentPaper {
+    topic: Topic,
+    metadata: PaperMetadata,
+}
+
+// verus-boundary 9f3c77a043ea8561040695b50a864edb770909e797a441aea760ae6d2a382130 Deserialize a catalog BSON row through the same paper_registration and paper_binding checks as the detail page.
+pub(super) fn current_paper(problem: &str, row: &Document) -> Option<CurrentPaper> {
+    let topic = Topic::from_row(problem, row).ok()?;
+    let saved: PublishedPaper =
+        bson::deserialize_from_document(row.get_document("solutionPaper").ok()?.clone()).ok()?;
+    let metadata = saved.metadata(&topic).ok()?;
+    Some(CurrentPaper { topic, metadata })
+}
+
+// verus-boundary c9a3277dc41edff18c42ee03b4ea577869d9c4b05f7793f0d88bf3b228d2776e Project only problem identifiers and verified version DOIs from the batch MongoDB ledger lookup.
+pub(super) async fn verified_dois(
+    app: &App,
+    papers: &[CurrentPaper],
+) -> Result<HashMap<String, String>> {
+    let lookups = papers
+        .iter()
+        .map(|paper| paper.topic.lookup(&paper.metadata));
+    Ok(zenodo::publications(app, lookups)
+        .await?
+        .into_iter()
+        .map(|(problem, publication)| (problem, publication.doi))
+        .collect())
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1010,14 +1124,23 @@ pub(crate) async fn refresh(
 pub(super) struct PaperQuery {
     #[serde(default)]
     links_only: bool,
+    view: Option<PaperView>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PaperView {
+    Public,
 }
 
 /// Return GitHub links and publisher-reported digests without fetching any files.
 #[utoipa::path(get,path="/api/v1/problems/{problemId}/solution-paper",operation_id="getSolutionPaper",
-    params(("problemId"=String,Path),("linksOnly"=Option<bool>,Query,description="Skip publication record lookups.")),responses(
+    params(("problemId"=String,Path),("linksOnly"=Option<bool>,Query,description="Skip publication lookups when no view is selected."),
+        ("view"=Option<String>,Query,description="public reads only locally verified Zenodo metadata. It takes priority over linksOnly. Omit both options for the archive lookup.")),responses(
         (status=200,description="Pinned GitHub assets for the latest published paper merge.",body=PaperMetadata),
+        (status=400,description="Invalid publication view or linksOnly flag."),
         (status=404,description="No matching publication"),(status=503,description="Provider unavailable")))]
-// verus-boundary 54d79e5fd8efd704385803b46935b0b2e4e57a9d94c49034d639d257df5c4c6e Read the accepted receipt and stored publication together from MongoDB. Only archive clients also need DOI records.
+// verus-boundary fcbeeaf74568e2a86d1847e14811ea41b756b36ef8067fec5c11f0cf10792d35 Serve the links, public ledger or archive lookup selected by the Axum query and omit unavailable enrichment.
 pub(super) async fn metadata(
     State(app): State<App>,
     Path(problem): Path<String>,
@@ -1027,18 +1150,22 @@ pub(super) async fn metadata(
     let saved: PublishedPaper =
         bson::deserialize_from_document(saved.ok_or(MISSING)?).map_err(|_| MISSING)?;
     let mut paper = saved.metadata(&topic)?;
-    if query.links_only {
+    if query.links_only && query.view.is_none() {
         return Ok(Json(paper));
     }
-    let origin = proofs::PaperOrigin {
-        problem: &topic.problem,
-        repository: &paper.repository,
-        id: topic.id,
-        target: &paper.target_digest,
-        proof: &topic.proof,
-        commit: &paper.commit,
-        manifest: &paper.manifest_sha256,
-    };
+    let lookup = topic.lookup(&paper);
+    if let Some(PaperView::Public) = query.view {
+        if let Ok(mut records) = zenodo::publications(&app, [lookup]).await {
+            if let Some(record) = records.remove(&topic.problem) {
+                paper.bibliography = record.bibliography(&app).await;
+                paper.doi = Some(record.doi);
+                paper.concept_doi = record.concept;
+                paper.record_origin = Some(record.service);
+            }
+        }
+        return Ok(Json(paper));
+    }
+    let origin = lookup.origin;
     paper.doi = match crate::zenodo::readback(
         &app,
         &origin,
