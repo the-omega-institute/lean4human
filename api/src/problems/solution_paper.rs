@@ -169,7 +169,7 @@ pub(crate) struct PaperMetadata {
     commit: String,
     tag: String,
     target_digest: String,
-    manifest_sha256: String,
+    pub(crate) manifest_sha256: String,
     pdf_sha256: String,
     source_sha256: String,
     pdf_url: String,
@@ -911,11 +911,12 @@ pub(crate) async fn announce(
     Ok(())
 }
 
-// verus-boundary e33734db581692b250144005066231edde61e49d63742abe6f25921c4d7ee668 Bind live GitHub metadata to the accepted solution and use a conditional MongoDB update to prevent stale completions from replacing a newer run.
+// verus-boundary 241ffd56f3c4fbf7d77e13f432c9a68daa5f3afcb83865bc9579e4518ab486ee Bind live GitHub metadata to the accepted solution and use a conditional MongoDB update to prevent stale completions from replacing a newer run.
 pub(crate) async fn refresh_links(
     app: &App,
     problem: &str,
     event: Option<(u64, &str, u64, i64)>,
+    expected_manifest: Option<&str>,
 ) -> Result<(PaperMetadata, Version)> {
     let (topic, _) = Topic::read(app, problem).await?;
     if event.is_some_and(|(repo, _, _, _)| repo != topic.id) {
@@ -934,6 +935,9 @@ pub(crate) async fn refresh_links(
     .links(event.map(|(_, commit, run, attempt)| (commit, run, attempt)))
     .await?;
     let [manifest, pdf, source] = &version.assets;
+    if expected_manifest.is_some_and(|expected| expected != manifest.digest) {
+        return Err(ApiError(StatusCode::CONFLICT, "solution_paper_changed"));
+    }
     let paper = PublishedPaper {
         repo: topic.id.to_string(),
         installation: topic.installation.clone(),
@@ -986,7 +990,7 @@ pub(crate) async fn refresh_links(
         (status=403,description="Current personal organization administrator required."),
         (status=404,description="No matching paper"),(status=409,description="Newer release or topic change"),
         (status=503,description="Provider unavailable")))]
-// verus-boundary 3c019cf9d7d92e717cc4e54e67ea4889922e7476755843dd8aa041a100607416 Require the signed administrator and empty business body before refreshing the named topic.
+// verus-boundary b13aff43d4499733b3bdd4102c14d34e72eb8bb4a5799fa559a5ae323b808b59 Require the signed administrator and empty business body before refreshing the named topic.
 pub(crate) async fn refresh(
     State(app): State<App>,
     headers: HeaderMap,
@@ -997,7 +1001,7 @@ pub(crate) async fn refresh(
     if !body.as_object().is_some_and(|map| map.is_empty()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "unexpected_refresh_body"));
     }
-    let (metadata, _) = refresh_links(&app, &problem, None).await?;
+    let (metadata, _) = refresh_links(&app, &problem, None, None).await?;
     Ok(Json(metadata))
 }
 

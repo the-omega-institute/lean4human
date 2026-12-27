@@ -61,6 +61,7 @@ fn zip_source(files: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 struct Fixture {
+    on_request: Option<Arc<tokio::sync::Notify>>,
     run: Value,
     merge: Value,
     changed_page: Option<usize>,
@@ -87,6 +88,7 @@ impl Fixture {
         let tag = format!("solution-paper-{MERGE}");
         let repo = json!({"id":42,"full_name":REPO,"private":false,"default_branch":"main"});
         let mut fixture = Self {
+            on_request: None,
             merge: json!({"sha":MERGE,"parents":[{"sha":FIRST},{"sha":LATER}],
                 "files":[{"filename":"paper/note.tex","status":"added"}]}),
             changed_page: None,
@@ -124,6 +126,9 @@ impl Fixture {
     }
 
     fn respond(&mut self, path: &str, accept: &str) -> Response {
+        if let Some(signal) = self.on_request.take() {
+            signal.notify_one();
+        }
         self.requests += 1;
         if self.outage {
             return StatusCode::BAD_GATEWAY.into_response();
@@ -585,16 +590,22 @@ async fn github_release_without_registered_account_in_both_orders() {
 }
 
 async fn delivery(early: Option<bool>, publish: bool) {
-    deliver_fixture(early, publish, false).await;
+    deliver_fixture(early, publish, false, false).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_release_redelivery_recovers_unbound_initial_grant() {
-    deliver_fixture(Some(false), true, true).await;
+    deliver_fixture(Some(false), true, true, false).await;
 }
 
-async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool) {
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn signed_release_recovers_after_grant_outage_without_redelivery() {
+    deliver_fixture(Some(false), true, false, true).await;
+}
+
+async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recovery: bool) {
     use crate::auth::tests::{defaults, mongo_fixture, verified_receipt_fixture};
     use crate::provisioning::tests::settings;
     use axum::body::{to_bytes, Body};
@@ -697,7 +708,7 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool) {
         .unwrap()
         .push(json!({"filename":"Lean/Proof.lean","status":"modified"}));
     if early.is_none() {
-        let (paper, _) = refresh_links(&app, NAME, None).await.unwrap();
+        let (paper, _) = refresh_links(&app, NAME, None, None).await.unwrap();
         assert_eq!(paper.commit, MERGE);
         assert_eq!(data.lock().unwrap().file_requests, 0);
         assert_eq!(
@@ -780,7 +791,10 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool) {
             start.elapsed()
         );
         assert_eq!(data.lock().unwrap().requests, 0);
-        assert_eq!(refresh_links(&app, NAME, None).await.err().unwrap().0, 503);
+        assert_eq!(
+            refresh_links(&app, NAME, None, None).await.err().unwrap().0,
+            503
+        );
         assert_eq!(get(format!("{url}?linksOnly=true")).await.0.status, 200);
         data.lock().unwrap().outage = false;
     }
@@ -829,6 +843,108 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool) {
     println!("two signed delivery receipts {:?}", start.elapsed());
     if let Some(early) = early {
         use crate::zenodo::release;
+        if recovery {
+            let grants = db.collection::<Document>("zenodoClientGrants");
+            let key = crate::auth::sha256("https://zenodo.org/mock-client");
+            grants
+                .insert_one(doc! {"_id":&key,"generation":crate::auth::secret(),
+                "phase":"pending","exchangeStarted":2})
+                .await
+                .unwrap();
+            release::drain(&app).await.unwrap();
+            let failed = inbox
+                .find_one(doc! {"state":"failed","queued":false,"batch":{"$exists":false}})
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                failed.get_str("failureCode").ok(),
+                Some("zenodo_unavailable")
+            );
+            assert!(failed.get_datetime("retryAt").unwrap() > &mongodb::bson::DateTime::now());
+            let before = data.lock().unwrap().requests;
+            release::retry_due(&app).await.unwrap();
+            assert_eq!(data.lock().unwrap().requests, before);
+            let due = mongodb::bson::DateTime::from_millis(1);
+            // Exercise the actual worker on restart, then interrupt the claim at GitHub.
+            inbox
+                .update_one(doc! {}, doc! {"$set":{"retryAt":due}})
+                .await
+                .unwrap();
+            let reading = Arc::new(tokio::sync::Notify::new());
+            data.lock().unwrap().on_request = Some(reading.clone());
+            tokio::select! {
+                _ = crate::zenodo::run_pending(&app) => panic!("worker exited"),
+                result = tokio::time::timeout(std::time::Duration::from_secs(10), reading.notified()) => result.unwrap(),
+            }
+            assert_eq!(
+                inbox
+                    .count_documents(doc! {"state":"failed","queued":false,
+                    "retryAt":{"$gt":mongodb::bson::DateTime::now()}})
+                    .await
+                    .unwrap(),
+                1
+            );
+            // The timer cannot turn a pending exchange into another OAuth request.
+            inbox
+                .update_one(doc! {}, doc! {"$set":{"retryAt":due}})
+                .await
+                .unwrap();
+            release::retry_due(&app).await.unwrap();
+            assert_eq!(
+                grants
+                    .count_documents(doc! {"_id":&key,"phase":"pending"})
+                    .await
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                inbox
+                    .count_documents(doc! {"retryCount":1i64,"state":"failed"})
+                    .await
+                    .unwrap(),
+                1
+            );
+            // A mismatched manifest stops before intake or any new grant.
+            inbox
+                .update_one(
+                    doc! {},
+                    doc! {"$set":{"retryAt":due,"retryManifest":"0".repeat(64)}},
+                )
+                .await
+                .unwrap();
+            release::retry_due(&app).await.unwrap();
+            assert_eq!(
+                inbox
+                    .count_documents(
+                        doc! {"failureCode":"solution_paper_changed","retryAt":{"$exists":false}}
+                    )
+                    .await
+                    .unwrap(),
+                1
+            );
+            // Restore the original failure fixture and simulate grant availability.
+            inbox.replace_one(doc! {}, failed).await.unwrap();
+            grants.delete_one(doc! {"_id":key}).await.unwrap();
+            inbox
+                .update_one(
+                    doc! {},
+                    doc! {"$set":{"retryAt":mongodb::bson::DateTime::from_millis(1)}},
+                )
+                .await
+                .unwrap();
+            let recovered = Instant::now();
+            let (a, b, c) = tokio::join!(
+                release::retry_due(&app),
+                release::retry_due(&app),
+                release::retry_due(&app)
+            );
+            a.unwrap();
+            b.unwrap();
+            c.unwrap();
+            println!("concurrent timed recovery {:?}", recovered.elapsed());
+            assert_eq!(inbox.count_documents(doc! {"state":"submitted","retryAt":{"$exists":false},"failureCode":{"$exists":false},"batch":{"$exists":true}}).await.unwrap(),1);
+        }
         if legacy {
             let key = crate::auth::sha256("https://zenodo.org/mock-client");
             let grants = db.collection::<Document>("zenodoClientGrants");
@@ -984,7 +1100,10 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool) {
         assert_eq!(notice(run).await.unwrap().status(), 202);
         assert_eq!(get(format!("{url}?linksOnly=true")).await.0.status, 404);
         data.lock().unwrap().outage = false;
-        assert_eq!(refresh_links(&app, NAME, None).await.err().unwrap().0, 409);
+        assert_eq!(
+            refresh_links(&app, NAME, None, None).await.err().unwrap().0,
+            409
+        );
         assert_eq!(get(format!("{url}?linksOnly=true")).await.0.status, 404);
         assert_eq!(
             db.collection::<Document>("githubIdentities")

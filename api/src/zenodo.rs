@@ -24,6 +24,33 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "zenodo_submission_cha
 const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "zenodo_unavailable");
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_zenodo_edition");
 
+// verus-boundary 219d59cb333f261e42fbf93a05909d7b4734acf4ea615c605887087e716b4727 Project only HTTP status, fixed stage, transport class and elapsed header latency. Never format request errors, bodies, URLs or headers.
+fn observe_http(
+    stage: &'static str,
+    started: std::time::Instant,
+    response: std::result::Result<StatusCode, &reqwest::Error>,
+) {
+    let outcome = match response {
+        Err(e) if e.is_timeout() => "timeout",
+        Err(e) if e.is_connect() => "connect",
+        Err(e) if e.is_builder() => "local_request",
+        Err(_) => "transport",
+        Ok(StatusCode::FORBIDDEN) => "forbidden",
+        Ok(StatusCode::TOO_MANY_REQUESTS) => "rate_limited",
+        Ok(code) if code.is_server_error() => "upstream_5xx",
+        Ok(code) if code.is_success() => "http_success",
+        Ok(code) if code.is_redirection() => "redirect",
+        Ok(_) => "http_other",
+    };
+    tracing::info!(
+        event = "zenodo_http",
+        stage,
+        outcome,
+        status = response.ok().map(|s| s.as_u16()),
+        duration_ms = started.elapsed().as_secs_f64() * 1000.0
+    );
+}
+
 // verus-boundary 895ceb7ac69d576e2e2f2c739257eeac30f1ff3d78e6211bb80129c581919def Attach the participant edition and submission endpoints without a browser authorization route.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
