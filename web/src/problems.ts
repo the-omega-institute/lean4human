@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { bylineOrcid } from './paperCitation.ts'
+import { bylineOrcid, sandboxRecordUrl } from './paperCitation.ts'
 import { watchPublicSnapshot, type OpenSocket, type SnapshotState } from './liveSnapshots.ts'
 import { canonicalSiteOrigin, canonicalSiteUrl, type ResearchTask } from './agentPrompt.ts'
 import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
@@ -630,8 +630,11 @@ export async function readVerifiedExample(
   return example
 }
 
-function validPaperDoi(value: unknown): value is string {
-  return typeof value === 'string' && /^10\.5281\/zenodo\.[1-9]\d*$/.test(value)
+function validPaperDoi(value: unknown, sandbox?: boolean): value is string {
+  return typeof value === 'string' && (
+    (sandbox !== true && /^10\.5281\/zenodo\.[1-9]\d*$/.test(value)) ||
+    (sandbox !== false && Boolean(sandboxRecordUrl(value)))
+  )
 }
 
 const printedText = z.string().trim().min(1).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u)
@@ -676,9 +679,11 @@ export async function readSolutionPaper(
     || ![paper.pdfSha256, digest].every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
     || paper.pdfUrl !== 'https://github.com/' + paper.repository + '/releases/download/' + paper.tag + '/paper.pdf') return null
   const result: SolutionPaper = { pdfUrl: paper.pdfUrl }
-  if (paper.repository === 'lean4human/' + id && paper.recordOrigin === 'https://zenodo.org' && validPaperDoi(paper.doi)) {
+  const sandbox = paper.repository === 'lean4human-staging/' + id
+  const registry = sandbox ? 'https://sandbox.zenodo.org' : 'https://zenodo.org'
+  if (paper.recordOrigin === registry && validPaperDoi(paper.doi, sandbox)) {
     result.doi = paper.doi
-    if (validPaperDoi(paper.conceptDoi) && paper.conceptDoi !== paper.doi) result.conceptDoi = paper.conceptDoi
+    if (validPaperDoi(paper.conceptDoi, sandbox) && paper.conceptDoi !== paper.doi) result.conceptDoi = paper.conceptDoi
     const bibliography = paperBibliography.safeParse(paper.bibliography)
     if (bibliography.success) result.bibliography = bibliography.data
   }

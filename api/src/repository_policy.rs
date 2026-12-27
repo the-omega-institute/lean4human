@@ -1965,12 +1965,23 @@ pub(crate) fn paper_deposit(
     manifest && published && same_doi && deposit > 0 && deposit == record
 }
 
-/// Public pages only cite records bound to the current release on the production registry.
+/// A publication must match the release and its repository's own registry and DOI prefix.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
-    binding && production && prefix
+    binding && ((production_repo && production_service && production_doi)
+        || (staging_repo && sandbox_service && sandbox_doi))
 )))]
-pub(crate) fn public_paper_doi(binding: bool, production: bool, prefix: bool) -> bool {
-    binding && production && prefix
+pub(crate) fn public_paper_doi(
+    binding: bool,
+    production_repo: bool,
+    production_service: bool,
+    production_doi: bool,
+    staging_repo: bool,
+    sandbox_service: bool,
+    sandbox_doi: bool,
+) -> bool {
+    binding
+        && ((production_repo && production_service && production_doi)
+            || (staging_repo && sandbox_service && sandbox_doi))
 }
 
 /// A byline and title belong to the specific edition whose public files were verified.

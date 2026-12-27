@@ -5,7 +5,7 @@ import {
   ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown,
   Award, BadgeCheck, Code2, Copy, FileSearch, FileText, GitCommitHorizontal, ListFilter, Orbit, Search, SlidersHorizontal, X,
 } from 'lucide-react'
-import { referenceText } from './paperCitation'
+import { referenceText, sandboxRecordUrl } from './paperCitation'
 import { contributionTermsHref, paperHref } from './paperRoutes'
 import { MathText } from './MathText'
 import { LeanCode } from './LeanCode'
@@ -273,7 +273,7 @@ export function CatalogRow({ problem, locale, filters }: {
             <a className="solution-paper catalog-paper-tag" href={solutionPaperHref(locale, filters, 'available')}>
               <FileText size={14} aria-hidden="true" />{t.hasSolutionPaper}
             </a>
-            {problem.solutionPaper.doi && <DoiLink doi={problem.solutionPaper.doi} label={t.paperDoi} />}
+            {problem.solutionPaper.doi && <DoiLink doi={problem.solutionPaper.doi} locale={locale} />}
           </>}
         </div>
         <div className="catalog-row-record">
@@ -481,8 +481,11 @@ function SolutionPaperActions({ problem, locale }: { problem: ProblemDetail; loc
   </>
 }
 
-function DoiLink({ doi, label }: { doi: string; label: string }) {
-  return <a className="catalog-text-link paper-doi" href={'https://doi.org/' + doi} rel="noreferrer">
+function DoiLink({ doi, locale, allVersions }: { doi: string; locale: Locale; allVersions?: boolean }) {
+  const t = messages(locale, 'problems')
+  const sandbox = sandboxRecordUrl(doi)
+  const label = allVersions ? (sandbox ? t.paperAllTestDoi : t.paperAllDoi) : (sandbox ? t.paperTestDoi : t.paperDoi)
+  return <a className="catalog-text-link paper-doi" href={sandbox || 'https://doi.org/' + doi} rel="noreferrer">
     <span>{label} <bdi translate="no">{doi}</bdi></span><ArrowUpRight size={14} aria-hidden="true" />
   </a>
 }
@@ -492,10 +495,11 @@ export function SolutionPaperRecord({ locale, paper, children }: {
 }) {
   const t = messages(locale, 'problems')
   const { pdfUrl, doi, conceptDoi, bibliography } = paper
+  const publisher = doi && sandboxRecordUrl(doi) ? 'Zenodo Sandbox' : 'Zenodo'
   const day = bibliography?.publishedOn.slice(0, 10)
   const citation = bibliography && doi ? referenceText({
     title: bibliography.title, authors: bibliography.authors, version: bibliography.version,
-    submittedDate: day, publisher: 'Zenodo', doi,
+    submittedDate: day, publisher, doi,
   }, '') : undefined
   return <>
     <a className="secondary-button solution-paper" href={pdfUrl}>
@@ -504,8 +508,8 @@ export function SolutionPaperRecord({ locale, paper, children }: {
     {children}
     {doi && <section className="solution-record" aria-label={t.solutionPaper}>
       <div className="solution-edition">
-        <DoiLink doi={doi} label={t.paperDoi} />
-        {bibliography && day && <span translate="no">Zenodo · v{bibliography.version} · <time dateTime={day}>
+        <DoiLink doi={doi} locale={locale} />
+        {bibliography && day && <span translate="no">{publisher} · v{bibliography.version} · <time dateTime={day}>
           {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(day))}
         </time></span>}
       </div>
@@ -557,7 +561,7 @@ function PaperCopies({ locale, doi, citation, conceptDoi }: {
       {button(t.copyPaperDoi, doi)}
       {citation && button(t.copyPaperCitation, citation.plain)}
       {citation?.bibtex && button(t.copyPaperBibtex, citation.bibtex)}
-      {conceptDoi && <DoiLink doi={conceptDoi} label={t.paperAllDoi} />}
+      {conceptDoi && <DoiLink doi={conceptDoi} locale={locale} allVersions />}
     </div>
     <p role="status">{feedback && (feedback.manualText ? t.paperManualCopy : t.paperCopied)}</p>
     {feedback?.manualText && <textarea readOnly ref={manual} aria-label={feedback.label} spellCheck={false}

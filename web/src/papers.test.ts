@@ -198,6 +198,19 @@ test('a solution citation uses the exact edition, names and publisher for plain 
   }
 })
 
+test('a test citation points to the sandbox record and identifies the sandbox in both formats', () => {
+  const doi = '10.5072/zenodo.670130'
+  const citation = referenceText({
+    title: 'Test edition', authors: [{ name: 'Example' }], publisher: 'Zenodo Sandbox', doi,
+  }, '')
+  for (const text of [citation.plain, citation.bibtex!]) {
+    assert.ok(text.includes('Zenodo Sandbox'))
+    assert.ok(text.includes(doi))
+    assert.ok(text.includes('https://sandbox.zenodo.org/records/670130'))
+    assert.ok(!text.includes('doi.org/' + doi))
+  }
+})
+
 test('discovery never presents an untrusted reference as an executable link', () => {
   const minimal={id:'abc',title:'X',identityConfirmed:true,roundCount:0,sourceUrl:null,
     problemCounts:{proved:1,unproved:0,disproved:0,unknown:0},matchedProblemCount:1,matchedProblemIds:['p'],

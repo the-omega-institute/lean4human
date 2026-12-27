@@ -20,14 +20,20 @@ type CitationData = {
   publisher?: string
 }
 
+export function sandboxRecordUrl(doi: string) {
+  const match = /^10\.5072\/zenodo\.([1-9]\d*)$/.exec(doi)
+  return match && 'https://sandbox.zenodo.org/records/' + match[1]
+}
+
 // Only use author-supplied, edition-specific fields. A catalogue label can include an entire citation.
 export function referenceText(data: CitationData, fallback: string, source?: string | null) {
   const authors = data.authors?.map(a => a.name) ?? []
   const date = data.submittedDate
-  const url = data.evidenceUrl || source
+  const sandbox = data.doi && sandboxRecordUrl(data.doi)
+  const url = data.evidenceUrl || source || sandbox
   const plain = [data.title ? [authors.join(', '), data.title].filter(Boolean).join('. ') : fallback,
     data.journal, data.version && 'v' + data.version, data.publisher, date,
-    data.doi && 'https://doi.org/' + data.doi, url].filter(Boolean).join('. ')
+    data.doi && (sandbox ? 'DOI ' : 'https://doi.org/') + data.doi, url].filter(Boolean).join('. ')
   if (!data.title || !authors.length) return { plain }
   const escape = (s: string) => s.replace(/\s+/gu,' ').replace(/[\\{}&%#$~_^]/gu, c =>
     ({'\\':'\\textbackslash{}','~':'\\textasciitilde{}','^':'\\textasciicircum{}'}[c] ?? '\\' + c))
