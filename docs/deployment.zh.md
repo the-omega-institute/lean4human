@@ -47,7 +47,14 @@
 
 staging 使用 Zenodo Sandbox。开发者和 Agent 可以按测试需要直接发测试 DOI、提交测试稿和发布修订版，无需逐次请示。沿用[题仓交稿和回写流程](../api/oauth.zh.md#平台向-zenodo-直发联署稿)，使用 `lean4human-staging` 题仓及 `https://sandbox.zenodo.org` 的应用。生产站和正式 Zenodo 的发布授权单独处理。
 
-验收时，从[有 DOI 的解答论文](https://just-for-staging.lean4human.org/zh/problems?solutionPaper=doi)进入题页，核对本版测试 DOI、全版本测试 DOI、署名和引用。测试号以 `10.5072/zenodo.` 开头，直接打开 Sandbox 记录。已有样本可以直接复用。列表为空时对照单题默认归档接口与公开视图，区分未发号、回写缺失和展示错误。
+| 环境 | 本版 DOI 示例 | 核对记录 |
+|---|---|---|
+| staging | `10.5072/zenodo.670130` | [Zenodo Sandbox](https://sandbox.zenodo.org/records/670130) |
+| production | `10.5281/zenodo.25672516` | [Zenodo](https://doi.org/10.5281/zenodo.25672516) |
+
+按[接入指南](../.agents/skills/chrono-app-participate/SKILL.md)确认站点，匿名读取 `GET /api/v1/problems/{problemId}/solution-paper`，省略 `linksOnly` 和 `view`。用 `recordOrigin` 确认归档服务，按 `doi` 核对本版，`conceptDoi` 指向所有版本。例如 [2D9B 的归档接口](https://just-for-staging.lean4human.org/api/v1/problems/L4H-20261225-215131-2D9B-NaturalNumberAddThenSubtract/solution-paper) 的本版号为 670130，全版本号为 670129。Sandbox 测试号通过 doi.org 可能跳到 DataCite 测试说明，应直接访问对应的 Sandbox 记录。不要替换前缀或把测试号当作正式 DOI。
+
+题库 DOI 筛选和题页公开视图只展示正式 DOI，不能用来判断 Sandbox 是否已发号。已有测试记录可直接核对。遇到结果不明的同一份稿件，先按原流程回读，避免重复提交。
 
 ### 从需求到预发布
 

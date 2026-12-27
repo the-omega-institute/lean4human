@@ -286,7 +286,7 @@ pub(crate) struct Publication {
 
 /// One indexed query per page. A stale or malformed checkpoint cannot obscure
 /// another paper's DOI. Both the original and the versioned keys are supported.
-// verus-boundary 0a1a0f981420418bebe265da2f849d2f7bb774be3b335fd231a3dc22f54e00f4 Batch MongoDB journal keys and reduce matching rows to one public_paper_doi result per problem, omitting collisions.
+// verus-boundary f5942a3112440de347f7d1117dc5a365b63cfc216822178e562299a5ff0167b0 Batch MongoDB journal keys and reduce matching rows to one public_paper_doi result per problem, omitting collisions.
 pub(crate) async fn publications<'a>(
     app: &App,
     lookups: impl IntoIterator<Item = PaperLookup<'a>>,
@@ -332,12 +332,8 @@ pub(crate) async fn publications<'a>(
                 .all(|(key, value)| row.get(key) == Some(value));
         if !paper_policy::public_paper_doi(
             same,
-            origin.repository.strip_prefix("lean4human/") == Some(origin.problem),
             service == "https://zenodo.org",
             doi.starts_with("10.5281/zenodo."),
-            origin.repository.strip_prefix("lean4human-staging/") == Some(origin.problem),
-            service == "https://sandbox.zenodo.org",
-            doi.starts_with("10.5072/zenodo."),
         ) {
             continue;
         }

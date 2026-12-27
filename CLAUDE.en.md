@@ -231,7 +231,7 @@ Clean promptly and preserve work. Use the host’s registered lifecycle entry to
 
 ## Repository instructions
 
-Developers and agents have standing authorization to publish test papers, mint test DOIs and publish new versions as needed on [Zenodo Sandbox](https://sandbox.zenodo.org) through the existing staging workflow. No per-deposit permission is needed. Use those records to verify filters, attribution, citations and writeback. Production and live Zenodo releases retain their own authorization requirements. [Staging DOI checks](docs/deployment.md#staging-doi)
+Staging uses Zenodo Sandbox. Developers and agents have standing authorization to publish test papers, mint test DOIs and publish revisions as needed through the existing workflow without asking each time. Look up test DOIs such as `10.5072/zenodo.670130` on [Sandbox](https://sandbox.zenodo.org/records/670130) and production DOIs such as `10.5281/zenodo.25672516` on [live Zenodo](https://doi.org/10.5281/zenodo.25672516). They are distinct. Check the default single-paper archive endpoint for issuance. An empty catalog filter or public view is inconclusive. Production authorization stays separate. [Verification instructions](docs/deployment.md#staging-doi)
 
 Use Simplified Chinese by default for development discussions, collaboration documents, and issue and pull request descriptions. Agents working in this repository default to Simplified Chinese for progress updates, questions, and final replies.
 

@@ -13,9 +13,6 @@ import {
 const doi = '10.5281/zenodo.42'
 const conceptDoi = '10.5281/zenodo.40'
 const recordOrigin = 'https://zenodo.org'
-const sandbox = {
-  doi: '10.5072/zenodo.670130', conceptDoi: '10.5072/zenodo.670129', recordOrigin: 'https://sandbox.zenodo.org',
-}
 const bibliography = {
   title: 'Exact A & B', publishedOn: '2026-12-26T23:59:00Z', version: 3,
   authors: [
@@ -45,8 +42,6 @@ test('only the registered GitHub repository and exact paper release can supply t
     assert.deepEqual(await read({ sourceUrl: 'unused', doi: '10.5072/zenodo.123' }), { pdfUrl })
     const published = { doi, conceptDoi, recordOrigin, bibliography }
     if (owner === 'lean4human') {
-      assert.deepEqual(await read(sandbox), { pdfUrl })
-      assert.deepEqual(await read({ ...published, conceptDoi: sandbox.conceptDoi }), { pdfUrl, doi, bibliography })
       assert.deepEqual(await read(published), { pdfUrl, doi, conceptDoi, bibliography })
       assert.deepEqual(await read({ doi, recordOrigin }), { pdfUrl, doi })
       for (const mismatch of [
@@ -65,11 +60,6 @@ test('only the registered GitHub repository and exact paper release can supply t
       }
     } else {
       assert.deepEqual(await read(published), { pdfUrl })
-      assert.deepEqual(await read({ ...sandbox, bibliography }),
-        { pdfUrl, doi: sandbox.doi, conceptDoi: sandbox.conceptDoi, bibliography })
-      assert.deepEqual(await read({ ...sandbox, recordOrigin }), { pdfUrl })
-      assert.deepEqual(await read({ ...sandbox, doi }), { pdfUrl })
-      assert.deepEqual(await read({ ...sandbox, conceptDoi }), { pdfUrl, doi: sandbox.doi })
     }
     for (const changes of [
       { repository: 'other/' + problemId }, { targetDigest: edition.pdfSha256 }, { tag: 'latest' },
@@ -85,15 +75,13 @@ test('only the registered GitHub repository and exact paper release can supply t
 })
 
 test('catalog paper badges need no detail requests and malformed optional fields never break results', async t => {
-  const entries = [{ doi }, {}, { doi: 'javascript:alert(1)' }, null, [], undefined,
-    { doi: sandbox.doi }, { doi: sandbox.doi + '?x' }]
+  const entries = [{ doi }, {}, { doi: 'javascript:alert(1)' }, null, [], undefined]
   const fetchPage = t.mock.fn(async () => Response.json({
     // An accepted receipt can precede the separate public verdict.
     problems: entries.map((solutionPaper, i) => ({ status: i === 0 ? 'unproved' : 'proved', tags: [], title: String(i), solutionPaper })),
   }))
   const page = await browseProblems('zh', { tags: [], q: '' }, new AbortController().signal, fetchPage)
-  assert.deepEqual(page.problems.map(problem => problem.solutionPaper),
-    [{ doi }, {}, {}, undefined, undefined, undefined, { doi: sandbox.doi }, {}])
+  assert.deepEqual(page.problems.map(problem => problem.solutionPaper), [{ doi }, {}, {}, undefined, undefined, undefined])
   assert.equal(fetchPage.mock.callCount(), 1)
 })
 
@@ -151,15 +139,6 @@ test('both locales expose PDF, edition DOI and ordered public authors independen
     assert.match(row({ doi }), /solutionPaper=available/)
     assert.match(row({ doi }), /q=graph/)
     assert.ok(row({ doi }).includes('href="https://doi.org/' + doi + '"'))
-    const staged = render({ ...sandbox, pdfUrl, bibliography })
-    for (const markup of [staged, row({ doi: sandbox.doi })]) {
-      assert.match(markup, locale === 'zh' ? /测试 DOI/ : /Test DOI/)
-      assert.ok(markup.includes('href="https://sandbox.zenodo.org/records/670130"'))
-      assert.doesNotMatch(markup, /doi\.org\/10\.5072/)
-    }
-    assert.ok(staged.includes('href="https://sandbox.zenodo.org/records/670129"'))
-    assert.match(staged, /Zenodo Sandbox/)
-    assert.match(staged, /BibTeX/)
     assert.doesNotMatch(row({}), /doi\.org|after=old/)
     assert.doesNotMatch(row(), /solutionPaper=/)
   }
