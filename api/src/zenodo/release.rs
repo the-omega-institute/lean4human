@@ -494,7 +494,7 @@ pub(super) async fn seed_legacy(app: &App) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary c7c707ae287365491e19a8c13a94377594af158528936e3dc77696c87eac29db Atomically defer the oldest due release for crash recovery. This timestamp fences inbox work only, never grants or publication journal writes.
+// verus-boundary b0c34605850137eca368afaf79cb43820c99a971d2639ea616187b3c560fc23f Atomically defer the oldest due release for crash recovery. This timestamp fences inbox work only, never grants or publication journal writes.
 pub(super) async fn claim_due(app: &App) -> Result<Option<Document>> {
     let Some(oauth) = &app.zenodo else {
         return Ok(None);
@@ -509,6 +509,7 @@ pub(super) async fn claim_due(app: &App) -> Result<Option<Document>> {
         "failureCode":{"$in":[UNAVAILABLE.1,"solution_paper_unavailable","database_unavailable"]},
     }, vec![doc!{"$set":{"retryAt":{"$add":["$$NOW",300_000]}}}])
         .sort(doc!{"retryAt":1})
+        .max_time(std::time::Duration::from_secs(3))
         .return_document(mongodb::options::ReturnDocument::After).await?;
     Ok(row)
 }

@@ -463,6 +463,12 @@ async fn timed_recovery_claim_is_scoped_exclusive_and_restartable() {
     let c = Application::new(defaults(), &env).await.unwrap();
     let inbox = db.collection::<Document>("zenodoReleases");
     ledger::prepare(&a).await.unwrap();
+    let (_, index_logs) = crate::logging::tests::capture(ledger::prepare_retry_index(&a)).await;
+    assert!(index_logs
+        .iter()
+        .any(|r| r["fields"]["event"] == "zenodo_retry_index"
+            && r["fields"]["state"] == "ready"
+            && r["fields"]["duration_ms"].is_number()));
     let id = "1512891115:94eb375db9738d7a065d5d3cb8f16046d56d966c";
     // Recreate the old release from its actual signed-delivery writer. #2116's
     // pre-upgrade finish only changed state and queued for this failed intake.
@@ -618,4 +624,42 @@ async fn timed_recovery_claim_is_scoped_exclusive_and_restartable() {
         times[37]
     );
     db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn retry_lookup_conflict_does_not_bypass_unique_publication_indexes() {
+    summer::log::install_bootstrap_logger();
+    let (mut env, db) = mongo_fixture().await;
+    for (name, value) in [
+        ("PUBLIC_BASE_URL", "https://lean4human.org"),
+        ("ZENODO_BASE_URL", "https://zenodo.org"),
+        ("ZENODO_CLIENT_ID", "test"),
+        ("ZENODO_CLIENT_SECRET", "test"),
+    ] {
+        env.insert(name.to_owned(), value.to_owned());
+    }
+    let app = Application::new(defaults(), &env).await.unwrap();
+    for (collection, keys) in [
+        (
+            release::RELEASES,
+            doc! {"origin":1,"retryService":1,"retryAt":1},
+        ),
+        (BATCHES, doc! {"editions":1}),
+    ] {
+        db.collection::<Document>(collection)
+            .create_index(mongodb::IndexModel::builder().keys(keys).build())
+            .await
+            .unwrap();
+    }
+    let (_, logs) = crate::logging::tests::capture(ledger::prepare_retry_index(&app)).await;
+    let fields = logs
+        .iter()
+        .map(|r| &r["fields"])
+        .find(|f| f["event"] == "zenodo_retry_index" && f["state"] == "unavailable")
+        .unwrap();
+    assert!(fields["code"].is_number() && fields["duration_ms"].is_number());
+    assert_eq!(fields.as_object().unwrap().len(), 4);
+    assert!(ledger::prepare(&app).await.is_err());
+    assert!(!app.zenodo_indexes.initialized());
 }
