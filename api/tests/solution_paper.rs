@@ -61,7 +61,7 @@ fn zip_source(files: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 struct Fixture {
-    on_request: Option<Arc<tokio::sync::Notify>>,
+    blocked_reads: Vec<Arc<tokio::sync::Barrier>>,
     run: Value,
     merge: Value,
     changed_page: Option<usize>,
@@ -88,7 +88,7 @@ impl Fixture {
         let tag = format!("solution-paper-{MERGE}");
         let repo = json!({"id":42,"full_name":REPO,"private":false,"default_branch":"main"});
         let mut fixture = Self {
-            on_request: None,
+            blocked_reads: Vec::new(),
             merge: json!({"sha":MERGE,"parents":[{"sha":FIRST},{"sha":LATER}],
                 "files":[{"filename":"paper/note.tex","status":"added"}]}),
             changed_page: None,
@@ -126,9 +126,6 @@ impl Fixture {
     }
 
     fn respond(&mut self, path: &str, accept: &str) -> Response {
-        if let Some(signal) = self.on_request.take() {
-            signal.notify_one();
-        }
         self.requests += 1;
         if self.outage {
             return StatusCode::BAD_GATEWAY.into_response();
@@ -201,6 +198,10 @@ async fn server() -> (MockServer, Arc<Mutex<Fixture>>) {
                 assert_eq!(parts.method, Method::GET);
                 assert_eq!(parts.headers["authorization"],"Bearer fixture");
                 let path = parts.uri.path_and_query().unwrap().as_str().strip_prefix("/repositories/42").unwrap();
+                let barrier = data.lock().unwrap().blocked_reads.pop();
+                if let Some(barrier) = barrier {
+                    barrier.wait().await;
+                }
                 data.lock().unwrap().respond(path,parts.headers["accept"].to_str().unwrap())
             }
         }
@@ -866,19 +867,38 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
             release::retry_due(&app).await.unwrap();
             assert_eq!(data.lock().unwrap().requests, before);
             let due = mongodb::bson::DateTime::from_millis(1);
-            // Exercise the actual worker on restart, then interrupt the claim at GitHub.
+            // A queued notice and a due release must each reach GitHub without
+            // waiting for the other's HTTP response. Interrupt both at this barrier.
             inbox
                 .update_one(doc! {}, doc! {"$set":{"retryAt":due}})
                 .await
                 .unwrap();
-            let reading = Arc::new(tokio::sync::Notify::new());
-            data.lock().unwrap().on_request = Some(reading.clone());
+            release::received(&app, NAME, 42, FIRST, 2, 1)
+                .await
+                .unwrap();
+            let reading = Arc::new(tokio::sync::Barrier::new(3));
+            data.lock().unwrap().blocked_reads = vec![reading.clone(); 2];
+            let started = Instant::now();
             let (_, startup) = crate::logging::tests::capture(async {
                 tokio::select! {
                     _ = crate::zenodo::run_pending(&app) => panic!("worker exited"),
-                    result = tokio::time::timeout(std::time::Duration::from_secs(10), reading.notified()) => result.unwrap(),
+                    result = tokio::time::timeout(std::time::Duration::from_secs(10), reading.wait()) => {
+                        result.expect("both the inbox and the retry must reach GitHub");
+                    }
                 }
             }).await;
+            println!("both GitHub reads in flight after {:?}", started.elapsed());
+            assert!(startup
+                .iter()
+                .any(|r| r["fields"]["event"] == "zenodo_retry_ready"));
+            assert_eq!(
+                inbox
+                    .delete_one(doc! {"_id":format!("42:{FIRST}"),"queued":true})
+                    .await
+                    .unwrap()
+                    .deleted_count,
+                1
+            );
             assert!(startup.iter().any(|r| r["fields"]
                 == json!({
                     "event":"zenodo_retry_worker_started", "enabled":true
