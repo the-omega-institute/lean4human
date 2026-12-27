@@ -106,7 +106,7 @@ pub(super) fn byline(work: &mut Value, tex: &[u8]) -> Result<bool> {
     Ok(true)
 }
 
-// verus-boundary 8ee42c7f3b5718a6056b92145d0560795ed755d131556a1cd5dd430288511c81 Save the registered main push before acknowledging GitHub. Redelivery keeps the exact existing release.
+// verus-boundary 77e3dccbda01f138cbbbfc7e7975ee6f986895cd2d4bf6b71659c8d59ce0a7e5 Save the registered main push before acknowledging GitHub. Redelivery keeps the exact existing release.
 pub(crate) async fn received(
     app: &App,
     problem: &str,
@@ -124,6 +124,28 @@ pub(crate) async fn received(
             "createdAt":DateTime::now(),"attempt":attempt}},
     ).upsert(true).await?;
     if result.upserted_id.is_none() {
+        // #2107: the old client did not save its HTTP 403. The deployment
+        // log binds the sole unbound exchange to this failed delivery. Match
+        // both database timestamps before requeueing replaces the second.
+        if policy::zenodo_refused_delivery(
+            origin == "https://lean4human.org",
+            key == "1490760938:b8bac7e21dec068696f31f7951c97708cf346664",
+            run,
+            attempt,
+        ) {
+            if let Some(digest) = grant::refused_initial(app).await? {
+                let bound = releases.update_one(doc!{
+                    "_id":&key,"origin":origin,"run":run.to_string(),"attempt":attempt,
+                    "state":"failed","queued":false,"batch":{"$exists":false},
+                    "refusedInitial":{"$exists":false},"grantObservation":{"$regex":"^[a-f0-9]{64}$"},
+                    "grantSeenAt":{"$gte":DateTime::from_millis(1798327415000),"$lt":DateTime::from_millis(1798327422000)},
+                    "requeuedAt":{"$gte":DateTime::from_millis(1798327432000),"$lt":DateTime::from_millis(1798327439000)},
+                },doc!{"$set":{"refusedInitial":digest}}).await?;
+                if bound.matched_count == 1 {
+                    tracing::info!(event = "zenodo_refusal_bound", release = key.as_str());
+                }
+            }
+        }
         // Revalidate links after a rerun, preserving a completed publication.
         releases
             .update_one(
@@ -253,7 +275,7 @@ async fn intake(app: &App, row: &Document) -> Result<Option<String>> {
     accept(app, owner, vec![id]).await.map(Some)
 }
 
-// verus-boundary bd584056c1993fdfb7332e340fd91bf719cd2e8a53774a81181bacdf7dfabfb8 Attach the accepted batch and submission state together for this attempt, preserving a racing success or a new proof wakeup.
+// verus-boundary 5fda2f6ec4e1c200fa36b851615b34cfb586c504b5f606e55cfa7ba0a235cd5f Attach the accepted batch and submission state together for this attempt, preserving a racing success or a new proof wakeup.
 pub(super) async fn finish(
     app: &App,
     row: &Document,
@@ -299,7 +321,10 @@ pub(super) async fn finish(
     changes.insert("state", state);
     let mut update = doc! {"$set":changes};
     if state == "submitted" {
-        update.insert("$unset", doc! {"grantObservation":"","grantSeenAt":""});
+        update.insert(
+            "$unset",
+            doc! {"grantObservation":"","grantSeenAt":"","refusedInitial":""},
+        );
     }
     let saved = app
         .store
