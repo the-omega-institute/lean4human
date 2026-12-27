@@ -41,6 +41,14 @@
 
 两个线上环境共用正式签发方 `https://nyx-api.chrono-ai.fun` 和公钥地址 `https://api.nyxid.ai/.well-known/jwks.json`。预发布无需登录测试版 NyxID。按站点分别核对连接目标、服务 ID 和 JWT 受众。正式目录 `lean4human` 指向生产站，不能拿它验证预发布。先读目标站的 `/api/app`，再通过对应连接请求 `/api/v1/me`，核对本人主体和服务 ID。
 
+<a id="staging-doi"></a>
+
+### 在 staging 签发和验收测试 DOI
+
+staging 使用 Zenodo Sandbox。开发者和 Agent 可以按测试需要直接发测试 DOI、提交测试稿和发布修订版，无需逐次请示。沿用[题仓交稿和回写流程](../api/oauth.zh.md#平台向-zenodo-直发联署稿)，使用 `lean4human-staging` 题仓及 `https://sandbox.zenodo.org` 的应用。生产站和正式 Zenodo 的发布授权单独处理。
+
+验收时，从[有 DOI 的解答论文](https://just-for-staging.lean4human.org/zh/problems?solutionPaper=doi)进入题页，核对本版测试 DOI、全版本测试 DOI、署名和引用。测试号以 `10.5072/zenodo.` 开头，直接打开 Sandbox 记录。已有样本可以直接复用。列表为空时对照单题默认归档接口与公开视图，区分未发号、回写缺失和展示错误。
+
 ### 从需求到预发布
 
 1. 在负责仓的 Issue 写明谁遇到了什么问题、当前行为、目标和逐项可观察的验收结果。跨组件或有顺序依赖的工作用父路线图和 GitHub 子 Issue 关联。设计写入路线图，说明组件职责、状态和接口、失败后如何恢复，以及按什么顺序交付。已确认的上游缺陷在负责仓修复，本仓跟踪采用结果。

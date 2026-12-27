@@ -37,6 +37,14 @@ The official catalog is optional. Read the target site's `/api/app`. When `agent
 
 Both hosted environments use issuer `https://nyx-api.chrono-ai.fun` and keys from `https://api.nyxid.ai/.well-known/jwks.json`. Verify the destination, service ID and JWT audience separately for each site. The `lean4human` catalog entry targets production. For staging use a staging connection in production NyxID. Read the target site's `/api/app`, then request `/api/v1/me` through the matching connection and compare the subject and service ID.
 
+<a id="staging-doi"></a>
+
+### Mint and verify test DOIs on staging
+
+Staging uses Zenodo Sandbox. Developers and agents may submit test papers, mint test DOIs and publish revisions as needed without asking each time. Use the [existing submission and writeback workflow](../api/oauth.md), the `lean4human-staging` repositories and the application for `https://sandbox.zenodo.org`. Production and live Zenodo releases retain their separate authorization requirements.
+
+Open a problem from [solution papers with DOIs](https://just-for-staging.lean4human.org/en/problems?solutionPaper=doi). Check the version and concept test DOIs, byline and citation against the Sandbox record. Test DOIs start with `10.5072/zenodo.` and link directly to Sandbox. Reuse existing samples when useful. If the list is empty, compare the default single-paper archive response with the public view to distinguish issuance, writeback and display problems.
+
 ### From requirements to staging
 
 1. Open an issue in the responsible repository with the affected user, current behavior, requirement and observable acceptance criteria. Use a parent roadmap and GitHub sub-issues for work spanning components or dependent deliveries. Record component ownership, state and interfaces, recovery and delivery order in the roadmap. Fix a confirmed upstream defect in the owning repository and track adoption here.

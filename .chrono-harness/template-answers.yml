@@ -64,6 +64,8 @@ manage_roadmap: true
 native_check_keep_seconds: 0
 portable_guides: false
 project_guide: |-
+    在 staging 开发和验收时，开发者和 Agent 已获授权，可按需通过现有流程在 [Zenodo Sandbox](https://sandbox.zenodo.org) 自由发布测试稿、签发测试 DOI 和发布新版本，无需逐次请示。测试号可直接用于验收题库筛选、署名、引用与回写。生产站与正式 Zenodo 的发布授权保持独立。[预发布 DOI 验收](docs/deployment.zh.md#staging-doi)
+
     本仓的开发沟通、协作文档、Issue 和 PR 说明默认使用简体中文。Agent 在本仓工作时，进度更新、提问和最终回复默认使用简体中文。
 
     本仓向 `dev` 合并时，看到 `REVIEW_REQUIRED` 或 `BLOCKED`，先按[合并权限](.chrono-harness/USAGE.zh.md#dev-merge)核对实际合并账号和生效规则。确认 `loning` 仍享有仅限 PR 的评审豁免、固定提交的全部必需检查已通过且其余条件满足时，直接通过 PR 合并，无需另等批准。不得放宽分支保护或跳过检查。
