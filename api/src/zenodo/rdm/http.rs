@@ -113,20 +113,30 @@ impl Transport for Client {
         tests::intercept(self.build(method, path, body)?, limit)
     }
     #[cfg(not(test))]
-    // verus-boundary bdda9966724ea1fd256014850337f97f22d8b9eafe1d8b854da997473b73a32f Execute one blocking RDM request, classify explicit write rejections with rejected and limit response bytes.
+    // verus-boundary a529a94e54304eb02d6784a3a7c318eeca428bda5ff46d87128a5ae956bf96f6 Execute one blocking RDM request, classify explicit write rejections with rejected and limit response bytes.
     fn request(&mut self, method: &str, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>> {
         let request = self.build(method, path, body)?;
-        let mut response = self
-            .http
-            .execute(request)
-            .map_err(|_| Error::Retryable("RDM transport failed"))?;
+        let stage = match method {
+            "GET" => "archive_read",
+            "PUT" if path.ends_with("/content") => "archive_upload",
+            "POST" if path.ends_with("/actions/publish") => "archive_publish",
+            _ => "archive_write",
+        };
+        let now = std::time::Instant::now();
+        let result = self.http.execute(request);
+        super::super::observe_http(stage, now, result.as_ref().map(blocking::Response::status));
+        let mut response = result.map_err(|_| Error::Retryable("RDM transport failed"))?;
         if response.status() == reqwest::StatusCode::FOUND && method == "GET" {
             let get = offload(method, path, response.headers())
                 .ok_or(Error::Read("unexpected redirect", 302))?;
-            response = self
-                .http
-                .execute(get)
-                .map_err(|_| Error::Retryable("file gateway unavailable"))?;
+            let now = std::time::Instant::now();
+            let result = self.http.execute(get);
+            super::super::observe_http(
+                "archive_gateway",
+                now,
+                result.as_ref().map(blocking::Response::status),
+            );
+            response = result.map_err(|_| Error::Retryable("file gateway unavailable"))?;
             if response.status() != reqwest::StatusCode::OK {
                 return Err(Error::Read("file gateway", response.status().as_u16()));
             }

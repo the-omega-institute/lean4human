@@ -89,14 +89,15 @@ struct Refusal {
     error: String,
 }
 
-// verus-boundary 497d9deca1b05fe4008a5c685681186c72343eefb51a51a93fbf57179f2a49ce POST one client_credentials form, bound the JSON with body_fits and apply valid_oauth_grant to the owner, token, scopes and lifetime.
+// verus-boundary 983e5ab0aec4afe118494c898114e587007f9012f0ad61c728e0d65a1f33f15d POST one client_credentials form, bound the JSON with body_fits and apply valid_oauth_grant to the owner, token, scopes and lifetime.
 async fn exchange(oauth: &OAuth, expected: Option<&str>) -> Option<Exchange> {
     #[cfg(not(test))]
     let endpoint = format!("{}/oauth/token", oauth.origin);
     #[cfg(test)]
     let endpoint = oauth.endpoint.as_ref()?.as_str();
     let issued = identity::now();
-    let mut response = oauth
+    let started = std::time::Instant::now();
+    let response = oauth
         .http
         .post(endpoint)
         .header("accept", "application/json")
@@ -107,12 +108,29 @@ async fn exchange(oauth: &OAuth, expected: Option<&str>) -> Option<Exchange> {
             ("scope", SCOPE),
         ])
         .send()
-        .await
-        .ok()?;
+        .await;
+    super::observe_http(
+        "oauth",
+        started,
+        response.as_ref().map(reqwest::Response::status),
+    );
+    let mut response = response.ok()?;
     let status = response.status().as_u16();
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .inspect_err(|e| {
+            summer::tracing::warn!(
+                event = "zenodo_oauth_invalid_response",
+                reason = "body_read",
+                timeout = e.is_timeout()
+            );
+        })
+        .ok()?
+    {
         if !repository_policy::body_fits(bytes.len(), chunk.len(), 65536) {
+            summer::tracing::warn!(event = "zenodo_oauth_invalid_response", reason = "size");
             return None;
         }
         bytes.extend_from_slice(&chunk);
@@ -123,12 +141,20 @@ async fn exchange(oauth: &OAuth, expected: Option<&str>) -> Option<Exchange> {
         summer::tracing::warn!(event = "zenodo_oauth_refused", status, invalid);
         return policy::zenodo_client_rejected(status, invalid).then_some(Exchange::InvalidClient);
     }
-    let reply: Token = serde_json::from_slice(&bytes).ok()?;
+    let reply: Token = serde_json::from_slice(&bytes)
+        .inspect_err(|_| {
+            summer::tracing::warn!(event = "zenodo_oauth_invalid_response", reason = "decode");
+        })
+        .ok()?;
     let id = &reply.user.id;
     let uploader = if let Some(n) = id.as_u64() {
         n.to_string()
     } else {
-        id.as_str()?.to_owned()
+        let Some(value) = id.as_str() else {
+            summer::tracing::warn!(event = "zenodo_oauth_invalid_response", reason = "identity");
+            return None;
+        };
+        value.to_owned()
     };
     if !policy::valid_oauth_grant(
         reply.error.is_some(),
@@ -148,6 +174,10 @@ async fn exchange(oauth: &OAuth, expected: Option<&str>) -> Option<Exchange> {
             expected == Some(uploader.as_str()),
         ),
     ) {
+        summer::tracing::warn!(
+            event = "zenodo_oauth_invalid_response",
+            reason = "grant_validation"
+        );
         return None;
     }
     // Stop using the token by the earliest expiry. Never issue its replacement
@@ -215,7 +245,7 @@ pub(super) async fn access(app: &App, uploader: &str) -> Option<String> {
         .map(|(_, token)| token)
 }
 
-// verus-boundary 183a023d4b5f96c69dc07ecc83ddc8a0489699f5040b5a377b785310c980a6c5 Fence each client exchange by majority CAS, apply zenodo_reacquire and seal the acknowledged grant for the pinned owner.
+// verus-boundary 534f9c37ee98627377b97774d29f9b78e7d7b90a0e6c8c9fb6f8025e3b40d2de Fence each client exchange by majority CAS, apply zenodo_reacquire and seal the acknowledged grant for the pinned owner.
 async fn obtain(
     app: &App,
     expected: Option<&str>,
@@ -280,6 +310,16 @@ async fn obtain(
                 witnessed,
                 unbound,
             ) {
+                let reason = match phase {
+                    "pending" => "exchange_unconfirmed",
+                    "paused" => "grant_paused",
+                    _ => "reacquire_not_permitted",
+                };
+                summer::tracing::warn!(
+                    event = "zenodo_grant_blocked",
+                    reason,
+                    request_sent = false
+                );
                 return None;
             }
             if let Some(id) = uploader {
