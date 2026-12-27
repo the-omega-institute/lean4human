@@ -198,6 +198,15 @@ test('a solution citation uses the exact edition, names and publisher for plain 
   }
 })
 
+test('a plain citation separates fields without adding a second sentence ending', () => {
+  for (const title of ['When does natural subtraction undo addition?', 'A result.', 'Proof!', '成立吗？', '成立。', '成立！']) {
+    const citation = referenceText({ title, authors: [{ name: 'A. B.' }], version: 1 }, '')
+    assert.equal(citation.plain, `A. B. ${title} v1`)
+    assert.ok(citation.bibtex?.includes(`title = {${title}}`))
+  }
+  assert.equal(referenceText({ title: 'A. B. and C?', journal: 'Journal' }, '').plain, 'A. B. and C? Journal')
+})
+
 test('a test citation points to the sandbox record and identifies the sandbox in both formats', () => {
   const doi = '10.5072/zenodo.670130'
   const citation = referenceText({

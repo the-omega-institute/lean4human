@@ -26,9 +26,12 @@ export function referenceText(data: CitationData, fallback: string, source?: str
   const authors = data.authors?.map(a => a.name) ?? []
   const date = data.submittedDate
   const url = data.recordUrl || data.evidenceUrl || source
-  const plain = [data.title ? [authors.join(', '), data.title].filter(Boolean).join('. ') : fallback,
+  const plain = [data.title && authors.join(', '), data.title || fallback,
     data.journal, data.version && 'v' + data.version, data.publisher, date,
-    data.doi && (data.recordUrl ? 'DOI ' : 'https://doi.org/') + data.doi, url].filter(Boolean).join('. ')
+    data.doi && (data.recordUrl ? 'DOI ' : 'https://doi.org/') + data.doi, url]
+    .filter((part): part is string => Boolean(part))
+    .map((part, i, parts) => i === parts.length - 1 || /[.!?。！？]$/u.test(part) ? part : part + '.')
+    .join(' ')
   if (!data.title || !authors.length) return { plain }
   const escape = (s: string) => s.replace(/\s+/gu,' ').replace(/[\\{}&%#$~_^]/gu, c =>
     ({'\\':'\\textbackslash{}','~':'\\textasciitilde{}','^':'\\textasciicircum{}'}[c] ?? '\\' + c))
