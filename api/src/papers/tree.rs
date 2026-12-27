@@ -408,7 +408,7 @@ fn build_manifest(
 #[utoipa::path(post,path="/api/v1/account/paper-trees",operation_id="savePaperTree",request_body=TreeWrite,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Owner-only immutable revision and material pins. Freeze records a snapshot without dispatching it."),(status=400,description="Invalid outline, range, edit, UUID or licence."),(status=409,description="Stale revision or conflicting request.")))]
-// verus-boundary 12b3b023c2c224628b3a99d2ee0033bbf1dc91bd2d381739eb3a211fc59b75fc Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
+// verus-boundary 745a090b9c5d8013d32d35737e99a891024cea6864d5f5dfa806e81481a8f8f6 Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
 pub(super) async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -467,6 +467,9 @@ pub(super) async fn save(
     if input.freeze {
         let mut v = json!(snapshot);
         let mut items = all_points(&a, &owner, &tree, &v).await?;
+        if let Err(e) = check_references(&a, &items).await {
+            return Ok(e.into_response());
+        }
         if !resolve_targets(&a, &mut items).await? {
             return Ok(inventory_error("/points","Use publicly readable, pinned targets and independently approved premises, at most 32 per edition.").into_response());
         }
@@ -530,6 +533,22 @@ pub(super) async fn all_points(a: &App, owner: &str, tree: &str, v: &Value) -> R
         out.extend(points::leaf(a, owner, tree, v, key).await?);
     }
     Ok(out)
+}
+
+// verus-boundary 32020da36d73e78f11fcb0c65db9f02e9f080f5aa5ac347f6fcba2cc95ecc4c1 Passes references from pinned JSON points to the shared GitHub client with the corresponding field paths.
+async fn check_references(
+    a: &App,
+    items: &[Value],
+) -> std::result::Result<(), reference_sources::Rejection> {
+    let mut sources = reference_sources::Check::new(a);
+    for (i, p) in items.iter().enumerate() {
+        if let Some(refs) = p.pointer("/publication/references") {
+            sources
+                .references(refs, &format!("/points/{i}/publication"))
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 // verus-boundary 1e2c284ab985a36b2d6fd29698067afae763743e029718d5b479b0fc7b802709 Decodes a fixed Work URL's five coordinates using the same node and ObjectId wire formats.

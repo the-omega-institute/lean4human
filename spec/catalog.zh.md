@@ -271,6 +271,14 @@
 - 初始完整文件树已确认缺少 FILEMAP 时，发布回读可复用该树的检查结果。恢复时按原树身份补取缺失的证据。配置 webhook 前按 GitHub 分页读取全部条目。[发布与回读](https://github.com/the-omega-institute/lean4human/issues/949)
 - 初始化时，第一次读取已核实的初始提交可合并取得注册表和两份模板配置，逐文件验证字节并复用已有授权缓存。发布和审核按相同授权、仓库及有方向的固定提交对复用已经核实的祖先关系。新仓身份确认后，MongoDB 保存仓库数字 ID 和根提交核验的到期时间。后台接管到期任务，遇到暂不可读的分支有限重试，核对原模板树后继续发布。[配额设计与生产验收 #673](https://github.com/the-omega-institute/lean4human/issues/673)
 
+<a id="reference-sources"></a>
+
+### 参考文献中的 GitHub 链接
+
+站点可通过[部署私有配置](../docs/deployment.zh.md#合并后自动部署)按 GitHub 属主数字 ID 限制参考文献。范围包括 Problem 草稿、首次发布、元数据修订、整篇或分章建题材料和 [Paper 书目补交](paper-supplements.zh.md#本人接口)的 `references`。只在这一数组内识别 URL 和文字中明确写出的 HTTP(S) 链接。原文地址、`searchEvidence`、`disposition.target`、自主检索及既有历史记录沿用原规则。
+
+服务按直接链接的仓库、Raw 文件、Gist 或账号向 GitHub API 核实公开属主，同一次操作内复用同一目标的判断，不追踪外站跳转。已命中时返回 HTTP 400、`reference_source_not_allowed` 和字段路径，错误不回显链接、属主或配置。分章保存沿用逐项回执，问题项标记 `rejected`，合格项仍可保存。首次冻结、送审和新建题前再次检查。身份暂不可核实返回 503 `reference_source_unavailable`，不写入本批新文献。原请求的已确认结果仍可按既有身份与内容重放，已分配题号继续交付。
+
 ## 科研候选调度
 
 本人授权后可通过 research-watch 订阅四类定向候选，查询在办任务，确认收到、接受、跳过或反馈处理结束。按[双向分发契约 v2](../docs/research-dispatch.zh.md)绑定连接、核对投递与恢复未决请求。冻结后的跨端契约调整须另获用户明确授权。

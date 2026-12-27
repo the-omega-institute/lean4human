@@ -1278,7 +1278,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state with the original contentLicense, null when no grant was recorded"),(status=400,description="Missing or invalid contentLicense confirmation, or an invalid inventory. For inventory field errors, use path (JSON Pointer) and diagnostic to correct the submitted field."),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary a47a7949771ca53ea49a79c6eff7708e2b275c997e2a31a3b478ca25755cea7f Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary 1f028f9c20327909ca3bba71e48e690ddf0c8d0d71f413dd556bf35ec1f9ad58 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -1315,6 +1315,7 @@ async fn submit(
     if let Err(error) = input.check_display() {
         return Ok(error.into_response());
     }
+    let mut sources = reference_sources::Check::new(&a);
     for (index, point) in input.points.iter().enumerate() {
         if let Some(raw) = &point.disposition.publication {
             let publication: publishing::Content = serde_json::from_value(raw.clone())
@@ -1325,6 +1326,15 @@ async fn submit(
                 return Ok(error.into_response());
             }
             publication.statement_slug(crate::problem_ids::valid_new_slug)?;
+            if let Err(e) = sources
+                .references(
+                    &raw["references"],
+                    &format!("/points/{index}/disposition/publication"),
+                )
+                .await
+            {
+                return Ok(e.into_response());
+            }
             if let Err(error) = publishing::paper_review::validate_author(
                 &publication,
                 point.disposition.proposal.as_ref().ok_or(BAD)?,

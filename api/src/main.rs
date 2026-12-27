@@ -34,6 +34,7 @@ mod proofs;
 mod provisioning;
 mod publication_policy;
 mod publishing;
+mod reference_sources;
 mod replay;
 mod repository_policy;
 mod research_org;
@@ -179,6 +180,7 @@ pub struct Application {
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
     github: github::GitHub,
+    reference_sources: reference_sources::Sources,
     orcid: orcid::Orcid,
     zenodo: Option<zenodo::OAuth>,
     zenodo_representatives: Vec<String>,
@@ -202,8 +204,9 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 2697f0b18804cfdcd17e1cf02c2987f4d9f6da39b6766d19a82660fa1959c7a0 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
+    // verus-boundary a2d6b34c3be084f08860c50a03b979f019d69455a4fea421f2e7a5a933208fa8 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
+        let reference_sources = reference_sources::Sources::new(env)?;
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
             catalog::AgentService::from_settings(env).map_err(|_| "catalog_service_config")?;
@@ -310,6 +313,7 @@ impl Application {
             actor_network,
             browser,
             github,
+            reference_sources,
             orcid,
             zenodo,
             zenodo_wakeup: tokio::sync::Notify::new(),
