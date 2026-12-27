@@ -1,7 +1,7 @@
 //! The GitHub workflow is the intake. No browser principal or account binding is involved.
 use super::*;
 
-const RELEASES: &str = "zenodoReleases";
+pub(super) const RELEASES: &str = "zenodoReleases";
 pub(crate) const MARKER: &str = "% Lean4Human-Zenodo-v1 ";
 
 // verus-boundary 7cc2c6e2f17645f593d95fc2f627aa63ac4c272b4a8cc4fd11b7deca461cf8a4 Only look for a legacy record when this release has no active or completed platform publication.
@@ -106,7 +106,7 @@ pub(super) fn byline(work: &mut Value, tex: &[u8]) -> Result<bool> {
     Ok(true)
 }
 
-// verus-boundary 77e3dccbda01f138cbbbfc7e7975ee6f986895cd2d4bf6b71659c8d59ce0a7e5 Save the registered main push before acknowledging GitHub. Redelivery keeps the exact existing release.
+// verus-boundary 1e6afbd6dec0432bbcea8d34b77c57c4109ace8631016a8b62909a51dced44df Save the registered main push before acknowledging GitHub. Redelivery keeps the exact existing release.
 pub(crate) async fn received(
     app: &App,
     problem: &str,
@@ -153,7 +153,8 @@ pub(crate) async fn received(
                     {"attempt":{"$lt":attempt}},
                     {"attempt":attempt,"queued":false,"state":{"$in":["waiting","failed"]}}
                 ]},
-                doc! {"$set":{"queued":true,"attempt":attempt},"$currentDate":{"requeuedAt":true}},
+                doc! {"$set":{"queued":true,"attempt":attempt},"$currentDate":{"requeuedAt":true},
+                "$unset":{"retryAt":"","retryManifest":"","retryService":"","retryCount":""}},
             )
             .await?;
         if let Some(row) = releases
@@ -242,16 +243,18 @@ pub(super) async fn observed_claim(
     )
 }
 
-// verus-boundary 5db6f91bba8879bacbd44e7889b6f5c978152c2be2948ab3f4ec1b1010aca448 Recover or pin the verified predecessor in the same topic and registry before accepting a new version.
-async fn intake(app: &App, row: &Document) -> Result<Option<String>> {
+// verus-boundary 813d619a7d1b2c6f072a1ec4c426c4f87ae189f767105fa70c3f360b87d6d313 Use the signed release and manifest for intake. Only actual GitHub deliveries can supply evidence to the legacy grant migration.
+async fn intake(app: &App, row: &mut Document) -> Result<Option<String>> {
     let field = |k: &str| row.get_str(k).map_err(|_| INVALID);
     let problem = field("problem")?;
     let repo = field("repo")?.parse().map_err(|_| INVALID)?;
     let commit = field("commit")?;
     let run = field("run")?.parse().map_err(|_| INVALID)?;
     let attempt = row.get_i64("attempt").map_err(|_| INVALID)?;
-    let (_, version) =
-        solution_paper::refresh_links(app, problem, Some((repo, commit, run, attempt))).await?;
+    let expected = row.get_str("retryManifest").ok();
+    let (paper, version) =
+        solution_paper::refresh_links(app, problem, Some((repo, commit, run, attempt)), expected)
+            .await?;
     if row.contains_key("batch") {
         return Ok(Some(field("batch")?.to_owned()));
     }
@@ -271,11 +274,14 @@ async fn intake(app: &App, row: &Document) -> Result<Option<String>> {
     }
     let evidence = rdm::digest(&json!([field("origin")?, &work]));
     let receipt = Receipt::agent(site(app)?, owner.clone(), Approval { work, evidence })?;
-    let id = super::save_edition(app, receipt, Some(row)).await?;
+    row.insert("retryManifest", paper.manifest_sha256);
+    // Timers are never evidence of a signed redelivery for legacy grant takeover.
+    let signed = (row.get_bool("queued").ok() == Some(true)).then_some(&*row);
+    let id = super::save_edition(app, receipt, signed).await?;
     accept(app, owner, vec![id]).await.map(Some)
 }
 
-// verus-boundary 5fda2f6ec4e1c200fa36b851615b34cfb586c504b5f606e55cfa7ba0a235cd5f Attach the accepted batch and submission state together for this attempt, preserving a racing success or a new proof wakeup.
+// verus-boundary c7a7449152e77bdf20a2e187faea555bcff4eb670e22508a8cfec7cd68985e64 Apply zenodo_intake_delay and save the batch or manifest-bound retry in the same conditional MongoDB update.
 pub(super) async fn finish(
     app: &App,
     row: &Document,
@@ -285,6 +291,17 @@ pub(super) async fn finish(
     let mut filter =
         doc! {"_id":id,"origin":site(app)?,"attempt":row.get_i64("attempt").map_err(|_|INVALID)?};
     let mut changes = doc! {"queued":false};
+    let automatic = row.get_bool("queued").ok() == Some(false);
+    let retries = row
+        .get_i64("retryCount")
+        .unwrap_or(0)
+        .saturating_add(i64::from(automatic));
+    let mut clear = doc! {"retryAt":"","failureCode":""};
+    let mut delay = 0;
+    let mut reason = None;
+    if automatic {
+        changes.insert("retryCount", retries);
+    }
     let state = if let Ok(Some(batch)) = result.as_ref() {
         filter.insert(
             "$or",
@@ -293,7 +310,11 @@ pub(super) async fn finish(
         changes.insert("batch", batch);
         "submitted"
     } else {
-        filter.insert("queued", true);
+        filter.insert("queued", !automatic);
+        if automatic {
+            filter.insert("retryAt", row.get_datetime("retryAt").map_err(|_| INVALID)?);
+            filter.insert("state", "failed");
+        }
         if let Ok(batch) = row.get_str("batch") {
             filter.insert("batch", batch);
             "submitted"
@@ -301,30 +322,54 @@ pub(super) async fn finish(
             filter.insert("batch", doc! {"$exists":false});
             match result {
                 Ok(_) => "files_only",
-                Err(e) if e.0 == StatusCode::NOT_FOUND => {
+                Err(e) if !automatic && e.0 == StatusCode::NOT_FOUND => {
                     if !row.contains_key("proofSeen") {
                         filter.insert("proofSeen", doc! {"$exists":false});
                     }
                     "waiting"
                 }
                 Err(e) => {
-                    tracing::warn!(
-                        event = "zenodo_release_intake_failed",
-                        release = id,
-                        code = e.1
+                    reason = Some(e.1);
+                    clear.remove("failureCode");
+                    changes.insert("failureCode", e.1);
+                    changes.insert("retryCount", retries);
+                    let pin = row.get_str("retryManifest").ok().zip(app.zenodo.as_ref());
+                    delay = policy::zenodo_intake_delay(
+                        e.1 == UNAVAILABLE.1
+                            || (automatic
+                                && matches!(
+                                    e.1,
+                                    "solution_paper_unavailable" | "database_unavailable"
+                                )),
+                        pin.is_some(),
+                        retries,
                     );
+                    if let Some((manifest, oauth)) = pin.filter(|_| delay > 0) {
+                        clear.remove("retryAt");
+                        changes.insert(
+                            "retryAt",
+                            DateTime::from_millis(
+                                DateTime::now().timestamp_millis() + delay * 1000,
+                            ),
+                        );
+                        changes.insert("retryManifest", manifest);
+                        changes.insert("retryService", &oauth.origin);
+                    }
                     "failed"
                 }
             }
         }
     };
     changes.insert("state", state);
-    let mut update = doc! {"$set":changes};
     if state == "submitted" {
-        update.insert(
-            "$unset",
-            doc! {"grantObservation":"","grantSeenAt":"","refusedInitial":""},
-        );
+        clear.extend(doc! {"grantObservation":"","grantSeenAt":"","refusedInitial":""});
+    }
+    if delay == 0 {
+        clear.extend(doc! {"retryManifest":"","retryService":""});
+    }
+    let mut update = doc! {"$set":changes};
+    if !clear.is_empty() {
+        update.insert("$unset", clear);
     }
     let saved = app
         .store
@@ -332,20 +377,118 @@ pub(super) async fn finish(
         .update_one(filter, update)
         .await?;
     if saved.matched_count == 1 {
-        tracing::info!(event = "zenodo_release_intake", release = id, state);
+        if let Some(code) = reason {
+            tracing::warn!(
+                event = "zenodo_release_intake_failed",
+                release = id,
+                code,
+                retries,
+                retry_in_seconds = delay
+            );
+        }
+        tracing::info!(
+            event = "zenodo_release_intake",
+            release = id,
+            state,
+            automatic,
+            retries,
+            batch = result.as_ref().ok().and_then(|b| b.as_deref())
+        );
+    } else if automatic {
+        tracing::info!(
+            event = "zenodo_retry_skipped",
+            release = id,
+            reason = "superseded"
+        );
     }
     Ok(())
 }
 
-// verus-boundary 9bdf622b2cc88f929de1ca79134f12f35d5b936ed8df74710ed8c9c47517a250 Drain signed release notices, keeping the inbox durable until batch acceptance. Concurrent workers converge on the same receipt.
+// verus-boundary 33ad5b884204808214c28c9688033ad210f4cfdce0fe8a46b54d611c5ca986b4 Drain signed release notices, keeping the inbox durable until batch acceptance. Concurrent workers converge on the same receipt.
 pub(crate) async fn drain(app: &App) -> Result<()> {
     let collection = app.store.durable_collection(RELEASES);
     let mut rows = collection
         .find(doc! {"origin":site(app)?,"queued":true})
         .sort(doc! {"createdAt":1})
         .await?;
-    while let Some(row) = rows.try_next().await? {
-        finish(app, &row, intake(app, &row).await).await?;
+    while let Some(mut row) = rows.try_next().await? {
+        let result = intake(app, &mut row).await;
+        finish(app, &row, result).await?;
+    }
+    Ok(())
+}
+
+// verus-boundary c735bcda20874c3a1f41bc522b001f71f6bc697ad38c33a0c84ffcc0c5a77bb1 Backfill the missing failure classification from #2116 for the exact production release and original manifest.
+pub(super) async fn seed_legacy(app: &App) -> Result<()> {
+    if site(app)? != "https://lean4human.org"
+        || app
+            .zenodo
+            .as_ref()
+            .is_none_or(|oauth| oauth.origin != "https://zenodo.org")
+    {
+        return Ok(());
+    }
+    let id = "1512891115:94eb375db9738d7a065d5d3cb8f16046d56d966c";
+    let seeded = app.store.durable_collection(RELEASES).update_one(doc! {
+        "_id":id, "origin":site(app)?, "state":"failed","queued":false,"batch":{"$exists":false},
+        "problem":"L4H-20261226-183311-9220-DegreeThreeCommonSumOfSquaresMultiplier",
+        "repo":"1512891115","commit":"94eb375db9738d7a065d5d3cb8f16046d56d966c",
+        "run":"52030444925","attempt":1i64,"retryAt":{"$exists":false},"failureCode":{"$exists":false},
+        "retryCount":{"$exists":false},"requeuedAt":{"$exists":false},
+    }, doc! {"$set":{"failureCode":UNAVAILABLE.1,"retryCount":0i64,
+        "retryManifest":"aa5aada719647009292c3964de8863022b79975ae95b8be9c99410694df1cf06",
+        "retryService":"https://zenodo.org","retryAt":DateTime::from_millis(0)}}).await?;
+    if seeded.matched_count == 1 {
+        tracing::info!(
+            event = "zenodo_retry_scheduled",
+            release = id,
+            reason = "verified_legacy_outage"
+        );
+    }
+    Ok(())
+}
+
+// verus-boundary c7c707ae287365491e19a8c13a94377594af158528936e3dc77696c87eac29db Atomically defer the oldest due release for crash recovery. This timestamp fences inbox work only, never grants or publication journal writes.
+pub(super) async fn claim_due(app: &App) -> Result<Option<Document>> {
+    let Some(oauth) = &app.zenodo else {
+        return Ok(None);
+    };
+    let now = DateTime::now();
+    let row = app.store.durable_collection(RELEASES).find_one_and_update(doc!{
+        "origin":site(app)?, "retryService":&oauth.origin, "state":"failed", "queued":false,
+        "batch":{"$exists":false}, "retryAt":{"$lte":now},
+        "$expr":{"$lte":["$retryAt","$$NOW"]},
+        "retryCount":{"$gte":0i64,"$lt":12i64,"$type":"long"},
+        "retryManifest":{"$regex":"^[a-f0-9]{64}$"},
+        "failureCode":{"$in":[UNAVAILABLE.1,"solution_paper_unavailable","database_unavailable"]},
+    }, vec![doc!{"$set":{"retryAt":{"$add":["$$NOW",300_000]}}}])
+        .sort(doc!{"retryAt":1})
+        .return_document(mongodb::options::ReturnDocument::After).await?;
+    Ok(row)
+}
+
+// verus-boundary 1d7e973aedfa53219c6f6817245b91412e41dcfdd8e1737d8573f2fdaccd6a8e Run one database claim through the original intake path without creating a delivery or changing its authorization evidence.
+pub(crate) async fn retry_due(app: &App) -> Result<()> {
+    let Some(mut row) = claim_due(app).await? else {
+        return Ok(());
+    };
+    let id = row.get_str("_id").map_err(|_| INVALID)?;
+    tracing::info!(
+        event = "zenodo_retry_claimed",
+        release = id,
+        run = row.get_str("run").ok(),
+        attempt = row.get_i64("attempt").ok(),
+        retry = row.get_i64("retryCount").unwrap_or(0) + 1,
+        reason = row.get_str("failureCode").ok()
+    );
+    let result = intake(app, &mut row).await;
+    if let Err(e) = finish(app, &row, result).await {
+        tracing::warn!(
+            event = "zenodo_retry_finish_failed",
+            release = row.get_str("_id").ok(),
+            code = e.1
+        );
+        return Err(e);
     }
     Ok(())
 }

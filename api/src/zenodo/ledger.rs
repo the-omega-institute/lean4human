@@ -39,7 +39,7 @@ pub(super) async fn lineage(app: &App, work: &Value) -> Result<Value> {
     Ok(json!({"version":version,"previous":previous.to_string(),"parent":parent}))
 }
 
-// verus-boundary 874990bf4f81709e976f929a7971a886896b9797422194ad135ce54d16c5a8fb Establish indexes for private account and queue reads before admitting work.
+// verus-boundary c9a178c2c7d3c5ed7356513f98e8606a0b09a2c019ef3cb42e464732d30d07bd Establish indexes for private account and queue reads before admitting work.
 pub(super) async fn prepare(app: &App) -> Result<()> {
     app.zenodo_indexes
         .get_or_try_init(|| async {
@@ -72,6 +72,19 @@ pub(super) async fn prepare(app: &App) -> Result<()> {
                         .keys(doc! {"queued":1,"platform":1})
                         .build(),
                 ])
+                .await?;
+            app.store
+                .durable_collection(release::RELEASES)
+                .create_index(
+                    IndexModel::builder()
+                        .keys(doc! {"origin":1,"retryService":1,"retryAt":1})
+                        .options(
+                            IndexOptions::builder()
+                                .partial_filter_expression(doc! {"retryAt":{"$exists":true}})
+                                .build(),
+                        )
+                        .build(),
+                )
                 .await?;
             Ok::<_, ApiError>(())
         })
@@ -394,7 +407,7 @@ async fn state(
     Ok(updated.matched_count == 1)
 }
 
-// verus-boundary 20861cfe02c712814610a981b838df4536caca5ce5a41e14d8d7acdcd49a4eac Consume a durable submission once, preserving untouched items on platform failure and the original handle on restart.
+// verus-boundary 9fbebeac12eea4ecf2c57ca8836a1b19099135605a6e2f88e1655fe719330367 Consume a durable submission once, preserving untouched items on platform failure and the original handle on restart.
 async fn process(app: &App, b: Submission) -> Result<()> {
     if !b.valid() || b.origin != site(app)? {
         return Err(CONFLICT);
@@ -422,8 +435,15 @@ async fn process(app: &App, b: Submission) -> Result<()> {
             Outcome::Stop(reason) => (reason, None),
         };
         complete &= doi.is_some();
-        tracing::info!(event = "zenodo_publication_result", state = label);
-        state(app, &b, id, label, doi.as_deref()).await?;
+        if state(app, &b, id, label, doi.as_deref()).await? {
+            tracing::info!(
+                event = "zenodo_publication_result",
+                state = label,
+                batch = b.id.as_str(),
+                edition = id.as_str(),
+                doi = doi.as_deref()
+            );
+        }
     }
     if complete {
         app.store
@@ -434,7 +454,7 @@ async fn process(app: &App, b: Submission) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 4566db035d9a3d7f1c32ae6d842f5e6bce41ece88948103cc1cece8072c2dde5 Drain only explicitly queued submissions for this site on process start or an event, then block on the host notification.
+// verus-boundary 0b798c1fb7756ac3efc6d6dbb7c12c2a08211a54060dc76f80c956c992e77838 Drain notified submissions and use a skip-on-delay interval to reclaim due, site-scoped intake failures without replaying submissions.
 pub(crate) async fn run_pending(app: &App) {
     // After a restart only recover batches previously accepted by this site's
     // signed release inbox. The journal still fences every external write.
@@ -445,6 +465,9 @@ pub(crate) async fn run_pending(app: &App) {
             tracing::warn!(event="zenodo_release_recovery_unavailable");
         }
     }
+    let mut timer = tokio::time::interval(std::time::Duration::from_secs(60));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut initialized = false;
     loop {
         if site(app).is_ok() {
             if let Err(e) = release::drain(app).await {
@@ -468,7 +491,26 @@ pub(crate) async fn run_pending(app: &App) {
                 }
             }
         }
-        app.zenodo_wakeup.notified().await;
+        loop {
+            tokio::select! {
+                _ = app.zenodo_wakeup.notified() => break,
+                _ = timer.tick(), if app.zenodo.is_some() => {
+                    if !initialized {
+                        if let Err(e) = async {
+                            prepare(app).await?;
+                            release::seed_legacy(app).await
+                        }.await {
+                            tracing::warn!(event="zenodo_retry_setup_failed",code=e.1);
+                            continue;
+                        }
+                        initialized = true;
+                    }
+                    if let Err(e) = release::retry_due(app).await {
+                        tracing::warn!(event="zenodo_retry_failed",code=e.1);
+                    }
+                }
+            }
+        }
     }
 }
 
