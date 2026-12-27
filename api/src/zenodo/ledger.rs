@@ -40,7 +40,7 @@ pub(super) async fn lineage(app: &App, work: &Value) -> Result<Value> {
     Ok(json!({"version":version,"previous":previous.to_string(),"parent":parent}))
 }
 
-// verus-boundary c9a178c2c7d3c5ed7356513f98e8606a0b09a2c019ef3cb42e464732d30d07bd Establish indexes for private account and queue reads before admitting work.
+// verus-boundary 874990bf4f81709e976f929a7971a886896b9797422194ad135ce54d16c5a8fb Establish indexes for private account and queue reads before admitting work.
 pub(super) async fn prepare(app: &App) -> Result<()> {
     app.zenodo_indexes
         .get_or_try_init(|| async {
@@ -74,23 +74,50 @@ pub(super) async fn prepare(app: &App) -> Result<()> {
                         .build(),
                 ])
                 .await?;
-            app.store
-                .durable_collection(release::RELEASES)
-                .create_index(
-                    IndexModel::builder()
-                        .keys(doc! {"origin":1,"retryService":1,"retryAt":1})
-                        .options(
-                            IndexOptions::builder()
-                                .partial_filter_expression(doc! {"retryAt":{"$exists":true}})
-                                .build(),
-                        )
-                        .build(),
-                )
-                .await?;
             Ok::<_, ApiError>(())
         })
         .await?;
     Ok(())
+}
+
+// verus-boundary 872f7632b57e496ded5917e900b330e13a2843fff387bd999d3721d6ebba6060 Request the non-unique inbox index once per worker and report only MongoDB's command code and latency.
+pub(super) async fn prepare_retry_index(app: &App) {
+    if app.zenodo.is_none() || site(app).is_err() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    tracing::info!(event = "zenodo_retry_index", state = "started");
+    let result = app
+        .store
+        .durable_collection(release::RELEASES)
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"origin":1,"retryService":1,"retryAt":1})
+                .options(
+                    IndexOptions::builder()
+                        .partial_filter_expression(doc! {"retryAt":{"$exists":true}})
+                        .build(),
+                )
+                .build(),
+        )
+        .max_time(std::time::Duration::from_secs(30))
+        .await;
+    let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+    match result {
+        Ok(_) => tracing::info!(event = "zenodo_retry_index", state = "ready", duration_ms),
+        Err(error) => {
+            let code = match error.kind.as_ref() {
+                mongodb::error::ErrorKind::Command(e) => Some(e.code),
+                _ => None,
+            };
+            tracing::warn!(
+                event = "zenodo_retry_index",
+                state = "unavailable",
+                code,
+                duration_ms
+            );
+        }
+    }
 }
 
 struct Journal {
@@ -457,7 +484,7 @@ async fn process(app: &App, b: Submission) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 66e54aeca82bd477cb7994a8c9ba7af13ddf168f761a33e56757295ffca94224 Poll the site-scoped timer and the ordinary queue independently under the worker's lifetime.
+// verus-boundary 6dca6aa8566d9ff9c8e58c0603d243148b5072b25ef699f2cf740670acdfe5c6 Poll the site-scoped timer and the ordinary queue independently under the worker's lifetime.
 pub(crate) async fn run_pending(app: &App) {
     let enabled = app.zenodo.is_some() && site(app).is_ok();
     tracing::info!(event = "zenodo_retry_worker_started", enabled);
@@ -481,14 +508,6 @@ pub(crate) async fn run_pending(app: &App) {
                     );
                     continue;
                 }
-                if let Err(e) = prepare(app).await {
-                    tracing::warn!(
-                        event = "zenodo_retry_setup_failed",
-                        stage = "indexes",
-                        code = e.1
-                    );
-                    continue;
-                }
                 initialized = true;
                 tracing::info!(event = "zenodo_retry_ready");
             }
@@ -497,7 +516,9 @@ pub(crate) async fn run_pending(app: &App) {
             }
         }
     };
-    tokio::join!(retries, run_queue(app));
+    // This lookup optimization cannot gate the timer or accept(). The latter
+    // still requires the unique batch and journal indexes before any new batch.
+    tokio::join!(retries, run_queue(app), prepare_retry_index(app));
 }
 
 // verus-boundary 36bcd4cc88855692baedb31a096ef5ce236a56bcbf49bee37fe0c2528bd72c51 Recover accepted batches, drain signed notices and serialize publications on notification.

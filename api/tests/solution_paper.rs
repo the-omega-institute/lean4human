@@ -873,6 +873,17 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
                 .update_one(doc! {}, doc! {"$set":{"retryAt":due}})
                 .await
                 .unwrap();
+            // A pre-existing index with the same generated name but different
+            // options prevents installing the retry optimization. It must not
+            // prevent a claim or the later unique, journaled batch acceptance.
+            inbox
+                .create_index(
+                    mongodb::IndexModel::builder()
+                        .keys(doc! {"origin":1,"retryService":1,"retryAt":1})
+                        .build(),
+                )
+                .await
+                .unwrap();
             release::received(&app, NAME, 42, FIRST, 2, 1)
                 .await
                 .unwrap();
