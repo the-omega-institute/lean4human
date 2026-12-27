@@ -3,7 +3,8 @@ import { ArrowUpRight, Check, Copy, Search, SlidersHorizontal, X } from 'lucide-
 import type { Locale } from './locale'
 import { MathText } from './MathText'
 import { paperHref, discoveryFacets } from './paperRoutes'
-import { changeFilter, currentFacet, referenceText, submissionCount, type Bibliography, type DiscoveryDetail, type DiscoveryList, type DiscoveryRoute, type DiscoveryWork } from './paperDiscoveryModel'
+import { changeFilter, currentFacet, submissionCount, type Bibliography, type DiscoveryDetail, type DiscoveryList, type DiscoveryRoute, type DiscoveryWork } from './paperDiscoveryModel'
+import { referenceText } from './paperCitation'
 import './paperDiscovery.css'
 
 type Props = { locale: Locale; copy: Record<string, string>; route: DiscoveryRoute }

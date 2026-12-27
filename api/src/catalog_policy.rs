@@ -121,6 +121,28 @@ pub fn default_unproved(typed_system: bool, explicit_status: bool) -> bool {
     !typed_system && !explicit_status
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SolutionPaperFilter {
+    Available,
+    Doi,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(include =>
+    ensures include == (filter.is_none()
+        || (available && ((filter matches Some(SolutionPaperFilter::Available)) || current_doi))),
+))]
+pub(crate) fn solution_paper_matches(
+    filter: Option<SolutionPaperFilter>,
+    available: bool,
+    current_doi: bool,
+) -> bool {
+    match filter {
+        None => true,
+        Some(SolutionPaperFilter::Available) => available,
+        Some(SolutionPaperFilter::Doi) => available && current_doi,
+    }
+}
+
 pub enum Direction {
     Initial,
     Older,

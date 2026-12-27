@@ -3,8 +3,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown,
-  Award, BadgeCheck, Code2, FileSearch, FileText, GitCommitHorizontal, ListFilter, Orbit, Search, SlidersHorizontal, X,
+  Award, BadgeCheck, Code2, Copy, FileSearch, FileText, GitCommitHorizontal, ListFilter, Orbit, Search, SlidersHorizontal, X,
 } from 'lucide-react'
+import { referenceText } from './paperCitation'
 import { contributionTermsHref, paperHref } from './paperRoutes'
 import { MathText } from './MathText'
 import { LeanCode } from './LeanCode'
@@ -16,7 +17,7 @@ import {
   addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, attributionCorrectionHref, citedDeclarations, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
   canWritePaper, problemFormula, problemHref, problemRoute, readProblem, readSolutionPaper, readTags, removeTagFilter, selectedTag, sameTag, supplementPrompt, tagCategories, tagName, tagOptions,
 } from './problems'
-import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
+import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, SolutionPaper, TagCategory } from './problems'
 import { CategoryIcon, OriginByline, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
 import { DetailVote } from './ProblemVote'
 import { DetailInscriptionPlaque, FirstAuthorLogin, InlineInscriptionBadge, UnclaimedVeinBanner, fillTemplate } from './DiscoveryInscription'
@@ -89,6 +90,10 @@ function SearchForm({ locale, filters }: { locale: Locale; filters: ProblemFilte
   </form>
 }
 
+function solutionPaperHref(locale: Locale, filters: ProblemFilters, value?: ProblemFilters['solutionPaper']) {
+  return catalogHref(locale, { ...filters, solutionPaper: value, before: undefined, after: undefined })
+}
+
 function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilters }) {
   const t = messages(locale, 'problems')
   const [expanded, setExpanded] = useState(false)
@@ -100,7 +105,9 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
   const [manualKey, setManualKey] = useState('')
   const manualHref = addTagFilter(locale, filters, { category, key: manualKey })
   const collections = catalogCollections(available)
-  const hasSelection = Boolean(filters.tags.length || filters.literatureSolution)
+  const hasSelection = Boolean(filters.tags.length || filters.literatureSolution || filters.solutionPaper)
+  const paperLabel = filters.solutionPaper === 'doi' ? t.hasPaperDoi : t.hasSolutionPaper
+  const paperIcon = <FileText size={15} aria-hidden="true" />
   const literatureSolutionIcon = <FileSearch className="catalog-symbol" size={15} aria-hidden="true" />
   const literatureSolutionHref = catalogHref(locale, {
     ...filters, literatureSolution: filters.literatureSolution ? undefined : 'unrecorded',
@@ -110,6 +117,11 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
       <div className="catalog-selection">
         <h2><ListFilter size={15} aria-hidden="true" />{t.selectedTags}</h2>
         {hasSelection ? <ul className="catalog-tags">
+          {filters.solutionPaper && <li>
+            <a href={solutionPaperHref(locale, filters)} aria-label={t.remove.replace('{tag}', paperLabel)}>
+              {paperIcon}{paperLabel}<X size={13} aria-hidden="true" />
+            </a>
+          </li>}
           {filters.literatureSolution && <li>
             <a href={literatureSolutionHref} aria-label={t.remove.replace('{tag}', t.noLiteratureSolution)}>
               {literatureSolutionIcon}{t.noLiteratureSolution}<X size={13} aria-hidden="true" />
@@ -132,8 +144,11 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
       </div>
       <nav className="catalog-shortcuts" aria-label={t.collection}>{collections.map(({ name, ...preset }) => {
         const current = preset.sort === filters.sort && preset.literatureSolution === filters.literatureSolution
+          && preset.solutionPaper === filters.solutionPaper
           && preset.tags.length === filters.tags.length && preset.tags.every(tag => filters.tags.some(filter => sameTag(tag, filter)))
-        return <a key={name} href={catalogHref(locale, { ...preset, q: filters.q })} aria-current={current ? 'true' : undefined}>{t[name]}</a>
+        return <a key={name} href={catalogHref(locale, { ...preset, q: filters.q })} aria-current={current ? 'true' : undefined}>
+          {preset.solutionPaper === 'available' && paperIcon}{t[name]}
+        </a>
       })}</nav>
       <button type="button" className="catalog-filter-toggle" aria-expanded={expanded} aria-controls="catalog-filter-drawer"
         onClick={() => setExpanded(open => !open)}>
@@ -143,6 +158,20 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
     <div className="catalog-filter-drawer" id="catalog-filter-drawer" hidden={!expanded}>
       {!result && <p role="status">{t.loadingTags}</p>}
       <div className="catalog-tag-groups">
+        <div className="catalog-tag-group">
+          <h3 id="group-solution-paper">{paperIcon}{t.solutionPaper}</h3>
+          <ul className="catalog-tags" aria-labelledby="group-solution-paper">
+            {(['available', 'doi'] as const).map(value => {
+              const selected = filters.solutionPaper === value
+              return <li key={value}>
+                <a href={solutionPaperHref(locale, filters, selected ? undefined : value)}
+                  aria-current={selected ? 'true' : undefined}>
+                  {value === 'doi' ? t.hasPaperDoi : t.hasSolutionPaper}{selected && <Check size={13} aria-hidden="true" />}
+                </a>
+              </li>
+            })}
+          </ul>
+        </div>
         {tagCategories.map(group => {
           const choices = tagOptions(available.filter(tag => tag.category === group), locale)
           if (!choices.length && group !== 'background') return null
@@ -199,7 +228,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
     </div>
   }
   if (!result.data.problems.length) {
-    const narrowed = Boolean(filters.q || filters.tags.length || filters.literatureSolution || filters.before || filters.after)
+    const narrowed = Boolean(filters.q || filters.tags.length || filters.literatureSolution || filters.solutionPaper || filters.before || filters.after)
     return <div className="catalog-message" role="status">
       <BookOpen size={24} aria-hidden="true" />
       <h3>{narrowed ? t.noMatches : t.allEmpty}</h3>
@@ -223,7 +252,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
   </>
 }
 
-function CatalogRow({ problem, locale, filters }: {
+export function CatalogRow({ problem, locale, filters }: {
   problem: ProblemPage['problems'][number]; locale: Locale; filters: ProblemFilters
 }) {
   const t = messages(locale, 'problems')
@@ -238,7 +267,15 @@ function CatalogRow({ problem, locale, filters }: {
         <a href={href} className="catalog-row-link"><strong>{problem.title}</strong></a>
         <OriginByline locale={locale} literature={problem.literature} articleHref={href} />
         <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
-        <InlineInscriptionBadge locale={locale} status={problem.status} inscription={problem.inscription} />
+        <div className="catalog-credits">
+          <InlineInscriptionBadge locale={locale} status={problem.status} inscription={problem.inscription} />
+          {problem.solutionPaper && <>
+            <a className="solution-paper catalog-paper-tag" href={solutionPaperHref(locale, filters, 'available')}>
+              <FileText size={14} aria-hidden="true" />{t.hasSolutionPaper}
+            </a>
+            {problem.solutionPaper.doi && <DoiLink doi={problem.solutionPaper.doi} label={t.paperDoi} />}
+          </>}
+        </div>
         <div className="catalog-row-record">
           <span className="catalog-identifier" title={problem.problemId}>{problem.problemId}</span>
           <ProblemTime locale={locale} label={t.publishedAt} value={problem.publishedAt} />
@@ -328,7 +365,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   const contributeUrl = contributionHref(locale, problem.problemId)
   const contributeLabel = contributionTitle(problem, t)
   const hasSources = Boolean(problem.source || problem.references.length > 0)
-  const plaque = !settled ? <UnclaimedVeinBanner locale={locale} />
+  const plaque = !settled && !problem.acceptedSolution ? <UnclaimedVeinBanner locale={locale} />
     : problem.inscription ? <DetailInscriptionPlaque locale={locale} status={problem.status}
         inscription={problem.inscription} sourcesHref={hasSources ? '#sources' : undefined}
         problem={{ problemId: problem.problemId, title: problem.title, literature: problem.literature,
@@ -344,9 +381,9 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
         <a className="primary-button" href={settled ? '#' + action : contributeUrl}>
           {settled ? (disproof ? t.viewDisproof : t.viewProof) : contributeLabel}<ArrowRight size={16} aria-hidden="true" />
         </a>
-        {problem.acceptedSolution && canWritePaper(problem, location.origin) &&
-          <SolutionPaperLink problem={problem} locale={locale} />}
-        {settled && <a className="catalog-text-link" href={contributeUrl}>{contributeLabel}</a>}
+        {problem.acceptedSolution
+          ? <SolutionPaperActions problem={problem} locale={locale} />
+          : settled && <a className="catalog-text-link" href={contributeUrl}>{contributeLabel}</a>}
         {!settled && !problem.acceptedSolution && <DetailVote key={JSON.stringify(account.session?.user?.subject ?? null)} locale={locale}
               problemId={problem.problemId} title={problem.title} account={account} />}
       </div>
@@ -427,18 +464,105 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   </main>
 }
 
-function SolutionPaperLink({ problem, locale }: { problem: ProblemDetail; locale: Locale }) {
+function SolutionPaperActions({ problem, locale }: { problem: ProblemDetail; locale: Locale }) {
   const t = messages(locale, 'problems')
   const load = useMemo(() => (signal: AbortSignal) =>
     readSolutionPaper(problem.problemId, problem.repository.url, problem.target.digest, signal), [problem])
   const { result, retry } = useCatalogRequest(load)
-  if (result && 'error' in result) return <button className="secondary-button" onClick={retry}
-    title={t.paperUnavailable} aria-label={t.paperUnavailable + ' ' + t.retry}>{t.retry}</button>
-  if (!result?.data) return null
-  return <a className="secondary-button solution-paper" href={result.data}
-    aria-label={t.solutionPaper} title={t.solutionPaper}>
-    <FileText size={23} aria-hidden="true" />
+  const paper = result && 'data' in result ? result.data : undefined
+  const label = paper === null && canWritePaper(problem, location.origin) ? t.updateOrWrite : contributionTitle(problem, t)
+  const contribution = problem.status !== 'unproved' &&
+    <a className="catalog-text-link" href={contributionHref(locale, problem.problemId)}>{label}</a>
+  return paper ? <SolutionPaperRecord locale={locale} paper={paper}>{contribution}</SolutionPaperRecord> : <>
+    {result && 'error' in result && <span className="solution-paper-error" role="alert">
+      {t.paperUnavailable} <button type="button" className="catalog-more" onClick={retry}>{t.retry}</button>
+    </span>}
+    {contribution}
+  </>
+}
+
+function DoiLink({ doi, label }: { doi: string; label: string }) {
+  return <a className="catalog-text-link paper-doi" href={'https://doi.org/' + doi} rel="noreferrer">
+    <span>{label} <bdi translate="no">{doi}</bdi></span><ArrowUpRight size={14} aria-hidden="true" />
   </a>
+}
+
+export function SolutionPaperRecord({ locale, paper, children }: {
+  locale: Locale; paper: SolutionPaper; children?: React.ReactNode
+}) {
+  const t = messages(locale, 'problems')
+  const { pdfUrl, doi, conceptDoi, bibliography } = paper
+  const day = bibliography?.publishedOn.slice(0, 10)
+  const citation = bibliography && doi ? referenceText({
+    title: bibliography.title, authors: bibliography.authors, version: bibliography.version,
+    submittedDate: day, publisher: 'Zenodo', doi,
+  }, '') : undefined
+  return <>
+    <a className="secondary-button solution-paper" href={pdfUrl}>
+      <FileText size={18} aria-hidden="true" />{t.solutionPaper} PDF<ArrowUpRight size={15} aria-hidden="true" />
+    </a>
+    {children}
+    {doi && <section className="solution-record" aria-label={t.solutionPaper}>
+      <div className="solution-edition">
+        <DoiLink doi={doi} label={t.paperDoi} />
+        {bibliography && day && <span translate="no">Zenodo · v{bibliography.version} · <time dateTime={day}>
+          {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(day))}
+        </time></span>}
+      </div>
+      {bibliography && <>
+        <h2 translate="no" dir="auto">{bibliography.title}</h2>
+        <ol className="solution-authors" aria-label={t.paperAuthors}>
+          {bibliography.authors.map(({ name, kind, affiliation, orcid }, index) => <li key={index}>
+            <strong><bdi translate="no">{name}</bdi></strong>
+            <span className="solution-author-kind">{kind === 'organization' ? t.paperOrganization : t.paperPerson}</span>
+            {affiliation && <bdi translate="no">{affiliation}</bdi>}
+            {orcid && <a href={'https://orcid.org/' + orcid} className="catalog-text-link" translate="no" rel="noreferrer">
+              ORCID {orcid}<ArrowUpRight size={13} aria-hidden="true" />
+            </a>}
+          </li>)}
+        </ol>
+      </>}
+      <PaperCopies locale={locale} doi={doi} citation={citation} conceptDoi={conceptDoi} />
+    </section>}
+  </>
+}
+
+function PaperCopies({ locale, doi, citation, conceptDoi }: {
+  locale: Locale; doi: string; citation?: ReturnType<typeof referenceText>; conceptDoi?: string
+}) {
+  const t = messages(locale, 'problems')
+  const [feedback, setFeedback] = useState<{ label: string; manualText?: string }>()
+  const manual = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    if (feedback?.manualText) {
+      manual.current?.focus()
+      manual.current?.select()
+    }
+  }, [feedback])
+  async function copy(label: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      setFeedback({ label })
+    } catch {
+      setFeedback({ label, manualText: text })
+    }
+  }
+  const button = (label: string, text: string) => {
+    const Icon = feedback?.label === label && !feedback.manualText ? Check : Copy
+    return <button type="button" className="secondary-button"
+      onClick={() => void copy(label, text)}><Icon size={14} aria-hidden="true" />{label}</button>
+  }
+  return <div>
+    <div className="paper-copies">
+      {button(t.copyPaperDoi, doi)}
+      {citation && button(t.copyPaperCitation, citation.plain)}
+      {citation?.bibtex && button(t.copyPaperBibtex, citation.bibtex)}
+      {conceptDoi && <DoiLink doi={conceptDoi} label={t.paperAllDoi} />}
+    </div>
+    <p role="status">{feedback && (feedback.manualText ? t.paperManualCopy : t.paperCopied)}</p>
+    {feedback?.manualText && <textarea readOnly ref={manual} aria-label={feedback.label} spellCheck={false}
+      translate="no" rows={Math.min(12, feedback.manualText.split('\n').length + 1)} value={feedback.manualText} />}
+  </div>
 }
 
 function ProofReuse({ problem, locale, copy }: { problem: ProblemDetail; locale: Locale; copy: Record<string, string> }) {
@@ -468,7 +592,7 @@ function SolutionAcceptance({ problem, copy, locale }: { problem: ProblemDetail;
 
 function contributionTitle(problem: ProblemDetail, t: Record<string, string>) {
   if (!problem.acceptedSolution) return t.contributeProof
-  return canWritePaper(problem, location.origin) ? t.updateOrWrite : t.updateSolution
+  return canWritePaper(problem, location.origin) ? t.updateSolutionOrPaper : t.updateSolution
 }
 
 function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {

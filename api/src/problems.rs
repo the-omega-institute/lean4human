@@ -227,6 +227,7 @@ struct Browse {
     locale: &'static str,
     query: String,
     without_literature_solution: bool,
+    solution_paper: Option<policy::SolutionPaperFilter>,
     tags: TagFilters,
     direction: policy::Direction,
     by_resolution: bool,
@@ -388,12 +389,13 @@ pub(super) fn catalog_search(raw: Option<&str>) -> bool {
 }
 
 impl Browse {
-    // verus-boundary a7ddcb2307d52cf9079f6ce30d6a3363098ac713de62e9d93092bd6ca60ee194 Decode catalog cursors and apply direction, page_limit, default_unproved and catalog_order_allowed.
+    // verus-boundary 9484b34a35437f333f018f99ef3983ce15eaeb972532d921247b5d18acdc68a2 Decode catalog cursors and paper filters and apply direction, page_limit, default_unproved and catalog_order_allowed.
     fn parse(raw: Option<&str>) -> Result<Self> {
         let mut browse = Self {
             locale: &LOCALES.default_locale,
             query: String::new(),
             without_literature_solution: false,
+            solution_paper: None,
             tags: TagFilters::default(),
             direction: policy::Direction::Initial,
             by_resolution: false,
@@ -416,6 +418,13 @@ impl Browse {
                 "locale" => browse.locale = registered_locale(&value).ok_or(INVALID_QUERY)?,
                 "literatureSolution" if value == "unrecorded" => {
                     browse.without_literature_solution = true
+                }
+                "solutionPaper" => {
+                    browse.solution_paper = Some(match value.as_ref() {
+                        "available" => policy::SolutionPaperFilter::Available,
+                        "doi" => policy::SolutionPaperFilter::Doi,
+                        _ => return Err(INVALID_QUERY),
+                    });
                 }
                 "q" => browse.query = bounded(&value, 120)?.to_owned(),
                 "sort" if value == "resolved" => browse.by_resolution = true,
@@ -452,7 +461,7 @@ impl Browse {
             .keys()
             .any(|category| !browse.tags.aliases.contains(category));
         if policy::default_unproved(
-            has_new_group,
+            has_new_group || browse.solution_paper.is_some(),
             browse.tags.system.contains_key(&TagCategory::Status),
         ) {
             // Historical bare, tag-only and background= links defaulted to unresolved.
@@ -472,9 +481,14 @@ impl Browse {
         Ok(browse)
     }
 
-    // verus-boundary 4ff8b629aa0ec77cd9255e2d94c35327cfe2e14fdef13285c11354ace8985ad0 Encode excluded_solution_roles, selected tags, locale and literal search text as MongoDB predicates.
+    // verus-boundary 2a292e3dbf4236cb54cbf7a9c8d79d89da0a7d7c703158666ecac9085c264c30 Encode paper candidates, excluded_solution_roles, selected tags, locale and literal search text as MongoDB predicates.
     fn filter(&self) -> Document {
         let mut filter = published_evidence();
+        if self.solution_paper.is_some() {
+            // Only narrow candidates here. Validate each release against its receipt before paging.
+            filter.insert("solutionPaper.commit", doc! {"$type":"string"});
+            filter.insert("publicEvidence.acceptedProof", doc! {"$type":"object"});
+        }
         if let Some((proof, solution)) =
             policy::portal::excluded_solution_roles(self.without_literature_solution)
         {
@@ -825,8 +839,18 @@ struct SummaryRow {
     status: ProofStatus,
     repository: Option<Bson>,
     accepted_proof: Option<AcceptedProofRow>,
+    paper_evidence: Option<Document>,
+    #[serde(skip)]
+    solution_paper: Option<SolutionPaperSummary>,
     #[serde(flatten)]
     literature: LiteratureRow,
+}
+
+#[derive(Serialize, ToSchema)]
+struct SolutionPaperSummary {
+    /// Locally verified DOI for this exact release, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doi: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -846,6 +870,9 @@ struct ProblemSummary {
     literature: Literature,
     #[serde(skip_serializing_if = "Option::is_none")]
     inscription: Option<ProofInscription>,
+    /// Present when the accepted proof has a current downloadable solution paper.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solution_paper: Option<SolutionPaperSummary>,
 }
 
 // verus-boundary 68e0b4ccc2505394f6bcaf46d7473d43ba5cc33d5544acbe57271c98f7659cd4 Transform accepted proof fields into a GitHub-linked response after inscription_visible.
@@ -867,7 +894,7 @@ fn inscription(
 }
 
 impl ProblemSummary {
-    // verus-boundary 546ec41351bce7fe3a8ee7e5f0869f9712a347f2f46d7e6d5169776ab2b16499 Decode the publication row, its status, localized fields and repository link for the catalog response.
+    // verus-boundary df6d0790d851f1cca5fed888429c85e374f6541940bebc5e1686f8fa0968f6a4 Decode the publication row, status, paper summary, localized fields and repository link for the catalog response.
     fn from_row(mut row: SummaryRow, locale: &str) -> Result<Self> {
         let literature = row.literature.public(locale);
         literature.append_tags(&mut row.tags, row.status);
@@ -887,6 +914,7 @@ impl ProblemSummary {
             status: row.status,
             literature,
             inscription: inscription(row.status, row.accepted_proof, base.as_ref()),
+            solution_paper: row.solution_paper,
         })
     }
 }
@@ -931,6 +959,7 @@ fn summary_projection(locale: &str) -> Document {
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated stable subjectKeys, matched by union. Each key can be up to 192 UTF-8 bytes or 80 Unicode characters."),
         ("tag.status" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Lean result keys: unproved, proved, disproved. Use all alone to select every status."),
         ("literatureSolution" = Option<String>, Query, description = "Use unrecorded to exclude problems with a written-proof or prior-solution reference. Can be combined with source form, Lean status, search and cursors."),
+        ("solutionPaper" = Option<String>, Query, description = "Use available for a current solution paper or doi for one with a locally verified version DOI. Includes all statuses unless explicitly filtered."),
         ("sort" = Option<String>, Query, description = "Use resolved with proved and/or disproved status to order by the deciding receipt timestamp, newest first. Pass page cursors unchanged."),
         ("tag.background" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Literature roles or unknown. Repeated keys in this category match any."),
         ("tag.contribution" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Verified contribution kinds. Repeated keys in this category match any."),
@@ -944,7 +973,7 @@ fn summary_projection(locale: &str) -> Document {
     ),
     responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 4894e7401658e7395dfdc409c8934859f146baf9f3f0f6fe7352b76443be8e50 Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
+// verus-boundary 9286f91c816b8d96041076f363bc2b23eadfeb1ead58af812832831146871194 Stream indexed MongoDB summaries, join release evidence by batch and apply solution_paper_matches before retain_page and page_cursors.
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref()).map_err(|e| CatalogFailure::data("query", e))?;
     let read = crate::telemetry::phase("problems", "read");
@@ -959,19 +988,93 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<
     } else {
         doc! {"problemId":sort}
     };
-    let mut rows: Vec<SummaryRow> = collection
-        .clone_with_type()
+    // Reuse the verified receipt already projected for inscriptions. The source
+    // acceptance must still name that exact receipt and merge.
+    let mut projection = summary_projection(browse.locale);
+    projection.insert("paperEvidence", doc! {"$cond":[{"$and":[
+        {"$eq":[{"$type":"$solutionPaper.commit"},"string"]},
+        {"$eq":["$acceptedSolution.proofId","$publicEvidence.acceptedProof._id"]},
+        {"$eq":["$acceptedSolution.mergeSha","$publicEvidence.acceptedProof.mergeSha"]}
+    ]},{
+        "repository":{"id":"$repository.id","installationId":"$repository.installationId","url":"$repository.url"},
+        "target":{"digest":"$target.digest"},
+        "acceptedSolution":{"mergeSha":"$publicEvidence.acceptedProof.mergeSha"},
+        "proof":"$publicEvidence.acceptedProof.proofSha",
+        "solutionPaper":"$solutionPaper"
+    },"$$REMOVE"]});
+    // Unfiltered pages keep their indexed server limit. On filtered requests
+    // stream bounded batches until one additional matching result proves more.
+    const BATCH: u32 = 100;
+    let deadline = tokio::time::Instant::now() + MAX_TIME;
+    let mut cursor = collection
+        .clone_with_type::<SummaryRow>()
         .find(browse.filter())
-        .projection(summary_projection(browse.locale))
+        .projection(projection)
         .sort(order)
-        .limit(browse.limit as i64 + 1)
+        .limit(if browse.solution_paper.is_some() {
+            0
+        } else {
+            browse.limit as i64 + 1
+        })
+        .batch_size(BATCH)
         .collation(catalog_collation())
         .max_time(MAX_TIME)
         .await
         .map_err(|e| CatalogFailure::mongo("find", e))?
-        .try_collect()
+        .try_chunks(BATCH as usize);
+    let mut rows = Vec::with_capacity(browse.limit + 1);
+    while let Some(mut batch) = cursor
+        .try_next()
         .await
-        .map_err(|e| CatalogFailure::mongo("read_cursor", e))?;
+        .map_err(|e| CatalogFailure::mongo("read_cursor", e.1))?
+    {
+        let papers: Vec<_> = batch
+            .iter_mut()
+            .filter_map(|row| {
+                let paper =
+                    solution_paper::current_paper(&row.problem_id, &row.paper_evidence.take()?)?;
+                row.solution_paper = Some(SolutionPaperSummary { doi: None });
+                Some(paper)
+            })
+            .collect();
+        if !papers.is_empty() {
+            let dois =
+                tokio::time::timeout_at(deadline, solution_paper::verified_dois(&app, &papers))
+                    .await
+                    .unwrap_or(Err(INVALID_RECORD));
+            match dois {
+                Ok(mut dois) => {
+                    for row in &mut batch {
+                        if let Some(paper) = &mut row.solution_paper {
+                            paper.doi = dois.remove(&row.problem_id);
+                        }
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        browse.solution_paper,
+                        Some(policy::SolutionPaperFilter::Doi)
+                    ) =>
+                {
+                    return Err(CatalogFailure::data("solution_paper_doi", error));
+                }
+                // Optional DOI failures must not hide independently verified PDFs.
+                Err(_) => {}
+            }
+        }
+        rows.extend(batch.into_iter().filter(|row| {
+            policy::solution_paper_matches(
+                browse.solution_paper,
+                row.solution_paper.is_some(),
+                row.solution_paper
+                    .as_ref()
+                    .is_some_and(|paper| paper.doi.is_some()),
+            )
+        }));
+        if rows.len() > browse.limit {
+            break;
+        }
+    }
     drop(read);
     let more = crate::pagination::retain_page(&mut rows, browse.limit).is_some();
     if matches!(browse.direction, policy::Direction::Newer) {
@@ -2561,8 +2664,12 @@ async fn detail(
         ProofInscription,
         ProblemPage,
         ProblemSummary,
+        SolutionPaperSummary,
         ProblemDetail,
         solution_paper::PaperMetadata,
+        solution_paper::Bibliography,
+        solution_paper::PaperAuthor,
+        solution_paper::AuthorKind,
         ChartedWorkRef,
         AcceptedSolution,
         AcceptedSolutionReceipt,
