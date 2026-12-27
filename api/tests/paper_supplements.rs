@@ -23,6 +23,7 @@ async fn reference_sources_paper_rejects_new_urls_but_recovers_old_receipts() {
         json!({"references":[{"citation":"Original"},{"citation":"Code","url":"https://github.com/fixture-org/sample"}]}),
     );
     let saved = expect(&old, M::POST, PATH, &author(), request.clone(), 200).await;
+    env.insert("L4H_BLOCKED_REFERENCE_DOMAINS".into(), "example.org".into());
     env.insert("L4H_BLOCKED_GITHUB_OWNER_IDS".into(), "42".into());
     let (mut app, _server) = fixture_on(env).await;
     let github = MockServer::start(Router::new().route(
@@ -46,6 +47,11 @@ async fn reference_sources_paper_rejects_new_urls_but_recovers_old_receipts() {
     assert_eq!(denied["path"], "/metadata/references/1/url");
     assert_eq!(denied["error"], "reference_source_not_allowed");
     assert!(!denied.to_string().contains("fixture-org"));
+    request["metadata"]["references"][1]["url"] = json!("https://docs.sub.example.org/guide");
+    let denied = expect(&app, M::POST, PATH, &author(), request.clone(), 400).await;
+    assert_eq!(denied["path"], "/metadata/references/1/url");
+    assert_eq!(denied["error"], "reference_source_not_allowed");
+    assert!(!denied.to_string().contains("example.org"));
     request["metadata"]["references"][1]["url"] = json!("https://doi.org/10.1234/example");
     let updated = expect(&app, M::POST, PATH, &author(), request, 200).await;
     assert_eq!(updated["version"], 2);

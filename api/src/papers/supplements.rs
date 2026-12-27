@@ -274,7 +274,7 @@ pub(super) struct PaperMetadata {
     methods: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     msc: Vec<String>,
-    /// Direct GitHub links are subject to the site's reference policy. Replace
+    /// The site may restrict domains and their subdomains or GitHub owners. Replace
     /// the indicated link on 400 reference_source_not_allowed. Retry the same
     /// request later on 503 reference_source_unavailable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -1701,10 +1701,106 @@ pub(crate) fn github_id(parsed: u64, canonical: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(check => ensures
-    check == (blocked.len() > 0 && !confirmed),
+    check == ((owners.len() > 0 || domains.len() > 0) && !confirmed),
 ))]
-pub(crate) fn check_reference_sources(blocked: &[u64], confirmed: bool) -> bool {
-    !blocked.is_empty() && !confirmed
+pub(crate) fn check_reference_sources(owners: &[u64], domains: &[String], confirmed: bool) -> bool {
+    (!owners.is_empty() || !domains.is_empty()) && !confirmed
+}
+
+/// One ASCII DNS label after IDNA conversion, including Punycode labels.
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures
+    valid == (1 <= label.len() <= 63 && forall|i:int| 0 <= i < label.len() ==>
+        alnum(label@[i]) || (label@[i] == 45 && 0 < i && i + 1 < label.len())),
+))]
+pub(crate) fn reference_domain_label(label: &[u8]) -> bool {
+    if label.is_empty() || label.len() > 63 {
+        return false;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i <= label.len(), label.len() <= 63, forall|j:int| 0 <= j < i ==>
+            alnum(label@[j]) || (label@[j] == 45 && 0 < j && j + 1 < label.len()),
+        decreases label.len() - i,
+    ))]
+    while i < label.len() {
+        let c = label[i];
+        if !(matches!(c, 97..=122 | 65..=90 | 48..=57) || (c == 45 && i > 0 && i + 1 < label.len()))
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn domain_match(host: Seq<u8>, domain: Seq<u8>) -> bool {
+        0 < domain.len() <= host.len() &&
+        (host.len() == domain.len() || host[host.len() - domain.len() - 1] == 46) &&
+        forall|i:int| 0 <= i < domain.len() ==>
+            host[host.len() - domain.len() + i] == #[trigger] domain[i]
+    }
+}
+
+/// Normalized host names match only at a complete label boundary.
+#[cfg_attr(verus_keep_ghost, verus_spec(hit => ensures
+    hit == domain_match(host@, domain@),
+))]
+fn reference_domain_matches(host: &[u8], domain: &[u8]) -> bool {
+    if domain.is_empty() || host.len() < domain.len() {
+        return false;
+    }
+    let start = host.len() - domain.len();
+    if start != 0 && host[start - 1] != 46 {
+        return false;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant start + domain.len() == host.len(), i <= domain.len(),
+            forall|j:int| 0 <= j < i ==> host@[start + j] == #[trigger] domain@[j],
+        decreases domain.len() - i,
+    ))]
+    while i < domain.len() {
+        if host[start + i] != domain[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub(crate) enum ReferenceRoute {
+    Deny,
+    CheckGitHub,
+    Allow,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(route => ensures
+    (route is Deny) == (exists|i:int| 0 <= i < domains.len() &&
+        domain_match(host@, vstd::utf8::encode_utf8(#[trigger] domains@[i]@))),
+    (route is CheckGitHub) == (!(route is Deny) && owners.len() > 0),
+    (route is Allow) == (!(route is Deny) && owners.len() == 0),
+))]
+pub(crate) fn reference_route(host: &[u8], domains: &[String], owners: &[u64]) -> ReferenceRoute {
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i <= domains.len(), forall|j:int| 0 <= j < i ==>
+            !domain_match(host@, vstd::utf8::encode_utf8(#[trigger] domains@[j]@)),
+        decreases domains.len() - i,
+    ))]
+    while i < domains.len() {
+        let domain = domains[i].as_str();
+        if reference_domain_matches(host, domain.as_bytes()) {
+            return ReferenceRoute::Deny;
+        }
+        i += 1;
+    }
+    if owners.is_empty() {
+        ReferenceRoute::Allow
+    } else {
+        ReferenceRoute::CheckGitHub
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(owner => ensures

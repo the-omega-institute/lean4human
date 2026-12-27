@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashMap, time::Duration};
 use tokio::time::{timeout_at, Instant};
-use url::Url;
+use url::{Host, Url};
 
 const CONFIG: &str = "L4H_BLOCKED_GITHUB_OWNER_IDS";
+const DOMAINS: &str = "L4H_BLOCKED_REFERENCE_DOMAINS";
 const DENIED: ApiError = ApiError(StatusCode::BAD_REQUEST, "reference_source_not_allowed");
 const UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
@@ -17,11 +18,12 @@ const UNAVAILABLE: ApiError = ApiError(
 
 pub(crate) struct Sources {
     blocked: Vec<u64>,
+    domains: Vec<String>,
     origin: Url,
 }
 
 impl Sources {
-    // verus-boundary a0d534fb7e554aa0a10b0e9028c636b4761b2cd4814c858ce2ecec9627a49245 Parses the private environment variable using github_id and initializes the fixed GitHub API endpoint.
+    // verus-boundary 540bc2ced8275b1ec07292914458272c55f8f57e207489c47c2506d23901f334 Decodes private GitHub IDs and IDNA host names with github_id, Host::parse and reference_domain_label.
     pub(crate) fn new(env: &Settings) -> Result<Self, &'static str> {
         let mut blocked = Vec::new();
         if let Some(raw) = env.get(CONFIG).filter(|v| !v.trim().is_empty()) {
@@ -33,8 +35,28 @@ impl Sources {
                 blocked.push(id);
             }
         }
+        let mut domains = Vec::new();
+        if let Some(raw) = env.get(DOMAINS).filter(|s| !s.trim().is_empty()) {
+            for part in raw.split(',').map(str::trim) {
+                let Ok(Host::Domain(name)) = Host::parse(part) else {
+                    return Err("reference_source_config");
+                };
+                let domain = name.strip_suffix('.').unwrap_or(&name);
+                if part.contains('%')
+                    || domain.len() > 253
+                    || !domain.contains('.')
+                    || !domain
+                        .split('.')
+                        .all(|label| policy::reference_domain_label(label.as_bytes()))
+                {
+                    return Err("reference_source_config");
+                }
+                domains.push(domain.to_owned());
+            }
+        }
         Ok(Self {
             blocked,
+            domains,
             origin: Url::parse("https://api.github.com/").expect("fixed GitHub API"),
         })
     }
@@ -94,12 +116,8 @@ fn component(raw: &str) -> Result<String, ApiError> {
     Ok(name.to_ascii_lowercase())
 }
 
-// verus-boundary 40316aca2dfb6af8f79a2060849cc99afd828b00131ea1b1d963cd308fa5f37e Translates direct GitHub URL formats to fixed REST routes using Url and identifier_field, omitting query and fragment.
-fn target(link: &str) -> Result<Option<String>, ApiError> {
-    let Ok(url) = Url::parse(link.trim()) else {
-        return Ok(None);
-    };
-    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+// verus-boundary 71de3d7713b06881f754e96a2c1e3837bb8720e43d91440f875adbcc0d5501fb Translates direct GitHub URL formats to fixed REST routes using Url and identifier_field, omitting query and fragment.
+fn target(host: &str, url: &Url) -> Result<Option<String>, ApiError> {
     let mut path = url.path().split('/').filter(|p| !p.is_empty());
     let mut first = path.next().unwrap_or_default();
     if first.is_empty() {
@@ -193,9 +211,10 @@ pub(crate) struct Check<'a> {
 }
 
 impl<'a> Check<'a> {
-    // verus-boundary 2c9267d1729039ef6926f91fe19fc89ec9ec600511326436b807c1a14b91ea57 Passes the application configuration and existing MongoDB identity to check_reference_sources.
+    // verus-boundary 6c666a40221e7606a902cd659fa5efbfd2c90fbbe7aaa5693c774b502c893f03 Passes the application configuration and existing MongoDB identity to check_reference_sources.
     pub(crate) fn should_check(&self, confirmed: bool) -> bool {
-        policy::check_reference_sources(&self.app.reference_sources.blocked, confirmed)
+        let sources = &self.app.reference_sources;
+        policy::check_reference_sources(&sources.blocked, &sources.domains, confirmed)
     }
 
     // verus-boundary d76a9215521d34fbc842fbb88809d122fd9ae95477ade44f6ad174d3882a2a0c Builds the request-local HTTP lookup context with an empty result cache.
@@ -254,9 +273,19 @@ impl<'a> Check<'a> {
         )
     }
 
-    // verus-boundary f7ebf432a7763aecb674d3997e22aa92db9c093b55b688f0553b2337bf00e31b Deduplicates HTTP queries under one timeout and converts reference_owner to HTTP errors.
-    async fn link(&mut self, url: &str) -> Result<(), ApiError> {
-        let Some(resource) = target(url)? else {
+    // verus-boundary 26e525671d215c04fad7936e759ad1f1d9adc6261aef3a1040e819c90e2b0002 Parses each URL and applies reference_route before deduplicated GitHub HTTP requests and reference_owner.
+    async fn link(&mut self, link: &str) -> Result<(), ApiError> {
+        let Ok(url) = Url::parse(link.trim()) else {
+            return Ok(());
+        };
+        let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+        let sources = &self.app.reference_sources;
+        match policy::reference_route(host.as_bytes(), &sources.domains, &sources.blocked) {
+            policy::ReferenceRoute::Deny => return Err(DENIED),
+            policy::ReferenceRoute::Allow => return Ok(()),
+            policy::ReferenceRoute::CheckGitHub => {}
+        }
+        let Some(resource) = target(host, &url)? else {
             return Ok(());
         };
         let allowed = if let Some(&cached) = self.seen.get(&resource) {
@@ -393,6 +422,153 @@ mod tests {
             .reference_sources
             .test_origin(github.url.clone());
         (app, github)
+    }
+
+    #[tokio::test]
+    async fn reference_sources_domain_boundaries_and_config() {
+        let key = DOMAINS;
+        let mut env = Settings::from([(
+            key.into(),
+            " Example.ORG., bücher.example, articles.example.net ".into(),
+        )]);
+        let app = Application::new(defaults(), &env).await.unwrap();
+        let mut check = Check::new(&app);
+        for link in [
+            "https://EXAMPLE.ORG:8080/page",
+            "http://a.b.example.org./",
+            "https://%65xample.org/path",
+            "https://bücher.example/1",
+            "https://a.xn--bcher-kva.example/1",
+            "https://articles.example.net",
+        ] {
+            let Err(e) = check.references(&json!([{"url":link}]), "").await else {
+                panic!("{link}")
+            };
+            assert_eq!(e.error.0, 400, "{link}");
+            assert_eq!(e.path, "/references/0/url");
+        }
+        for link in [
+            "https://otherexample.org",
+            "https://example.org.example.net",
+            "https://example.net/",
+            "https://example.com/abc?next=https://example.org",
+        ] {
+            assert!(
+                check.references(&json!([{"url":link}]), "").await.is_ok(),
+                "{link}"
+            );
+        }
+        for bad in [
+            "org",
+            "host..",
+            "https://example.org",
+            "example.org/abc",
+            "example.org:80",
+            "example.org,",
+            "*.example.org",
+            "a..example.org",
+            "127.0.0.1",
+            "[::1]",
+            "a@b.org",
+            "-a.example.org",
+            "a_.example.org",
+            "example.org..",
+            "a.example#frag",
+            "a.example?query",
+            "%65xample.org",
+        ] {
+            env.insert(key.into(), bad.into());
+            assert_eq!(
+                Sources::new(&env).err(),
+                Some("reference_source_config"),
+                "{bad}"
+            );
+        }
+        env.insert(key.into(), "  ".into());
+        let off = Application::new(defaults(), &env).await.unwrap();
+        assert!(!Check::new(&off).should_check(false));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn reference_sources_domain_only_batches_and_github_outage() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let server = MockServer::start(Router::new().fallback(get(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { StatusCode::SERVICE_UNAVAILABLE }
+        })))
+        .await;
+        let mut env = Settings::from([(DOMAINS.into(), "example.org,example.net".into())]);
+        let mut app = Application::new(defaults(), &env).await.unwrap();
+        Arc::get_mut(&mut app)
+            .unwrap()
+            .reference_sources
+            .test_origin(server.url.clone());
+        let refs = Arc::new((0..32).map(|i|json!({"citation":"Book","url":format!("https://github.com/fixture-org/book/blob/main/{i}.lean")})).collect::<Vec<_>>());
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let mut workers = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let (app, refs, barrier) = (app.clone(), refs.clone(), barrier.clone());
+            workers.spawn(async move {
+                let mut times = Vec::new();
+                for _ in 0..8 {
+                    barrier.wait().await;
+                    let start = Instant::now();
+                    assert!(Check::new(&app).references(refs.as_ref(), "").await.is_ok());
+                    times.push(start.elapsed());
+                }
+                times
+            });
+        }
+        let mut times = workers
+            .join_all()
+            .await
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        times.sort_unstable();
+        assert_eq!(times.len(), 64);
+        println!(
+            "domain-only 64 x 32 concurrency=8 p95={:?} max={:?}",
+            times[60], times[63]
+        );
+        assert!(times[60] < Duration::from_secs(1));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        env.insert(DOMAINS.into(), "github.com".into());
+        env.insert(CONFIG.into(), "42".into());
+        let mut app = Application::new(defaults(), &env).await.unwrap();
+        Arc::get_mut(&mut app)
+            .unwrap()
+            .reference_sources
+            .test_origin(server.url.clone());
+        let mut check = Check::new(&app);
+        assert_eq!(
+            check
+                .link("https://github.com/fixture-org/book")
+                .await
+                .unwrap_err()
+                .0,
+            400
+        );
+        assert_eq!(
+            check
+                .link("https://gist.github.com/fixture-author/abcd")
+                .await
+                .unwrap_err()
+                .0,
+            400
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            check
+                .link("https://raw.githubusercontent.com/fixture-org/book/main/x")
+                .await
+                .unwrap_err()
+                .0,
+            503
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

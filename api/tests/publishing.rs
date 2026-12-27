@@ -5164,6 +5164,58 @@ async fn deliver(app: &App, event: &Value, secret: &str) -> u16 {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn reference_sources_domain_only_problem_keeps_original_and_rejects_new_references() {
+    let mut env = mongo_settings();
+    let (old, _old_server) = paper_community::fixture_on(env.clone()).await;
+    let admin = || {
+        let mut h = paper_community::agent("moderator");
+        h.insert("x-nyxid-delegation-token", "delegated".parse().unwrap());
+        h
+    };
+    let mut content = fixture("Reference domain");
+    content["tags"] = json!([form_tag("other")]);
+    content["references"][0]["url"] = json!("https://example.org/sample");
+    let original = expect(&old, M::POST, PROBLEMS, &admin(), content.clone(), 201).await;
+    let path = format!("{PROBLEMS}/{}", original["id"].as_str().unwrap());
+    env.insert(
+        "L4H_BLOCKED_REFERENCE_DOMAINS".into(),
+        "EXAMPLE.org.".into(),
+    );
+    let (app, _server) = paper_community::fixture_on(env).await;
+    let denied = expect(&app, M::POST, PROBLEMS, &admin(), content.clone(), 400).await;
+    assert_eq!(denied["error"], "reference_source_not_allowed");
+    assert_eq!(denied["path"], "/references/0/url");
+    content["references"][0]["url"] = json!("https://otherexample.org/book");
+    content["references"][1]["citation"] = json!("Book (https://docs.example.org/one)");
+    let denied = expect(
+        &app,
+        M::PUT,
+        &path,
+        &admin(),
+        json!({"revision":1,"content":content}),
+        400,
+    )
+    .await;
+    assert_eq!(denied["path"], "/content/references/1/citation");
+    let after = expect(&app, M::GET, &path, &admin(), Value::Null, 200).await;
+    assert_eq!(after["revision"], 1);
+    assert_eq!(after["content"], original["content"]);
+    content["references"][1]["citation"] = json!("Book");
+    let saved = expect(
+        &app,
+        M::PUT,
+        &path,
+        &admin(),
+        json!({"revision":1,"content":content}),
+        200,
+    )
+    .await;
+    assert_eq!(saved["revision"], 2);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn reference_sources_problem_rechecks_before_each_new_write() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let mut env = mongo_settings();

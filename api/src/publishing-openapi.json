@@ -1230,7 +1230,7 @@
         ]
       },
       "ProblemReferenceInput": {
-        "description": "Use plain text for citations, locators, proposer names and contribution explanations in every language. A formula returns HTTP 400 formula_in_plain_text with the exact field path. Use a DOI, official RFC URL or other work URL when the original title needs formal notation. Direct GitHub links are subject to the site's reference policy. Replace the indicated link on 400 reference_source_not_allowed. Retry later on 503 reference_source_unavailable.",
+        "description": "Use plain text for citations, locators, proposer names and contribution explanations in every language. A formula returns HTTP 400 formula_in_plain_text with the exact field path. Use a DOI, official RFC URL or other work URL when the original title needs formal notation. The site may restrict domains and their subdomains or GitHub owners. Replace the indicated link on 400 reference_source_not_allowed. Retry later on 503 reference_source_unavailable.",
         "type": "object",
         "properties": {
           "citation": {"type": "string", "minLength": 1, "maxLength": 2048},

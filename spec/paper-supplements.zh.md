@@ -49,7 +49,7 @@
 
 `metadata` 的字段均可选。题名 title、原文摘要 abstract、期刊 journal、类型 genre、语言 language、来源 evidenceUrl、首次提交 submittedDate、修订 revisedDate 和 doi 为字符串。日期为 YYYY-MM-DD，修订不得早于提交。authors 为原序的 `{name,orcid?}` 数组，ORCID 检查格式和校验位，不绑定账号。categories 保留原 arXiv 码，首项为主类。subjects 使用题库稳定键。objects、methods、msc 同为字符串数组。references 为 `{citation,url?}` 数组。链接限 HTTPS。预印本和期刊版另以带出处的条目记录，不据引文合并作品或占用 DOI。
 
-新写入的 `metadata.references` 和建题材料的 `publication.references` 采用[同一来源规则](catalog.zh.md#reference-sources)。例如第二条链接不获收录时，补交接口指出 `/metadata/references/1/url`。核实服务暂时不可用时，保留原请求，恢复后按原键提交。旧回执、撤回和读取原文沿用原权限。
+新写入的 `metadata.references` 和建题材料的 `publication.references` 采用[同一来源规则](catalog.zh.md#reference-sources)，可分别限制网站域名及其所有子域名、GitHub 属主。例如第二条链接不获收录时，补交接口指出 `/metadata/references/1/url`。核实服务暂时不可用时，保留原请求，恢复后按原键提交。旧回执、撤回和读取原文沿用原权限。
 
 ## 可见性与持久化
 

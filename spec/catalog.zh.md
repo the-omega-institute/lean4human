@@ -273,9 +273,11 @@
 
 <a id="reference-sources"></a>
 
-### 参考文献中的 GitHub 链接
+### 参考文献中的网站与 GitHub 链接
 
-站点可通过[部署私有配置](../docs/deployment.zh.md#合并后自动部署)按 GitHub 属主数字 ID 限制参考文献。范围包括 Problem 草稿、首次发布、元数据修订、整篇或分章建题材料和 [Paper 书目补交](paper-supplements.zh.md#本人接口)的 `references`。只在这一数组内识别 URL 和文字中明确写出的 HTTP(S) 链接。原文地址、`searchEvidence`、`disposition.target`、自主检索及既有历史记录沿用原规则。
+站点可通过[部署私有配置](../docs/deployment.zh.md#合并后自动部署)按网站域名、GitHub 属主数字 ID 或两者共同限制参考文献。范围包括 Problem 草稿、首次发布、元数据修订、整篇或分章建题材料和 [Paper 书目补交](paper-supplements.zh.md#本人接口)的 `references`。只在这一数组内识别 URL 和文字中明确写出的 HTTP(S) 链接。原文地址、`searchEvidence`、`disposition.target`、自主检索及既有历史记录沿用原规则。
+
+每条链接先核对主机名。配置的域名及其任意层子域名均命中，忽略大小写、末尾的点和端口，国际化域名与对应的 Punycode 视为同一域名。例如配置 `example.org` 会拒绝 `a.b.example.org`，仍允许 `otherexample.org` 和 `example.org.example.net`。路径、查询串和片段不参与域名比较。此判断无需外呼。只有未命中且开启了 GitHub 属主限制的链接才进入原有属主核验。
 
 服务按直接链接的仓库、Raw 文件、Gist 或账号向 GitHub API 核实公开属主，同一次操作内复用同一目标的判断，不追踪外站跳转。已命中时返回 HTTP 400、`reference_source_not_allowed` 和字段路径，错误不回显链接、属主或配置。分章保存沿用逐项回执，问题项标记 `rejected`，合格项仍可保存。首次冻结、送审和新建题前再次检查。身份暂不可核实返回 503 `reference_source_unavailable`，不写入本批新文献。原请求的已确认结果仍可按既有身份与内容重放，已分配题号继续交付。
 
