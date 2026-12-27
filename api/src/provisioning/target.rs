@@ -456,13 +456,17 @@ pub(crate) fn publication_url(root: &Url, sha: &str) -> Option<String> {
     .ok()
 }
 
-// verus-boundary db6e3f6126822b4711cefae719703ae1af2656e61015d50e86e5ff86e9f8dbaf Serializes either the supplied Lean file or the Mathlib proposition wrapper for the Mathesis verifier.
+// verus-boundary e19d3bde90e61d8207097f9c3f72a9358800c396b1a18c8f2cff097ac24613e0 Serializes either the supplied Lean file or the Mathlib proposition wrapper for the Mathesis verifier.
 pub(crate) fn lean_file(frozen: &Frozen) -> Cow<'_, str> {
-    match frozen.lean_input_kind {
-        LeanInputKind::File => Cow::Borrowed(&frozen.lean_statement),
+    lean_input(frozen.lean_input_kind, &frozen.lean_statement)
+}
+
+// verus-boundary 14701b0676758f2c6b11371fcb682917ab20062e5c78111ceb3ab2fb2d3faea7 Serializes the same supplied module or Mathlib proposition for author intake and frozen publication.
+pub(crate) fn lean_input(kind: LeanInputKind, statement: &str) -> Cow<'_, str> {
+    match kind {
+        LeanInputKind::File => Cow::Borrowed(statement),
         LeanInputKind::Proposition => Cow::Owned(format!(
-            "import Mathlib\n\ndef wishpool_target_prop : Prop := (\n{}\n)\n",
-            frozen.lean_statement
+            "import Mathlib\n\ndef wishpool_target_prop : Prop := (\n{statement}\n)\n"
         )),
     }
 }
@@ -912,7 +916,7 @@ fn registration_entry(
     }))
 }
 
-// verus-boundary c0183791758f52a4aaddcda793b29097c6600eed24f5bf554233ab881b640d80 Retrieves the frozen registry and manuscript and asks Mathesis to validate the submitted review packet.
+// verus-boundary d0ff54402a411194fc23f1e9909a1942a728eb1d984d060cb93bb88bc0d543a3 Retrieves the frozen registry and manuscript and asks Mathesis to validate the submitted review packet.
 pub(super) async fn validate_review(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -957,12 +961,14 @@ pub(super) async fn validate_review(
     if canonical != lean.as_bytes() || registry["targets"][TARGET_ID]["state"] != "preparing" {
         return Err(conflict.into());
     }
+    let manuscript = std::str::from_utf8(&manuscript).map_err(|_| conflict)?;
     complete_review_packets(
         review,
         &expected,
         &registry["environment"],
         &repository.full_name,
         lean.as_ref(),
+        manuscript,
     )?;
     let proposal = &review.proposal;
     // The native preparation API validates a candidate before inserting it into a registry.
@@ -978,7 +984,7 @@ pub(super) async fn validate_review(
         TARGET_ID,
         proposal,
         &review.audit,
-        std::str::from_utf8(&manuscript).map_err(|_| conflict)?,
+        manuscript,
     )
     .map_err(review_diagnostic)?;
     Ok(())
@@ -993,12 +999,31 @@ fn review_diagnostic(diagnostic: String) -> crate::JsonError {
     (StatusCode::BAD_REQUEST, axum::Json(body))
 }
 
+#[derive(Debug)]
 pub(crate) struct ReviewInputError {
     pub(crate) code: crate::ApiError,
-    path: String,
+    pub(crate) path: String,
+}
+
+impl From<crate::ApiError> for ReviewInputError {
+    // verus-boundary 7225df40c7fe26a57d811dfe71f7641670ce11aef057c4e24328914aeb024192 Keeps non-field errors distinct from located packet errors.
+    fn from(code: crate::ApiError) -> Self {
+        Self {
+            code,
+            path: String::new(),
+        }
+    }
 }
 
 impl ReviewInputError {
+    // verus-boundary a561ab5a415492b4d23c3f643fe598e475c51d4824082794cf73e622474697f5 Prefixes the relative packet pointer with the relevant inventory point or report check.
+    pub(crate) fn at(mut self, prefix: &str) -> Self {
+        if !self.path.is_empty() {
+            self.path.insert_str(0, prefix);
+        }
+        self
+    }
+
     // verus-boundary 22ca76a4879c16757a48ced03dcf96f67b5b8ad42084367856099e59e81644fe Pairs an API diagnostic code with its JSON Pointer into the submitted review packet.
     fn new(code: &'static str, path: &str) -> Self {
         Self {
@@ -1009,11 +1034,29 @@ impl ReviewInputError {
 }
 
 impl From<ReviewInputError> for crate::JsonError {
-    // verus-boundary ea2ff2d01ddb2260fbd22bc66f87ca7dfb9ba74cf85810e6f56002b17bbd9add Serializes the review diagnostic and its JSON Pointer into the Axum error response.
+    // verus-boundary 12ef2a97fe60dbf5ead7a5592fd6ff1fedd18014349d979acdd909d3a768c97d Serializes the review diagnostic and its JSON Pointer into the Axum error response.
     fn from(error: ReviewInputError) -> Self {
+        if error.path.is_empty() {
+            return error.code.into();
+        }
+        let diagnostic = if error.path.ends_with("/lean_fragment") {
+            "Quote a nonblank exact substring of the Lean file."
+        } else if error.path.ends_with("/excerpt") {
+            "Quote an exact substring of the original quotation and manuscript."
+        } else if error.path.contains("/review_scope/correspondence/")
+            && error.path.ends_with("/boundary_cases")
+        {
+            "Put boundary_cases directly under review_scope, outside correspondence."
+        } else if error.path.contains("/reading/") {
+            "Provide only motivation, credit and contribution in each language, at least 20 UTF-8 bytes each."
+        } else {
+            "Check the required fields and allowed values in ProblemReviewInput."
+        };
         (
             error.code.0,
-            axum::Json(json!({"error": error.code.1, "path": error.path})),
+            axum::Json(
+                json!({"error": error.code.1, "path": error.path, "diagnostic": diagnostic}),
+            ),
         )
     }
 }
@@ -1036,13 +1079,123 @@ fn review_fields(
     Ok(())
 }
 
-// verus-boundary 64331e21a1994adfbb2dbcd5146c1b7459b2c67c799befe326a71cb6606ad7a1 Fills submission JSON from the pinned source and target, then binds the canonical Mathesis proposal digest into its audit.
+// verus-boundary b4caa829983408f42a1c933ac26cf8dce81aaa1b2a00d4cd91159e6ef1de675b Applies proposal_note to the user-supplied Mathesis scope and reading fields.
+fn review_notes(
+    object: &Value,
+    fields: &[&str],
+    code: &'static str,
+    path: &str,
+    reading: bool,
+) -> Result<(), ReviewInputError> {
+    for &key in fields {
+        let note = object[key].as_str().unwrap_or_default();
+        if !crate::repository_policy::proposal_note(
+            crate::publishing::complete_text(note),
+            reading,
+            note.trim().len(),
+        ) {
+            return Err(ReviewInputError::new(code, &format!("{path}/{key}")));
+        }
+    }
+    Ok(())
+}
+
+/// Intake supplies the exact quotation included in the manuscript. Later
+/// preparation rechecks the same proposal against the complete pinned file.
+// verus-boundary 80ba1f97ac79d2efcaf76169e1eab9abf587202d24ed2e3a4b1869050f17543d Parses the Mathesis proposal, maps UTF-8 substring and uniqueness observations to proposal_anchor, and checks proposal_clause_count.
+pub(crate) fn validate_review_proposal(
+    proposal: &Value,
+    lean: &str,
+    source: &str,
+) -> Result<(), ReviewInputError> {
+    review_fields(
+        proposal,
+        &["reading", "clauses", "review_scope"],
+        "invalid_source_review_header",
+        "/proposal",
+    )?;
+    let scope = &proposal["review_scope"];
+    let scope_error = "invalid_source_review_scope";
+    let scope_fields = [
+        "correspondence",
+        "domains",
+        "nonvacuity",
+        "dependencies",
+        "boundary_cases",
+    ];
+    let correspondence = [
+        "source_statement",
+        "definitions",
+        "hypotheses",
+        "conclusion",
+        "correspondence",
+        "scope",
+    ];
+    let path = "/proposal/review_scope";
+    let nested = "/proposal/review_scope/correspondence";
+    review_fields(scope, &scope_fields, scope_error, path)?;
+    review_fields(
+        &scope["correspondence"],
+        &correspondence,
+        scope_error,
+        nested,
+    )?;
+    review_notes(scope, &scope_fields[1..], scope_error, path, false)?;
+    review_notes(
+        &scope["correspondence"],
+        &correspondence,
+        scope_error,
+        nested,
+        false,
+    )?;
+    review_fields(
+        &proposal["reading"],
+        &["en", "zh"],
+        "invalid_source_review_readings",
+        "/proposal/reading",
+    )?;
+    for locale in ["en", "zh"] {
+        let row = &proposal["reading"][locale];
+        let fields = ["motivation", "credit", "contribution"];
+        let code = "invalid_source_review_reading";
+        let path = format!("/proposal/reading/{locale}");
+        review_fields(row, &fields, code, &path)?;
+        review_notes(row, &fields, code, &path, true)?;
+    }
+    let clauses = proposal["clauses"]
+        .as_array()
+        .filter(|items| crate::repository_policy::proposal_clause_count(items.len()))
+        .ok_or_else(|| ReviewInputError::new("invalid_source_review", "/proposal/clauses"))?;
+    let mut ids = HashSet::new();
+    for (index, clause) in clauses.iter().enumerate() {
+        let path = format!("/proposal/clauses/{index}");
+        let code = "invalid_source_review_clause";
+        review_fields(clause, &["id", "excerpt", "lean_fragment"], code, &path)?;
+        let id = clause["id"].as_str().unwrap_or_default();
+        if !crate::repository_policy::proposal_anchor(!id.trim().is_empty(), ids.insert(id)) {
+            return Err(ReviewInputError::new(code, &format!("{path}/id")));
+        }
+        for (key, bytes) in [("excerpt", source), ("lean_fragment", lean)] {
+            let fragment = clause[key].as_str().unwrap_or_default();
+            if !crate::repository_policy::proposal_anchor(
+                !fragment.trim().is_empty(),
+                bytes.contains(fragment),
+            ) {
+                return Err(ReviewInputError::new(code, &format!("{path}/{key}")));
+            }
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary 7bff0c25f556c8eb89b0ad747d066893bf84d53ad5ce3fcec8dd1e9047f89844 Fills submission JSON from the pinned source and target, then binds the canonical Mathesis proposal digest into its audit.
 pub(crate) fn complete_review_packets(
     review: &mut crate::publishing::SourceReview,
     expected: &Value,
     environment: &Value,
     repository: &str,
     lean: &str,
+    manuscript: &str,
 ) -> Result<(), ReviewInputError> {
     let proposal = &mut review.proposal;
     let audit = &mut review.audit;
@@ -1050,12 +1203,7 @@ pub(crate) fn complete_review_packets(
     if expected["target_digest"] != review.target_digest {
         return Err(ReviewInputError::new(header_error, "/targetDigest"));
     }
-    review_fields(
-        proposal,
-        &["reading", "clauses", "review_scope"],
-        header_error,
-        "/proposal",
-    )?;
+    validate_review_proposal(proposal, lean, manuscript)?;
     review_fields(
         audit,
         &[
@@ -1071,32 +1219,6 @@ pub(crate) fn complete_review_packets(
         return Err(ReviewInputError::new(header_error, "/audit/disposition"));
     }
     let scope = &mut proposal["review_scope"];
-    let scope_error = "invalid_source_review_scope";
-    review_fields(
-        scope,
-        &[
-            "correspondence",
-            "domains",
-            "nonvacuity",
-            "dependencies",
-            "boundary_cases",
-        ],
-        scope_error,
-        "/proposal/review_scope",
-    )?;
-    review_fields(
-        &scope["correspondence"],
-        &[
-            "source_statement",
-            "definitions",
-            "hypotheses",
-            "conclusion",
-            "correspondence",
-            "scope",
-        ],
-        scope_error,
-        "/proposal/review_scope/correspondence",
-    )?;
     let source = &expected["source"];
     let producer = format!("site-publication-{}", review.source_revision);
     scope["source_sha256"] = source["sha256"].clone();
@@ -1104,33 +1226,15 @@ pub(crate) fn complete_review_packets(
     scope["preparer"] = json!(producer);
     scope["reviewer"] = json!(review.reviewer);
     scope["correspondence"]["reviewer"] = json!(review.reviewer);
-    review_fields(
-        &proposal["reading"],
-        &["en", "zh"],
-        "invalid_source_review_readings",
-        "/proposal/reading",
-    )?;
     for locale in ["en", "zh"] {
         let row = &mut proposal["reading"][locale];
-        review_fields(
-            row,
-            &["motivation", "credit", "contribution"],
-            "invalid_source_review_reading",
-            &format!("/proposal/reading/{locale}"),
-        )?;
         row["title"] = expected["reading"][locale]["title"].clone();
         row["statement"] = expected["reading"][locale]["statement"].clone();
     }
-    let clauses = proposal["clauses"]
+    for clause in proposal["clauses"]
         .as_array_mut()
-        .ok_or_else(|| ReviewInputError::new("invalid_source_review", "/proposal/clauses"))?;
-    for (index, clause) in clauses.iter_mut().enumerate() {
-        review_fields(
-            clause,
-            &["id", "excerpt", "lean_fragment"],
-            "invalid_source_review_clause",
-            &format!("/proposal/clauses/{index}"),
-        )?;
+        .expect("validated clauses")
+    {
         clause["source"] = json!(MANUSCRIPT);
     }
     for (name, value) in [

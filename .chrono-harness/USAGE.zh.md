@@ -55,6 +55,16 @@ mise run harness-setup
 
 chrono-pr 的仓库和目标分支来自 origin。平台提供的事件或 Git 远端 HEAD 决定默认分支。PR 查询的必需检查与时限可在 `.chrono-harness/pr-policy.json` 配置。
 
+<a id="dev-merge"></a>
+
+### 判断本仓 dev 的合并权限
+
+GitHub 的 `REVIEW_REQUIRED` 和 `BLOCKED` 不足以判断当前账号能否合并。例如 [#2089](https://github.com/the-omega-institute/lean4human/pull/2089) 曾同时显示这两个状态，`loning` 通过 PR 合并时无需额外批准。每次都要用执行合并的同一份凭据核对当前权限。
+
+1. 用 `gh api user` 核对登录名和数字 ID。用 `gh api repos/the-omega-institute/lean4human/rules/branches/dev` 列出全部生效规则，按来源和 `ruleset_id` 读取规则集详情。本仓规则集可用 `gh api repos/the-omega-institute/lean4human/rulesets/ID` 读取。
+2. 仅当实际账号为 `loning`（用户 ID `1593871`），且每条尚缺批准的规则都明确允许该账号通过 PR 免批（`current_user_can_bypass: pull_requests_only`，对应用户的 `bypass_mode: pull_request`），才按此约定免等批准。PR 作者和管理员角色不能证明该权限。缺证时保留未知，确需批准时走正常评审。
+3. 核实目标为 `dev`、PR 无冲突且已就绪，固定 head 上的 `check`、`Template contract authorization` 和其他生效要求均满足后，用包含预期 head SHA 的普通 PR 合并请求，回读实际合并提交和落地检查。自动合并仍可能等待评审。若 GitHub 拒绝，保留原错误并核对具体原因，不强制合并或修改保护设置。
+
 新建 GitHub Issue 即可使用随仓路线图。默认的 Issue 和里程碑工作流跟随本仓默认分支；登记 `.chrono-harness/release.json` 的 `version` 后，路线图可按该版本归集事项。
 
 本地检查使用 runner 保管原件的仓库，可在首次 setup 并提交宿主配置后，从仓库根目录运行以下命令。选装后再次运行 `mise run harness-setup`，将生成的宿主保留策略提交到仓库。

@@ -30,7 +30,7 @@
   "spotlightPr": "PR #{number}",
   "spotlightPrLabel": "在本题验证记录中查看 PR #{number}",
   "ledgerTitle": "社区发现者",
-  "ledgerNote": "按首解总数排名。作者默认参加，可在账户页的 GitHub 账户下退出或重新参加。",
+  "ledgerNote": "按首解总数排名。作者默认参加，可在「身份与设置」的 GitHub 账户下退出或重新参加。",
   "officialTitle": "官方账号",
   "officialNote": "这里展示官方账号的首解，不设名次。参加社区排名的官方账号也可出现在分类榜和总榜中。",
   "ledgerTruncated": "显示前 {shown} 位，共 {total} 位发现者。",

@@ -7,6 +7,10 @@ use mongodb::bson::Bson;
 pub(in crate::papers) struct Submission {
     revision: i64,
     node: String,
+    /// On a newer frozen revision only, request the missing independent votes
+    /// for this unchanged child by naming its last approved round.
+    #[serde(rename = "supplementOf")]
+    supplement_of: Option<String>,
     /// Consent to display this root and its descendants on the public Works page.
     #[serde(default)]
     public: bool,
@@ -23,6 +27,7 @@ const WAIT: ApiError = ApiError(StatusCode::CONFLICT, "paper_child_pending");
 const DEPENDENCY: ApiError = ApiError(StatusCode::CONFLICT, "paper_dependency_pending");
 const NOT_FROZEN: ApiError = ApiError(StatusCode::CONFLICT, "paper_tree_not_frozen");
 const DUPLICATE_RANGE: ApiError = ApiError(StatusCode::CONFLICT, "paper_range_already_submitted");
+const STALE_SUPPLEMENT: ApiError = ApiError(StatusCode::CONFLICT, "paper_invalid_supplement");
 
 // verus-boundary 947be89f7a6a6cf0a126cd31508cfbd26d0303d0fa95599fe695f19f78d4641c Joins inclusive page coordinates using the verified page_cursor and converts gaps back to JSON page pairs.
 fn coverage([first, last]: [u32; 2], mut parts: Vec<[u32; 2]>) -> (Vec<[u64; 2]>, bool) {
@@ -52,9 +57,10 @@ fn digest<'a>(manifest: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or(DATA)
 }
 
-// verus-boundary f162c305edd716d534e5896591f283e1ff115e047e12fae005e51962ea62ff31 Decodes bilingual points and their per-kind evidence for the existing Paper disposition and display validators.
+// verus-boundary 181a77cda1bc19bf1e006d8af4010b1fbd806b31a961fef3175d027222e03839 Decodes bilingual points and their per-kind evidence for the existing Paper disposition and display validators.
 fn point(raw: &Value, index: usize) -> std::result::Result<Document, JsonError> {
     let path = format!("/points/{index}");
+    points::validate_proposal(raw, &path)?;
     let invalid = || inventory_error(&path, "Provide a complete, version-bound point.");
     let mut converted = raw.clone();
     let fields = converted.as_object_mut().ok_or_else(invalid)?;
@@ -93,9 +99,45 @@ fn point(raw: &Value, index: usize) -> std::result::Result<Document, JsonError> 
     serialize_to_document(&converted).map_err(|_| invalid())
 }
 
-// verus-boundary ba3d2cb23c0a4d01514642161908861135149ac60a8cb5dbef0590c5da9227a2 Keeps the approval threshold, review protocol and pinned mathematical dependencies in the durable idempotency key.
-fn decision_key(tree: &str, key: &str, digest: &str, threshold: i32) -> String {
-    auth::sha256(&json!(["tree-review-v1", tree, key, digest, threshold]).to_string())
+// verus-boundary 9691e96ed465b7a6ec3c8e9e4fabf46cbf7d499088551c56f2b7bc16f9f9da06 Encodes a stable election slot across concurrent setting changes and separates explicit supplements by predecessor.
+fn decision_key(tree: &str, key: &str, digest: &str, previous: Option<&str>) -> String {
+    auth::sha256(&json!(["tree-review-v2", tree, key, digest, previous]).to_string())
+}
+
+// verus-boundary 775a92835fbcbee5edf1e591215af0524176397ee5a2a018a41233f39ea23289 Reads both historical and current MongoDB receipts at the requested revision independently of mutable settings.
+async fn latest(
+    c: &Collection<Document>,
+    owner: &str,
+    tree: &str,
+    node: &str,
+    revision: i64,
+    review: &str,
+) -> Result<Option<Document>> {
+    Ok(c.find_one(
+        doc! {"owner":owner,"treeScope.treeId":tree,"treeScope.node":node,
+        "treeScope.reviewDigest":review,"treeScope.revision":{"$lte":revision}},
+    )
+    .sort(doc! {"treeScope.revision":-1,"_id":-1})
+    .await?)
+}
+
+// verus-boundary 50f530b3071d9a304871b34492d2da489d1675ce4d9b89f0d48c148fda53eb2f Decodes the election, protocol and outstanding findings on a persisted decision for child_approval.
+fn approval(row: &Document, required: i32) -> Result<Option<bool>> {
+    let decided = matches!(
+        row.get_str("status").map_err(|_| DATA)?,
+        "verified" | "materializing" | "completed"
+    ) && row.get_str("decisionWork").ok() != Some("select")
+        && community::finding_protocol(row)?;
+    let clear = community::docs(row, "findings")?
+        .iter()
+        .all(|finding| finding.get_str("status").ok() == Some("dismissed"));
+    Ok(policy::child_approval(
+        decided,
+        clear,
+        row.get_i32("approvalThreshold").map_err(|_| DATA)?,
+        row.get_i32("approvals").map_err(|_| DATA)?,
+        required,
+    ))
 }
 
 // verus-boundary 81dcfd08399631e5f7b63ae0d6a2b6f2e7dfe957b08c42242a0114982dd9f5d3 Encodes immutable external leaf evidence and resolved premise digests independently of the author's local tree and node names.
@@ -135,7 +177,12 @@ fn external_range(snapshot: &Value, node: &TreeNode, threshold: i32) -> Result<O
     Ok(Some(material_digest(&material.to_string())))
 }
 
-// verus-boundary 13db62fb80225101d333d35a4b8a431bdcc59dce4ccbbeb2bb57554fab003e27 Loads only the required child pins and their approved, dispute-free decisions using the owner inventory index.
+enum Children {
+    Ready(Vec<Document>, Vec<ObjectId>),
+    Short(Value),
+}
+
+// verus-boundary 1f06f8cceb0161ae556a051e28d7db8bb33aca8fc5969a7589be8c92236e7cd4 Joins requested node pins to their latest MongoDB decisions, applying child_approval before pinning any round.
 async fn approved_children(
     c: &Collection<Document>,
     owner: &str,
@@ -143,29 +190,32 @@ async fn approved_children(
     children: &[String],
     snapshot: &Value,
     threshold: i32,
-) -> Result<(Vec<Document>, Vec<ObjectId>)> {
+) -> Result<Children> {
     if children.is_empty() {
-        return Ok((vec![], vec![]));
+        return Ok(Children::Ready(vec![], vec![]));
     }
-    let keys = children
+    let pins = children
         .iter()
-        .map(|key| Ok(decision_key(tree, key, digest(snapshot, key)?, threshold)))
+        .map(|key| Ok(doc! {"treeScope.node":key,"treeScope.reviewDigest":digest(snapshot,key)?}))
         .collect::<Result<Vec<_>>>()?;
-    let mut rows=c.find(doc!{"owner":owner,"inventoryKey":{"$in":&keys},"status":{"$in":["verified","materializing","completed"]},
-        "decisionWork":{"$ne":"select"},"findings.status":{"$ne":"pending"},"approvalThreshold":threshold,"approvals":{"$gte":threshold}})
-        .projection(doc!{"inventoryKey":1,"treeScope.node":1,"treeScope.pages":1,"treeScope.reviewDigest":1,
-                       "treeScope.pinnedRoundIds":1,"treeScope.revision":1}).await?;
+    let mut rows=c.find(doc!{"owner":owner,"treeScope.treeId":tree,"$or":pins,
+        "treeScope.revision":{"$lte":snapshot["revision"].as_i64().ok_or(DATA)?}})
+        .sort(doc!{"treeScope.revision":-1,"_id":-1})
+        .projection(doc!{"approvalThreshold":1,"approvals":1,"status":1,"decisionWork":1,"reviewProtocol":1,
+            "findings.status":1,"treeScope.node":1,"treeScope.pages":1,"treeScope.reviewDigest":1,
+            "treeScope.pinnedRoundIds":1,"treeScope.revision":1,"planRoundId":1}).await?;
     let mut found = BTreeMap::new();
     while let Some(row) = rows.try_next().await? {
-        found.insert(
-            row.get_str("inventoryKey").map_err(|_| DATA)?.to_owned(),
-            row,
-        );
+        let key = row
+            .get_document("treeScope")
+            .and_then(|s| s.get_str("node"))
+            .map_err(|_| DATA)?;
+        found.entry(key.to_owned()).or_insert(row);
     }
     let mut pinned = vec![];
     let mut refs = vec![];
-    for (key, request) in children.iter().zip(keys) {
-        let row = found.remove(&request).ok_or(WAIT)?;
+    for key in children {
+        let row = found.remove(key).ok_or(WAIT)?;
         let scope = row.get_document("treeScope").map_err(|_| DATA)?;
         let hash = digest(snapshot, key)?;
         if scope.get_str("reviewDigest").ok() != Some(hash)
@@ -174,14 +224,59 @@ async fn approved_children(
             return Err(WAIT);
         }
         let id = row.get_object_id("_id").map_err(|_| DATA)?;
-        pinned.push(id);
+        if !approval(&row, threshold)?.ok_or(WAIT)? {
+            return Ok(Children::Short(
+                json!({"error":"paper_child_supplement_required",
+                "node":key,"supplementOf":id.to_hex(),"approvals":row.get_i32("approvals").map_err(|_|DATA)?,
+                "approvalThreshold":threshold,"revision":scope.get_i64("revision").map_err(|_|DATA)?}),
+            ));
+        }
+        // Keep following the original, possibly still executing, leaf plan in
+        // public work projections. Reviewers receive the actual supplement ID.
+        pinned.push(row.get_object_id("planRoundId").unwrap_or(id));
         for descendant in scope.get_array("pinnedRoundIds").map_err(|_| DATA)? {
             pinned.push(descendant.as_object_id().ok_or(DATA)?);
         }
         refs.push(doc!{"roundId":id.to_hex(),"node":key,"reviewDigest":hash,"pages":scope.get("pages").ok_or(DATA)?.clone(),
             "revision":scope.get_i64("revision").map_err(|_|DATA)?});
     }
-    Ok((refs, pinned))
+    Ok(Children::Ready(refs, pinned))
+}
+
+// verus-boundary daf986d027cc91135ce77bd97474c40f5ba5d7a2a2e306e1eeb02a8cd66e7a02 Preserves the old plan and account exclusions, referencing prior approvals without copying reports, assignments or credits.
+fn inherit(row: &mut Document, prior: &Document, leaf: bool) -> Result<()> {
+    let previous = prior.get_object_id("_id").map_err(|_| DATA)?;
+    row.get_document_mut("treeScope")
+        .map_err(|_| DATA)?
+        .insert("supplementOf", previous.to_hex());
+    if leaf {
+        row.insert(
+            "planRoundId",
+            prior.get_object_id("planRoundId").unwrap_or(previous),
+        );
+    }
+    let mut excluded = prior.get_array("reviewAuthors").map_err(|_| DATA)?.clone();
+    let mut count = match prior.get("inheritedApprovals") {
+        None => 0,
+        Some(value) => value.as_i32().filter(|n| *n > 0).ok_or(DATA)?,
+    };
+    for vote in community::docs(prior, "votes")? {
+        let account = vote.get_str("account").map_err(|_| DATA)?;
+        if vote.get_bool("approved").map_err(|_| DATA)? {
+            if excluded.iter().any(|key| key.as_str() == Some(account)) {
+                return Err(DATA);
+            }
+            count = count.checked_add(1).ok_or(DATA)?;
+        }
+        excluded.push(account.into());
+    }
+    if count != prior.get_i32("approvals").map_err(|_| DATA)? {
+        return Err(DATA);
+    }
+    row.insert("reviewAuthors", excluded);
+    row.insert("inheritedApprovals", count);
+    row.insert("approvals", count);
+    Ok(())
 }
 
 // verus-boundary dcde27a1986e93763e84733948eaf87ae391cf432973f1bd79a67f2055676020 Reconciles the persistent election in the same manner as single-paper submissions and returns the original private receipt.
@@ -192,9 +287,9 @@ async fn reply(a: &App, row: &Document) -> Result<Response> {
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/reviews",operation_id="submitPaperTreeReview",request_body=Submission,
     params(("id"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
     responses((status=200,description="Private Paper review round, or the existing receipt for an unchanged node."),
-    (status=400,description="Missing review evidence."),(status=409,description="Freeze first. Resolve missing premises, child votes or missing page ranges. For paper_range_already_submitted, keep the original node key for that material and range."),
+    (status=400,description="Missing review evidence."),(status=409,description="Freeze first. Resolve missing premises, child votes or missing page ranges. For paper_child_supplement_required, freeze a newer revision and submit the named child with supplementOf set to the returned round ID. For paper_range_already_submitted, keep the original node key for that material and range."),
     (status=429,description="The ordinary pending Paper limit also applies to tree nodes.")))]
-// verus-boundary 835999208cdde6d1ff01e4c96b3804b56628e525dacc527fe7cde08b0cafca00 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
+// verus-boundary 0d699393a8ce02a787dbf595af41c2f83a4a0c921ea8e59f74d2fe7f18fa9416 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
 pub(in crate::papers) async fn submit_node(
     State(a): State<App>,
     h: HeaderMap,
@@ -235,14 +330,35 @@ pub(in crate::papers) async fn submit_node(
         );
     }
     let review = digest(&snapshot, &q.node)?;
+    let c = collection(&a).await?;
+    let prior = latest(c, &owner, &tree, &q.node, q.revision, review).await?;
+    if let Some(old) = &prior {
+        let scope = old.get_document("treeScope").map_err(|_| DATA)?;
+        if q.supplement_of.is_none()
+            || q.supplement_of.as_deref() == scope.get_str("supplementOf").ok()
+        {
+            return reply(&a, old).await;
+        }
+    }
     let (threshold, quota) = settings::submission_settings(&a).await?;
     let initial = revisions::new_review(threshold).ok_or(DATA)?;
-    let key = decision_key(&tree, &q.node, review, initial.threshold);
-    let c = collection(&a).await?;
-    let lookup = doc! {"owner":&owner,"inventoryKey":&key};
-    if let Some(old) = c.find_one(lookup.clone()).await? {
-        return reply(&a, &old).await;
+    if let Some(previous) = &q.supplement_of {
+        let old = prior.as_ref().ok_or(STALE_SUPPLEMENT)?;
+        if !policy::supplement(
+            root,
+            old.get_object_id("_id").map_err(|_| DATA)?.to_hex() == *previous,
+            old.get_document("treeScope")
+                .and_then(|v| v.get_i64("revision"))
+                .map_err(|_| DATA)?,
+            q.revision,
+            approval(old, threshold)?,
+        ) {
+            return Err(STALE_SUPPLEMENT);
+        }
     }
+    let key = decision_key(&tree, &q.node, review, q.supplement_of.as_deref());
+    let lookup =
+        doc! {"owner":&owner,"inventoryKey":&key, "treeScope.revision":{"$lte":q.revision}};
     let mut points = vec![];
     for (i, p) in raw.iter().enumerate() {
         let k = p["key"].as_str().ok_or(DATA)?;
@@ -254,7 +370,7 @@ pub(in crate::papers) async fn submit_node(
             Err(e) => return Ok(e.into_response()),
         }
     }
-    let (refs, pinned) = approved_children(
+    let (refs, pinned) = match approved_children(
         c,
         &owner,
         &tree,
@@ -262,7 +378,13 @@ pub(in crate::papers) async fn submit_node(
         &snapshot,
         initial.threshold,
     )
-    .await?;
+    .await?
+    {
+        Children::Ready(refs, pinned) => (refs, pinned),
+        Children::Short(details) => {
+            return Ok((StatusCode::CONFLICT, Json(details)).into_response())
+        }
+    };
     let range = external_range(&snapshot, node, initial.threshold)?;
     if let Some(hash) = &range {
         // Existing receipts predate treeRange. They remain readable under the original key.
@@ -314,6 +436,9 @@ pub(in crate::papers) async fn submit_node(
     "status":"pending","active":false,"pointCount":points.len() as i32,"points":points,"contentLicense":license,
     "votes":[],"credits":[],"findings":[],"reviewAuthors":[&owner],"approvals":initial.approvals,
     "objections":initial.objections,"treeScope":scope,"sourceSha256":source_digest,"title":&node.title};
+    if let Some(old) = prior {
+        inherit(&mut row, &old, node.children.is_empty())?;
+    }
     if let Some(hash) = &range {
         row.insert("treeRange", hash);
     }
@@ -352,7 +477,12 @@ pub(in crate::papers) async fn submit_node(
     }
     if let Some(hash) = &range {
         if let Some(existing) = c.find_one(doc! {"owner":&owner,"treeRange":hash}).await? {
-            if existing.get_str("inventoryKey").ok() == Some(key.as_str()) {
+            if existing.get_str("inventoryKey").ok() == Some(key.as_str())
+                && existing
+                    .get_document("treeScope")
+                    .and_then(|s| s.get_i64("revision"))
+                    .is_ok_and(|r| r <= q.revision)
+            {
                 return reply(&a, &existing).await;
             }
             return Err(DUPLICATE_RANGE);
@@ -367,7 +497,7 @@ pub(in crate::papers) async fn submit_node(
 #[utoipa::path(get,path="/api/v1/account/paper-trees/{id}/reviews",operation_id="readPaperTreeReview",
     params(("id"=String,Path),("revision"=i64,Query),("node"=String,Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
     responses((status=200,description="Owner-only round for these pinned materials."),(status=404,description="Not submitted or not accessible.")))]
-// verus-boundary a42903048da05e10be976c740dd0c9da75594277455ccda53f0b6513b8b6455a Resolves the author's frozen content key and reads that exact node receipt, including an unchanged node shared with a prior root version.
+// verus-boundary 654e4ddebaa077968b916636e59f2c8a0547c5abb1af7f52837d420075000f9f Resolves the author's frozen content key and reads that exact node receipt, including an unchanged node shared with a prior root version.
 pub(in crate::papers) async fn receipt(
     State(a): State<App>,
     h: HeaderMap,
@@ -377,17 +507,21 @@ pub(in crate::papers) async fn receipt(
     let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let owner = account_key(&issuer, &subject);
     let tree = parse_id(&id)?.to_hex();
-    let snapshot = review_material(&a, &owner, &tree, q.revision, &q.node).await?;
-    let review = digest(&snapshot, &q.node)?;
-    let row = collection(&a)
-        .await?
-        .find_one(
-            doc! {"owner":owner,"treeScope.treeId":tree,"treeScope.node":q.node,
-            "treeScope.reviewDigest":review,"treeScope.revision":{"$lte":q.revision}},
-        )
-        .sort(doc! {"_id":-1})
-        .await?
-        .ok_or(MISSING)?;
+    let snapshot = at_revision(&a, &owner, &tree, q.revision, &q.node).await?;
+    let review = digest(&snapshot, &q.node);
+    if !policy::receipt(snapshot["frozen"].as_bool().ok_or(DATA)?, review.is_ok()).ok_or(DATA)? {
+        return Err(MISSING);
+    }
+    let row = latest(
+        collection(&a).await?,
+        &owner,
+        &tree,
+        &q.node,
+        q.revision,
+        review?,
+    )
+    .await?
+    .ok_or(MISSING)?;
     Ok(Json(view(&row)?).into_response())
 }
 
@@ -422,6 +556,49 @@ pub(in crate::papers) async fn unpublish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_threshold_cannot_elect_an_unfinished_or_disputed_child() {
+        let mut old = doc! {"approvalThreshold":3,"approvals":3,"status":"completed",
+        "reviewProtocol":FINDINGS_PROTOCOL,"findings":[{"status":"dismissed"}]};
+        assert_eq!(approval(&old, 2).unwrap(), Some(true));
+        assert_eq!(approval(&old, 4).unwrap(), Some(false));
+        for (field, value) in [
+            ("status", "pending"),
+            ("status", "changes-requested"),
+            ("decisionWork", "select"),
+        ] {
+            let mut blocked = old.clone();
+            blocked.insert(field, value);
+            assert_eq!(approval(&blocked, 2).unwrap(), None);
+        }
+        for state in ["pending", "confirmed"] {
+            old.insert("findings", vec![doc! {"status":state}]);
+            assert_eq!(approval(&old, 2).unwrap(), None);
+        }
+        old.remove("findings");
+        old.insert("approvals", 2);
+        assert_eq!(approval(&old, 2).unwrap(), None);
+    }
+
+    #[test]
+    fn a_supplement_preserves_the_original_plan_and_rejects_duplicate_votes() {
+        let plan = ObjectId::new();
+        let mut old = doc! {"_id":plan,"approvals":2,"reviewAuthors":["author"],
+        "votes":[{"account":"reader-1","approved":true},{"account":"reader-2","approved":true}]};
+        let mut next = doc! {"_id":ObjectId::new(),"treeScope":{}};
+        inherit(&mut next, &old, true).unwrap();
+        assert_eq!(next.get_object_id("planRoundId").unwrap(), plan);
+        assert_eq!(next.get_i32("approvals").unwrap(), 2);
+        assert!(!next.contains_key("votes"));
+        next.insert("votes", vec![doc! {"account":"reader-3","approved":true}]);
+        next.insert("approvals", 3);
+        let mut final_row = doc! {"treeScope":{}};
+        inherit(&mut final_row, &next, true).unwrap();
+        assert_eq!(final_row.get_object_id("planRoundId").unwrap(), plan);
+        old.insert("reviewAuthors", vec!["author", "reader-1"]);
+        assert!(inherit(&mut final_row, &old, true).is_err());
+    }
     #[test]
     fn external_scope_ignores_aliases_but_preserves_evidence_and_approval_rules() {
         let mut node = TreeNode {

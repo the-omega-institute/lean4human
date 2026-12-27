@@ -1278,7 +1278,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state with the original contentLicense, null when no grant was recorded"),(status=400,description="Missing or invalid contentLicense confirmation, or an invalid inventory. For inventory field errors, use path (JSON Pointer) and diagnostic to correct the submitted field."),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary cb9253baf1713efb415073313e363151ffeb9b4ec1f97dfe2773cb266096a8e2 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary a47a7949771ca53ea49a79c6eff7708e2b275c997e2a31a3b478ca25755cea7f Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -1325,6 +1325,14 @@ async fn submit(
                 return Ok(error.into_response());
             }
             publication.statement_slug(crate::problem_ids::valid_new_slug)?;
+            if let Err(error) = publishing::paper_review::validate_author(
+                &publication,
+                point.disposition.proposal.as_ref().ok_or(BAD)?,
+                &point.quote,
+                &format!("/points/{index}/disposition"),
+            ) {
+                return Ok(error.into_response());
+            }
         }
     }
     let mut decision_slot = input.source_sha256.clone();
@@ -1577,36 +1585,36 @@ impl PaperReport {
     }
 }
 
-// verus-boundary 2cccefc082533af278a90ba2267099c21498971154c1df1609765c3f90f3a834 Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
+// verus-boundary e534f89efe102dec49d1620c76284a36aa599a0d9acfdb65d0f1895918fc46f1 Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
 fn approves(
     findings_v1: bool,
     report: &PaperReport,
     row: &Document,
     reviewer: &str,
     digest_matches: bool,
-) -> Result<bool> {
+) -> std::result::Result<bool, provisioning::ReviewInputError> {
     if !checked_text(&report.coverage, 8192)
         || report
             .source_sha256
             .as_deref()
             .is_some_and(|hash| !sha256(hash))
     {
-        return Err(BAD);
+        return Err(BAD.into());
     }
     match workflow::review_source(digest_matches, report.complete, report.checks.len()) {
         Some(true) => (),
         Some(false) => return Ok(false),
-        None => return Err(BAD),
+        None => return Err(BAD.into()),
     }
     let points = row.get_array("points").map_err(|_| DATA)?;
     if points.len() != report.checks.len() {
-        return Err(BAD);
+        return Err(BAD.into());
     }
     let mut supports = report.complete;
-    for (p, check) in points.iter().zip(&report.checks) {
+    for (index, (p, check)) in points.iter().zip(&report.checks).enumerate() {
         check.disposition.validate().map_err(|_| BAD)?;
         if check.disposition.publication.is_some() || check.disposition.proposal.is_some() {
-            return Err(BAD);
+            return Err(BAD.into());
         }
         let point = p.as_document().ok_or(DATA)?;
         let saved: Disposition = mongodb::bson::deserialize_from_document(
@@ -1638,11 +1646,18 @@ fn approves(
                 check.source_digest.as_deref(),
                 check.target_digest.as_deref(),
                 check.audit.as_ref(),
-            )?;
+            )
+            .map_err(|error| {
+                if error.path.starts_with("/proposal") {
+                    error.at(&format!("/points/{index}/disposition"))
+                } else {
+                    error.at(&format!("/checks/{index}"))
+                }
+            })?;
         }
         let locator = point.get_str("locator").map_err(|_| DATA)?;
         if locator != check.locator || !checked_text(&check.evidence, 2048) {
-            return Err(BAD);
+            return Err(BAD.into());
         }
     }
     Ok(supports)
@@ -1665,6 +1680,7 @@ fn historical_tool_credit_is_reviewable_but_cannot_be_affirmed() {
         assert_eq!(
             approves(protocol, &report, &row, "reviewer", true)
                 .unwrap_err()
+                .code
                 .1,
             "invalid_academic_author"
         );

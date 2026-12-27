@@ -30,7 +30,7 @@
   "spotlightPr": "PR #{number}",
   "spotlightPrLabel": "PR #{number} in this problem’s verified history",
   "ledgerTitle": "Community discoverers",
-  "ledgerNote": "Authors are ranked by total first solutions. Everyone participates by default and can leave or rejoin under GitHub account on the account page.",
+  "ledgerNote": "Authors are ranked by total first solutions. Everyone participates by default and can leave or rejoin under GitHub account in Identity and settings.",
   "officialTitle": "Official accounts",
   "officialNote": "This section shows first solutions by official accounts without ranking them. Participating official accounts can also appear in the category and overall community rankings.",
   "ledgerTruncated": "Showing the top {shown} of {total} discoverers.",

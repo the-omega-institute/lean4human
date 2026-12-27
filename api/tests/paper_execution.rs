@@ -182,6 +182,139 @@ fn paper_ballot(task: &Value) -> Value {
             "sourceSha256":task["paper"]["sourceSha256"],"complete":true,"coverage":"All four statements and the final appendix were examined.","checks":checks})
 }
 
+#[test]
+fn proposal_clauses_use_unique_ids_and_exact_source_and_lean_bytes() {
+    let lean = "def wishpool_target_prop : Prop := True\n";
+    let mut proposal = review_evidence(STATEMENT)["proposal"].clone();
+    let validate =
+        |proposal: &Value| crate::provisioning::validate_review_proposal(proposal, lean, STATEMENT);
+    proposal["clauses"] = json!([]);
+    assert_eq!(validate(&proposal).unwrap_err().path, "/proposal/clauses");
+    let clause = |id: usize| json!({"id": id.to_string(), "excerpt": STATEMENT, "lean_fragment":"wishpool_target_prop"});
+    proposal["clauses"] = json!((0..128).map(clause).collect::<Vec<_>>());
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        validate(&proposal).unwrap();
+    }
+    eprintln!("100 validations of 128 clauses: {:?}", start.elapsed());
+    proposal["clauses"][127]["id"] = json!("0");
+    assert_eq!(
+        validate(&proposal).unwrap_err().path,
+        "/proposal/clauses/127/id"
+    );
+    proposal["clauses"]
+        .as_array_mut()
+        .unwrap()
+        .push(clause(128));
+    assert_eq!(validate(&proposal).unwrap_err().path, "/proposal/clauses");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn proposal_is_checked_before_dispatch_and_frozen_errors_can_be_reported() {
+    let (a, _server, _) = setup().await;
+    let owner = || agent("paper-author", None);
+    let reviewer = || agent("reviewer-a", None);
+    let mut submission = inventory(STATEMENT);
+    submission["points"].as_array_mut().unwrap().swap(0, 2);
+    let rounds = a.store.db.collection::<Document>("papers");
+    for (path, value) in [
+        ("/review_scope/correspondence/boundary_cases", json!("zero")),
+        (
+            "/clauses/0/lean_fragment",
+            json!("explanation of the theorem"),
+        ),
+        ("/clauses/0/excerpt", json!("not in original")),
+        ("/review_scope/domains", Value::Null),
+        ("/reading/en/credit", json!(" ")),
+        ("/clauses/0/extra~1field~0", json!(true)),
+    ] {
+        let mut bad = submission.clone();
+        let (prefix, key) = path.rsplit_once('/').unwrap();
+        let proposal = &mut bad["points"][2]["disposition"]["proposal"];
+        proposal.pointer_mut(prefix).unwrap()[key.replace("~1", "/").replace("~0", "~")] = value;
+        let error = expect(&a, M::POST, PAPERS, &owner(), bad, 400).await;
+        assert_eq!(
+            error["path"],
+            format!("/points/2/disposition/proposal{path}"),
+            "{error}"
+        );
+        assert!(error["diagnostic"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+    assert_eq!(rounds.count_documents(doc! {}).await.unwrap(), 0);
+    let saved = expect(&a, M::POST, PAPERS, &owner(), submission, 200).await;
+    let oid = ObjectId::parse_str(saved["id"].as_str().unwrap()).unwrap();
+    let nested = "points.2.disposition.proposal.review_scope.correspondence.boundary_cases";
+    rounds
+        .update_one(doc! {"_id":oid}, doc! {"$set":{nested:"zero"}})
+        .await
+        .unwrap();
+    let task = expect(
+        &a,
+        M::POST,
+        "/api/v1/papers/review-task",
+        &reviewer(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let mut report = paper_ballot(&task);
+    let reviews = "/api/v1/papers/reviews";
+    let mut changed = report.clone();
+    changed["checks"][2]["targetDigest"] = json!("b".repeat(64));
+    expect(&a, M::POST, reviews, &reviewer(), changed, 409).await;
+    let error = expect(&a, M::POST, reviews, &reviewer(), report.clone(), 400).await;
+    assert_eq!(
+        error["path"],
+        "/points/2/disposition/proposal/review_scope/correspondence/boundary_cases"
+    );
+    assert_eq!(error["error"], "invalid_source_review_scope");
+    let ticket = expect(
+        &a,
+        M::GET,
+        &format!(
+            "/api/v1/account/agent-activity/{oid}/review?assignmentId={}",
+            task["assignmentId"].as_str().unwrap()
+        ),
+        &reviewer(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(ticket["hasReceipt"], false);
+    assert_eq!(ticket["status"], "active");
+    report["checks"][2]["faithful"] = json!(false);
+    report["findings"] = json!([{"locator":"Theorem 1","claim":"The boundary field is misplaced.", "evidence":"The correspondence object includes boundary_cases."}]);
+    let start = std::time::Instant::now();
+    for _ in 0..2 {
+        expect(&a, M::POST, reviews, &reviewer(), report.clone(), 200).await;
+    }
+    let readback = expect(
+        &a,
+        M::GET,
+        &format!("/api/v1/account/agent-activity/{oid}/review"),
+        &reviewer(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(readback["report"]["checks"], report["checks"]);
+    assert_eq!(readback["report"]["assignmentId"], task["assignmentId"]);
+    assert_eq!(readback["report"]["findings"], report["findings"]);
+    let stored = rounds
+        .find_one(doc! {"_id":oid,nested:"zero"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.get_array("votes").unwrap().len(), 1);
+    assert_eq!(stored.get_i32("approvals").unwrap(), 0);
+    eprintln!(
+        "four points, finding + replay + receipt + DB check: {:?}",
+        start.elapsed()
+    );
+    a.store.db.drop().await.unwrap();
+}
+
 async fn verified(a: &App, submission: Value) -> ObjectId {
     let bad_excerpt = "This quotation is absent from the source.";
     let mut bad = submission.clone();
@@ -671,8 +804,10 @@ async fn check_leaf_pair(pair: LeafPair) {
                 LeafPair::Same => {}
             }
         }
+        let mut invalid = p.clone();
+        invalid["proposal"]["review_scope"]["correspondence"]["boundary_cases"] = json!("zero");
         let batch = json!({"requestId":uuid(),"expectedRevision":i+1,"contentLicense":"CC-BY-4.0",
-            "node":key,"points":[p]});
+            "node":key,"points":[p,invalid]});
         let written = expect(
             &app,
             M::POST,
@@ -683,6 +818,11 @@ async fn check_leaf_pair(pair: LeafPair) {
         )
         .await;
         assert_eq!(written["results"][0]["status"], "saved", "{written}");
+        assert_eq!(written["results"][1]["status"], "rejected", "{written}");
+        assert_eq!(
+            written["results"][1]["path"],
+            "/points/1/proposal/review_scope/correspondence/boundary_cases"
+        );
     }
     draft["treeId"] = json!(tree);
     draft["expectedRevision"] = json!(3);
@@ -1112,16 +1252,10 @@ async fn admit_publication(a: &App, github: &AsyncMutex<provider::Mock>, name: &
         mock.target.review_check_complete = true;
     }
     assert_eq!(deliver(a, &checked, secret).await, 202);
-    a.problem_provisioner
-        .verify_pending_publishers(a)
-        .await
-        .unwrap();
+    verify_pending_publishers(a).await;
     github.lock().await.target.publish_elaboration();
     assert_eq!(deliver(a, &event, secret).await, 202);
-    a.problem_provisioner
-        .verify_pending_publishers(a)
-        .await
-        .unwrap();
+    verify_pending_publishers(a).await;
     run_due(a).await.unwrap();
     assert_eq!(stored().await.get_str("stage").unwrap(), "ready");
     let catalog = expect(

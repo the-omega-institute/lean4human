@@ -1175,6 +1175,21 @@ pub(crate) fn same_review_digests(source: bool, target: bool) -> bool {
     source && target
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (count > 0 && count <= 128)))]
+pub(crate) fn proposal_clause_count(count: usize) -> bool {
+    (1..=128).contains(&count)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (nonblank && exact)))]
+pub(crate) fn proposal_anchor(nonblank: bool, exact: bool) -> bool {
+    nonblank && exact
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (complete && (!reading || trimmed >= 20))))]
+pub(crate) fn proposal_note(complete: bool, reading: bool, trimmed: usize) -> bool {
+    complete && (!reading || trimmed >= 20)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
     next.is_some() == (current < i64::MAX),
     next matches Some(n) ==> n as int == current + 1,

@@ -1,15 +1,28 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { readDisclosure, type DisclosureReceipt } from './account'
 
 const uuidPattern = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 
-export function AgentDisclosures({ subject, copy, checking }: { subject: string; copy: Record<string, string>; checking: boolean }) {
+export function AgentDisclosures({ subject, copy, checking, targeted, locale }: {
+  subject: string; copy: Record<string, string>; checking: boolean; targeted: boolean; locale: string
+}) {
   const [lookup, setLookup] = useState('')
   const [receipt, setReceipt] = useState<DisclosureReceipt | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const pending = useRef<AbortController | null>(null)
   useEffect(() => () => pending.current?.abort(), [])
+  const summary = useRef<HTMLElement>(null)
+  const focused = useRef('')
+  useLayoutEffect(() => {
+    if (!targeted) { focused.current = ''; return }
+    if (checking || focused.current === locale || !summary.current) return
+    focused.current = locale
+    summary.current.closest('details')!.open = true
+    if (document.activeElement?.matches('main :is(input, textarea, select, button, a)')) return
+    summary.current.focus({ preventScroll: true })
+    summary.current.scrollIntoView({ block: 'start' })
+  }, [checking, targeted, locale])
 
   async function read(event: FormEvent) {
     event.preventDefault()
@@ -34,8 +47,8 @@ export function AgentDisclosures({ subject, copy, checking }: { subject: string;
   }
 
   if (checking) return null
-  return <details id="agent-disclosures" className="agent-disclosures">
-    <summary>{copy.disclosureTitle}</summary>
+  return <details id="agent-disclosures" className="agent-disclosures" open={targeted || undefined}>
+    <summary ref={summary}>{copy.disclosureTitle}</summary>
     <p>{copy.disclosureIntro}</p>
     <form onSubmit={read}>
       <label>{copy.disclosureLookup}<input required pattern={uuidPattern} value={lookup} spellCheck={false}

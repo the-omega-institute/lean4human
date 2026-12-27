@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CircleStop, Link2, RefreshCw, ToggleLeft, ToggleRight, Unlink2 } from 'lucide-react'
+import { BookCheck, CircleStop, Link2, RefreshCw, ToggleLeft, ToggleRight, Unlink2 } from 'lucide-react'
 import {
   accountChannelName, leaderboardEditor, requestGitHubAccount, type GitHubAccountStatus, type RankingState,
 } from './account'
 import { AccountContributions } from './AccountContributions'
-import type { Locale } from './locale'
+import { pageHref, type Locale } from './locale'
 import { messages } from './messages'
 
 type GitHubIdentity = GitHubAccountStatus['identity']
@@ -43,8 +43,9 @@ export function LeaderboardControl({ copy, state, disabled, toggle, reload, refr
 // onIdentity reports the binding so the account page can refresh honors after a link change:
 // undefined while the binding is (re)checked or failed to load, null when the server
 // confirmed no link, and the identity when the server confirmed one.
-export function GitHubAccount({ locale, subject, onIdentity, refreshSession }: {
+export function GitHubAccount({ locale, subject, onIdentity, refreshSession, contributions }: {
   locale: Locale; subject: string; refreshSession: () => void
+  contributions: boolean
   onIdentity?: (subject: string, identity: GitHubIdentity | undefined) => void
 }) {
   const copy = messages(locale, 'account')
@@ -55,7 +56,7 @@ export function GitHubAccount({ locale, subject, onIdentity, refreshSession }: {
   const channel = useRef<BroadcastChannel | null>(null)
   const editor = useRef<ReturnType<typeof leaderboardEditor> | null>(null)
   const [ranking, setRanking] = useState<RankingState>('loading')
-  const githubId = working !== 'unlink' ? status?.identity?.githubId : undefined
+  const githubId = !contributions && working !== 'unlink' ? status?.identity?.githubId : undefined
   const saving = typeof ranking === 'object' && ranking.phase === 'saving'
   const disabled = working !== null || saving
 
@@ -69,13 +70,6 @@ export function GitHubAccount({ locale, subject, onIdentity, refreshSession }: {
       editor.current = null
     }
   }, [subject, githubId])
-
-  useEffect(() => {
-    // The account page mounts this section only after checking the session.
-    if (location.hash === '#github-heading' && window.scrollY === 0) {
-      document.getElementById('github-heading')?.scrollIntoView({ block: 'start' })
-    }
-  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -135,6 +129,26 @@ export function GitHubAccount({ locale, subject, onIdentity, refreshSession }: {
     }
   }
 
+  const pending = !status && (error === 'githubReauth'
+    ? <a className="primary-button" href={'/api/auth/nyxid/login?' + new URLSearchParams({ lang: locale })}>{copy.signIn}</a>
+    : error
+      ? <button className="secondary-button" onClick={refresh}><RefreshCw size={15} /> {copy.githubRetry}</button>
+      : <p role="status">{copy.githubChecking}</p>)
+  if (contributions) {
+    if (status?.identity) return <AccountContributions key={status.identity.githubId}
+      githubId={status.identity.githubId} subject={subject} locale={locale} bindingChanged={refresh} />
+    return <section className="account-card" aria-labelledby="account-contributions-heading">
+      <h2 id="account-contributions-heading" tabIndex={-1}><BookCheck aria-hidden="true" />{copy.contributionsTitle}</h2>
+      <div className="account-body">
+        {error && <p role="alert">{copy[error]}</p>}
+        {pending}
+        {status && <>
+          <p>{copy.proofNotLinked}</p>
+          <a className="secondary-button" href={pageHref(locale, 'account/settings') + '#github-heading'}>{copy.githubTitle}</a>
+        </>}
+      </div>
+    </section>
+  }
   const grant = status?.delegation
   const deadline = grant === 'renewable' ? status?.refreshExpiresAt : grant === 'temporary' ? status?.accessExpiresAt : null
   const grantText = {
@@ -142,16 +156,11 @@ export function GitHubAccount({ locale, subject, onIdentity, refreshSession }: {
     temporary: status?.renewRequested ? copy.githubNoRefresh : copy.githubTemporary,
     renewable: copy.githubRenewable,
   }
-  return <><section className="account-card" aria-labelledby="github-heading">
-    <h2 id="github-heading"><Link2 aria-hidden="true" />{copy.githubTitle}</h2>
+  return <section className="account-card" aria-labelledby="github-heading">
+    <h2 id="github-heading" tabIndex={-1}><Link2 aria-hidden="true" />{copy.githubTitle}</h2>
     <div className="account-body">
       {error && <p role="alert">{copy[error]}</p>}
-      {!status ? (error === 'githubReauth'
-        ? <a className="primary-button" href={'/api/auth/nyxid/login?' + new URLSearchParams({ lang: locale })}>{copy.signIn}</a>
-        : error
-          ? <button className="secondary-button" onClick={refresh}><RefreshCw size={15} /> {copy.githubRetry}</button>
-          : <p role="status">{copy.githubChecking}</p>)
-        : status.identity ? <>
+      {!status ? pending : status.identity ? <>
           <p>{copy.githubLinked}</p>
           <dl className="account-details">
             <dt>{copy.githubLogin}</dt><dd>@{status.identity.login}</dd>
@@ -177,9 +186,4 @@ export function GitHubAccount({ locale, subject, onIdentity, refreshSession }: {
         refreshSession={refreshSession} refreshBinding={refresh} />}
     </div>
   </section>
-    {status?.identity && working !== 'unlink' && <AccountContributions
-      key={status.identity.githubId} githubId={status.identity.githubId} subject={subject}
-      locale={locale} bindingChanged={refresh}
-    />}
-  </>
 }

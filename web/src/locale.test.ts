@@ -309,7 +309,7 @@ test('published bookmarks and a legacy OAuth return resolve to the canonical pat
     ['/?auth=cancelled&source=a%2Fb#account', '/zh/account?auth=cancelled&source=a%2Fb'],
     ['/zh/admin?from=bookmark#permission-guide', '/zh/permission-guide?from=bookmark'],
     ['/zh/#problems/L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo', '/zh/problems/L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo'],
-    ['/zh/account/?source=link#browser-heading', '/zh/account?source=link#browser-heading'],
+    ['/zh/account/?source=link#browser-heading', '/zh/account/settings?source=link#browser-heading'],
   ]) {
     const url = new URL(before, 'https://app.test')
     assert.equal(languageLocation(url, 'zh'), after)
@@ -886,4 +886,36 @@ test('paper administration URLs preserve status and round pagination across lang
   assert.equal(isPortalPath(url.pathname), true)
   assert.equal(resolveRoute(url, 'en').page, 'admin/papers')
   assert.equal(languageLocation(url, 'en'), '/en' + suffix)
+})
+
+test('account destinations are independent localized pages with stable bookmarks', () => {
+  for (const page of ['account', 'account/contributions', 'account/agent-activity', 'account/settings', 'account/agent'] as const) {
+    const url = new URL(pageHref('zh', page) + '?ref=deep#section', 'https://app.test')
+    assert.ok(isPortalPath(url.pathname), page)
+    assert.equal(resolveRoute(url, 'en').page, page)
+    assert.equal(languageLocation(url, 'en'), '/en/' + page + '?ref=deep#section')
+    assert.equal(resolveRoute(new URL('/en/#' + page, url), null).page, page)
+    assert.equal(isPortalPath(url.pathname + '/extra'), false)
+  }
+  assert.equal(resolveRoute(new URL('https://app.test/zh/account/other'), null).page, 'problems')
+})
+
+test('account links preserve old anchors and route callback markers to their owner', () => {
+  for (const [before, after] of [
+    ['#github-heading', '/settings#github-heading'], ['#orcid-heading', '/settings#orcid-heading'],
+    ['#research-affiliation', '/settings#research-affiliation'], ['#paper-preferences', '/settings#paper-preferences'],
+    ['#registration-heading', '/agent#registration-heading'], ['#zenodo-heading', '/contributions#zenodo-heading'],
+    ['#account-contributions-heading', '/contributions#account-contributions-heading'],
+    ['#proof-honors-heading', '/contributions#proof-honors-heading'], ['#charting-honors-heading', '/contributions#charting-honors-heading'],
+    ['#account-honors-heading', '#account-honors-heading'], ['#unknown', '#unknown'],
+    ['?orcid=linked&ref=a%2Fb', '/settings?orcid=linked&ref=a%2Fb#orcid-heading'],
+    ['?github=denied#zenodo-heading', '/settings?github=denied#github-heading'],
+    ['?auth=serviceSignIn', '/agent?auth=serviceSignIn'], ['?auth=serviceUnavailable', '/agent?auth=serviceUnavailable'],
+    ['?auth=cancelled', '?auth=cancelled'],
+  ]) {
+    const link = new URL('https://app.test/en/account' + before)
+    const canonical = '/zh/account' + after
+    assert.equal(languageLocation(link, 'zh'), canonical)
+    assert.equal(languageLocation(new URL(canonical, link), 'zh'), canonical)
+  }
 })

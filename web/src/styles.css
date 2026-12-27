@@ -164,7 +164,9 @@ button, a { touch-action: manipulation; }
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px 32px;
   padding-block: 24px; color: var(--muted); border-top: 1px solid var(--gold-border); font-size: .8125rem;
 }
-/* Keep footer links above the fixed Assistant launcher at the bottom of the page. */
+/* Reserve launcher space from the first home layout. Changing footer padding
+   as the lists grow can suppress scroll anchoring for the focused link. */
+.home-page + .footer,
 .site:has(nyx-assistant) .footer { padding-block-end: 4.5rem; }
 /* Let the browser anchor the focused footer when the home rankings expand above it. */
 .site:has(.footer:focus-within) .home-page { overflow-anchor: none; }
@@ -205,6 +207,34 @@ button, a { touch-action: manipulation; }
   overflow-wrap: anywhere;
 }
 .account-heading { margin-bottom: 16px; }
+.account-center .account-heading {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  max-width: 62rem; gap: 4px 16px; margin-bottom: 8px;
+}
+.account-owner { color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.account-owner bdi { color: var(--fg); font-weight: 600; }
+.account-nav, .account-support {
+  display: flex; flex-wrap: wrap; align-items: stretch; max-width: 62rem;
+  gap: 0 clamp(12px, 2vw, 30px); color: var(--muted); font-size: .9375rem;
+}
+.account-nav { border-bottom: 1px solid var(--line); margin-bottom: 18px; }
+.account-nav a, .account-support a {
+  display: inline-flex; align-items: center; gap: 6px; line-height: 1.35; padding-block: 6px; min-height: 44px;
+}
+.account-nav a[aria-current] {
+  color: var(--text-accent); box-shadow: inset 0 -2px currentColor; font-weight: 650;
+}
+.account-nav a:hover, .account-support a:hover { color: var(--text-accent); }
+.account-center :is(a, button, summary, [tabindex]):focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
+.account-center [tabindex="-1"] { scroll-margin-top: 16px; }
+.account-support { font-size: .8125rem; margin-top: 12px; }
+.account-admin { display: flex; flex-wrap: wrap; column-gap: 16px; }
+@media (max-width: 46rem) {
+  .account-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 8px; font-size: .875rem; }
+  .account-nav a { text-align: center; justify-content: center; overflow-wrap: anywhere; }
+  .account-nav a:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .account-nav a[aria-current] { background: var(--panel-raised); }
+}
 .account-heading .back-link {
   min-height: 28px;
   margin-bottom: 3px;
@@ -223,14 +253,7 @@ button, a { touch-action: manipulation; }
 .identity-summary h2 { font-size: var(--section-title); font-weight: 600; letter-spacing: -.035em; line-height: 1.2; }
 .identity-summary p { color: var(--muted); margin-top: 4px; max-width: 58ch; }
 .account-identity > :is(a, button) { justify-self: start; }
-.account-identity > .account-card { grid-column: 1 / -1; border-top: 1px solid var(--line); padding: 14px 0 0; }
 .identity-summary .account-details { display: flex; flex-wrap: wrap; width: auto; gap: 2px 10px; padding: 0; margin-top: 6px; border: 0; background: transparent; font-size: .8125rem; }
-.account-organization { display: flex; align-items: center; gap: 12px; padding: clamp(14px, 1.5vw, 20px); }
-.account-organization:hover { background: var(--panel-raised); }
-.account-organization svg { color: var(--text-accent); flex: none; }
-.account-organization > svg:last-child { margin-inline-start: auto; }
-.account-organization strong, .account-organization small { display: block; }
-.account-organization small { color: var(--muted); font-size: .8125rem; }
 .account-grid:empty { display: none; }
 .account-grid { max-width: 62rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); box-shadow: var(--specular-top), var(--depth-shadow-soft); }
 .account-card {
@@ -240,7 +263,7 @@ button, a { touch-action: manipulation; }
   align-items: start;
   padding: clamp(14px, 1.5vw, 20px);
 }
-:is(.account-card, .account-organization) + .account-card { border-top: 1px solid var(--line); }
+.account-card + .account-card { border-top: 1px solid var(--line); }
 .account-card h2 {
   display: flex;
   align-items: baseline;

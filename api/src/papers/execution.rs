@@ -367,11 +367,12 @@ async fn hold(
     Ok(())
 }
 
-// verus-boundary d8adf312bc81a1c95eb8fbde424ad50e70ce79388523d82a5f4875039f1364be Builds the MongoDB predicate for active verified and materializing rounds.
+// verus-boundary 23d0c108b9aa936d98bd6f1a62cf20a1238af5db227e0d33818268015ea967b0 Builds the MongoDB predicate for active verified and materializing rounds.
 fn executable_rounds() -> Document {
     doc! {"status":{"$in":["verified","materializing"]},"$or":[
         {"treeScope":{"$exists":false},"active":true},
-        {"treeScope.children":{"$size":0},"decisionSlot":{"$type":"string"},"pointCount":{"$gt":0}}
+        {"treeScope.children":{"$size":0},"decisionSlot":{"$type":"string"},"pointCount":{"$gt":0},
+         "planRoundId":{"$exists":false}}
     ]}
 }
 
