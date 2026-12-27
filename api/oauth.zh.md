@@ -121,7 +121,7 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 
 已核验的联署稿若因平台授权不可用而未建批次，后台每分钟检查一次到期记录。每个副本一次最多认领一篇。首次等待 1 分钟，之后依次等待 5 分钟、15 分钟、每次 1 小时，最多自动重试 12 次。进程中断后，其他副本可在 5 分钟后接手。每次都复核原站点、目标服务、签名通知对应的运行、提交、文件清单和稿内声明。定时器不能解锁未确认的授权，也不能重发状态未知的发布请求。旧版没有保存失败代码，仅为 [#2116](https://github.com/the-omega-institute/lean4human/issues/2116) 已核实的 9220 原版补齐条件。
 
-按 `release` 关联 `zenodo_release_intake_failed`、`zenodo_retry_claimed` 和 `zenodo_release_intake`。失败记录给出错误码、已试次数和下次等待秒数，0 表示停止。过期结果记为 `zenodo_retry_skipped`。收稿成功后按 `batch` 找 `zenodo_publication_result`，仅在 `verified` 时核对 DOI 和公开文件。日志不含授权正文、令牌和临时链接。
+按 `release` 关联 `zenodo_release_intake_failed`、`zenodo_retry_claimed` 和 `zenodo_release_intake`。失败记录给出错误码、已试次数和下次等待秒数，0 表示停止。每个副本启动时记录 `zenodo_retry_worker_started` 和启用状态。旧收件未命中时看 `zenodo_retry_skipped` 的原因，反映判定后回读的当前状态，可能已有另一副本完成。过期结果的原因为 `superseded`。收稿成功后按 `batch` 找 `zenodo_publication_result`，仅在 `verified` 时核对 DOI 和公开文件。日志不含授权正文、令牌和临时链接。
 
 排查时先找 `zenodo_grant_blocked`。若 `request_sent=false`，该次在本站停止。对外调用看 `zenodo_http` 的阶段、响应头耗时（毫秒）和实际 HTTP 状态。403 表示请求被拒，429 表示限流，5xx 表示上游或网关返回错误。连接失败和超时没有 HTTP 状态，单靠这些现象无法定位故障方。200 后出现 `zenodo_oauth_invalid_response` 表示读取或核验授权响应失败。HTTP 成功也要以最终文件核验结果为准。
 

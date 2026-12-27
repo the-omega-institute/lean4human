@@ -457,8 +457,12 @@ async fn process(app: &App, b: Submission) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 21603df39a7f11ba2ae9433a279c786c0c49febc1b6a43e82c7b1ff4b3ca3616 Drain notified submissions and use a skip-on-delay interval to reclaim due, site-scoped intake failures without replaying submissions.
+// verus-boundary baabfbf8669273b9dd1ba28d31a73d7916df95916be75baffe8cf2805a07461f Drain notified submissions and use a skip-on-delay interval to reclaim due, site-scoped intake failures without replaying submissions.
 pub(crate) async fn run_pending(app: &App) {
+    tracing::info!(
+        event = "zenodo_retry_worker_started",
+        enabled = app.zenodo.is_some() && site(app).is_ok()
+    );
     // After a restart only recover batches previously accepted by this site's
     // signed release inbox. The journal still fences every external write.
     if let (Some(_), Ok(origin)) = (&app.zenodo, site(app)) {
