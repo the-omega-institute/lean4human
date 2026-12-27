@@ -1,10 +1,25 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
+import { dirname } from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import { dayPosition, growthAreaPath, growthPath, growthScale, overlapsEarlierTrend, trendChange } from './catalogGrowthModel.ts'
 import { mathRenderSource } from './mathSource.ts'
 import {
-  attributionCorrectionHref, chartedWorkList, citedDeclarations, readCatalogOverview, readSolutionPaper, watchCatalogOverview, type CatalogOverviewState,
+  attributionCorrectionHref, browseProblems, chartedWorkList, citedDeclarations, readCatalogOverview, readSolutionPaper, watchCatalogOverview, type CatalogOverviewState,
 } from './problems.ts'
+
+const doi = '10.5281/zenodo.42'
+const conceptDoi = '10.5281/zenodo.40'
+const recordOrigin = 'https://zenodo.org'
+const bibliography = {
+  title: 'Exact A & B', publishedOn: '2026-12-26T23:59:00Z', version: 3,
+  authors: [
+    { name: 'A. Writer', kind: 'personal', orcid: '0000-0002-1825-0097', affiliation: 'Research Lab' },
+    { name: 'Example Group', kind: 'organization' },
+  ],
+}
 
 test('only the registered GitHub repository and exact paper release can supply the PDF', async () => {
   const problemId = 'L4H-20261213-113405-5C7C-AdditiveDisplacementForSignedIntervals'
@@ -20,11 +35,32 @@ test('only the registered GitHub repository and exact paper release can supply t
     const edition = { repository, commit, tag, targetDigest, pdfUrl, pdfSha256: '2'.repeat(64) }
     const read = (changes = {}, status = 200) => readSolutionPaper(problemId, repo, targetDigest, signal,
       async (url, init) => {
-        assert.equal(url, path + '?linksOnly=true')
+        assert.equal(url, path + '?linksOnly=true&view=public')
         assert.equal(init?.signal, signal)
         return Response.json({ ...edition, ...changes }, { status })
       })
-    assert.equal(await read({ sourceUrl: 'unused', doi: '10.5072/zenodo.123' }), pdfUrl)
+    assert.deepEqual(await read({ sourceUrl: 'unused', doi: '10.5072/zenodo.123' }), { pdfUrl })
+    const published = { doi, conceptDoi, recordOrigin, bibliography }
+    if (owner === 'lean4human') {
+      assert.deepEqual(await read(published), { pdfUrl, doi, conceptDoi, bibliography })
+      assert.deepEqual(await read({ doi, recordOrigin }), { pdfUrl, doi })
+      for (const mismatch of [
+        { doi: null }, { doi: doi + '?query' }, { doi: '10.5072/zenodo.42' },
+        { recordOrigin: 'https://sandbox.zenodo.org' }, { recordOrigin: null },
+      ]) assert.deepEqual(await read({ ...published, ...mismatch }), { pdfUrl })
+      for (const invalid of [
+        { title: ' ' }, { publishedOn: '2026-02-31T00:00:00Z' }, { authors: [] },
+        { version: 0 }, { authors: [...bibliography.authors, { kind: 'personal' }] },
+      ]) assert.deepEqual(await read({ ...published, bibliography: { ...bibliography, ...invalid } }), { pdfUrl, doi, conceptDoi })
+      const name = 'A. Writer'
+      const kind = 'personal'
+      for (const orcid of ['javascript:alert(1)', '0000-0002-1825-0098']) {
+        const data = await read({ ...published, bibliography: { ...bibliography, authors: [{ name, kind, orcid, privateId: 1 }] } })
+        assert.deepEqual(data?.bibliography?.authors, [{ name, kind }])
+      }
+    } else {
+      assert.deepEqual(await read(published), { pdfUrl })
+    }
     for (const changes of [
       { repository: 'other/' + problemId }, { targetDigest: edition.pdfSha256 }, { tag: 'latest' },
       { commit: 'a'.repeat(39) }, { pdfSha256: 'xyz' },
@@ -35,6 +71,76 @@ test('only the registered GitHub repository and exact paper release can supply t
     ]) assert.equal(await read(changes), null, JSON.stringify(changes))
     assert.equal(await read({}, 404), null)
     await assert.rejects(read({}, 503), { status: 503 })
+  }
+})
+
+test('catalog paper badges need no detail requests and malformed optional fields never break results', async t => {
+  const entries = [{ doi }, {}, { doi: 'javascript:alert(1)' }, null, [], undefined]
+  const fetchPage = t.mock.fn(async () => Response.json({
+    // An accepted receipt can precede the separate public verdict.
+    problems: entries.map((solutionPaper, i) => ({ status: i === 0 ? 'unproved' : 'proved', tags: [], title: String(i), solutionPaper })),
+  }))
+  const page = await browseProblems('zh', { tags: [], q: '' }, new AbortController().signal, fetchPage)
+  assert.deepEqual(page.problems.map(problem => problem.solutionPaper), [{ doi }, {}, {}, undefined, undefined, undefined])
+  assert.equal(fetchPage.mock.callCount(), 1)
+})
+
+async function problemRenderer(t: TestContext) {
+  const vite = await createServer({
+    root: dirname(import.meta.dirname), configFile: false, envDir: false,
+    server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => vite.close())
+  return vite.ssrLoadModule('/src/ProblemsPage.tsx')
+}
+
+test('catalog shortcuts replace the pending default and drawer choices combine, switch or clear paper filters', async t => {
+  const { ProblemsPage } = await problemRenderer(t)
+  for (const locale of ['zh', 'en']) {
+    const links = (search: string) => {
+      const url = new URL('https://app.test/' + locale + '/problems?q=graph&' + search)
+      const html = renderToStaticMarkup(createElement(ProblemsPage, { locale, url }))
+      return [...html.matchAll(/href="(\/[^"]+)"/g)].map(match => new URL(match[1].replaceAll('&amp;', '&'), url).searchParams)
+    }
+    const defaults = links('')
+    for (const paper of ['available', 'doi']) assert.ok(defaults.some(params =>
+      params.get('solutionPaper') === paper && params.get('q') === 'graph' && params.get('tag.status') === 'all'
+      && !params.has('literatureSolution') && !params.has('tag.form')))
+    const combined = links('solutionPaper=available&tag.subject=logic&before=L4H-20261202-120102-ABCD-Example')
+      .filter(params => params.get('tag.subject') === 'logic' && params.get('q') === 'graph')
+    assert.ok(combined.some(params => !params.has('solutionPaper')))
+    assert.ok(combined.some(params => params.get('solutionPaper') === 'doi'))
+    assert.ok(combined.every(params => !params.has('before') && params.getAll('solutionPaper').length <= 1))
+  }
+})
+
+test('both locales expose PDF, edition DOI and ordered public authors independently of the first solver', async t => {
+  const { SolutionPaperRecord, CatalogRow } = await problemRenderer(t)
+  const pdfUrl = 'https://github.com/example/release/paper.pdf'
+  for (const locale of ['en', 'zh']) {
+    const render = (paper: object) => renderToStaticMarkup(createElement(SolutionPaperRecord, { locale, paper }))
+    const html = render({ pdfUrl, doi, conceptDoi, bibliography })
+    assert.ok(html.includes('href="' + pdfUrl + '"'))
+    assert.match(html, locale === 'zh' ? /解答论文.*PDF/ : /Solution paper.*PDF/)
+    assert.match(html, /A\. Writer.*Research Lab.*https:\/\/orcid\.org\/0000-0002-1825-0097.*Example Group/)
+    assert.match(html, locale === 'zh' ? /机构作者/ : /Organization/)
+    assert.ok(html.includes('href="https://doi.org/' + doi + '"'))
+    assert.ok(html.includes('href="https://doi.org/' + conceptDoi + '"'))
+    assert.match(html, /2026-12-26/)
+    assert.match(html, /BibTeX/)
+    assert.match(html, locale === 'zh' ? /复制 DOI.*复制论文引用.*复制 BibTeX/ : /Copy DOI.*Copy paper citation.*Copy BibTeX/)
+    assert.match(html, /role="status"/)
+    assert.doesNotMatch(render({ pdfUrl }), /doi\.org|BibTeX|Zenodo|ORCID/)
+    assert.doesNotMatch(render({ pdfUrl, doi }), /BibTeX|ORCID/)
+    const problem = { title: 'Question', tags: [], problemId: 'example', status: 'proved' }
+    const row = (solutionPaper?: object) => renderToStaticMarkup(createElement(CatalogRow, {
+      locale, problem: { ...problem, solutionPaper }, filters: { tags: [], q: 'graph', after: 'old' },
+    }))
+    assert.match(row({ doi }), /solutionPaper=available/)
+    assert.match(row({ doi }), /q=graph/)
+    assert.ok(row({ doi }).includes('href="https://doi.org/' + doi + '"'))
+    assert.doesNotMatch(row({}), /doi\.org|after=old/)
+    assert.doesNotMatch(row(), /solutionPaper=/)
   }
 })
 

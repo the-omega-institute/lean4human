@@ -13,7 +13,8 @@ import {
   prepareNomination, sendNomination, findNomination, nominationPage, canNominate,
   readPending, rememberPending, nominationError, listNominations,
 } from './paperNominations.ts'
-import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute, discoveryError, submissionCount, submissionPage } from './paperDiscoveryModel.ts'
+import { discoveryUrl, changeFilter, discoveredWorks, updateUrl, followFilter, panelRoute, discoveryError, submissionCount, submissionPage } from './paperDiscoveryModel.ts'
+import { referenceText } from './paperCitation.ts'
 
 const nominations = '/api/v1/account/paper-nominations'
 const nominated = { id: 'n1', status: 'nominated', createdAt: 1800000000, expiresAt: 1800604800,
@@ -181,6 +182,20 @@ test('original citation keeps ordered names and escapes TeX, fallback never inve
   assert.ok(data.bibtex?.includes('A \\& \\{B\\} \\$x\\_1\\$ 100\\%'))
   assert.ok(!data.plain.includes('unrelated'))
   assert.deepEqual(referenceText({},'raw book'),{plain:'raw book'})
+})
+
+test('a solution citation uses the exact edition, names and publisher for plain text and BibTeX', () => {
+  const doi = '10.5281/zenodo.42'
+  const citation = referenceText({
+    title: 'A & B', authors: [{name:'R. X'}, {name:'A and B Institute'}], submittedDate:'2026-12-26',
+    publisher: 'Zenodo', version: 3, doi,
+  }, '')
+  assert.equal(citation.plain, 'R. X, A and B Institute. A & B. v3. Zenodo. 2026-12-26. https://doi.org/' + doi)
+  assert.ok(citation.bibtex?.startsWith('@misc{'))
+  for (const term of ['author = {{R. X} and {A and B Institute}}', 'title = {A \\& B}', 'year = {2026}',
+    'version = {3}', 'publisher = {Zenodo}', 'doi = {' + doi + '}']) {
+    assert.ok(citation.bibtex?.includes(term), term)
+  }
 })
 
 test('discovery never presents an untrusted reference as an executable link', () => {

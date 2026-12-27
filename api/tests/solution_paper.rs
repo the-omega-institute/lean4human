@@ -8,6 +8,21 @@ fn public_contract_exposes_metadata_but_never_proxies_release_files() {
         assert!(get["responses"][status].is_object(), "{base} {status}");
     }
     assert!(get["responses"]["200"]["content"]["application/json"].is_object());
+    assert!(get["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "view" && p["in"] == "query"));
+    let response = &get["responses"]["200"]["content"]["application/json"]["schema"];
+    assert_eq!(
+        response["$ref"],
+        "#/components/schemas/SolutionPaperMetadata"
+    );
+    let schemas = &spec["components"]["schemas"];
+    assert!(schemas["SolutionPaperMetadata"]["properties"]["bibliography"].is_object());
+    for field in ["name", "kind", "affiliation", "orcid"] {
+        assert!(schemas["SolutionPaperAuthor"]["properties"][field].is_object());
+    }
     for name in ["paper.pdf", "source.zip"] {
         let path = format!("{base}/{{commit}}/{name}");
         assert!(spec["paths"].get(&path).is_none(), "{path}");
@@ -40,7 +55,7 @@ const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const LATER: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const TEX: &[u8] = br#"\documentclass{article}
 \begin{document}Proof.\end{document}
-% Lean4Human-Zenodo-v1 {"title":"Offline proof","abstract":"Synthetic exercise","authors":[{"given":"Alice","family":"Example","contribution":"Proof"},{"given":"Sam","family":"Test","orcid":"0000-0002-1825-0097","contribution":"Writing"}],"project_contribution":"Research","ai_use":"Agent used to draft and test"}
+% Lean4Human-Zenodo-v1 {"title":"Offline proof","abstract":"Synthetic exercise","authors":[{"given":"Alice","family":"Example","affiliation":"Example University","contribution":"Proof"},{"given":"Sam","family":"Test","orcid":"0000-0002-1825-0097","contribution":"Writing"}],"project_contribution":"Research","ai_use":"Agent used to draft and test"}
 "#;
 const REPO: &str = "lean4human/L4H-20261201-235959-CDEF-AddZero";
 const TARGET: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
@@ -113,8 +128,32 @@ impl Fixture {
         fixture
     }
 
+    fn manifest_bytes(&self) -> Vec<u8> {
+        // Reproduce the release's ordered v1 JSON plus the trailing newline.
+        // Preserve malformed inputs, in particular arrays, without deserializing them.
+        let fields = [
+            "schema",
+            "repository",
+            "commit",
+            "target_digest",
+            "tex_sha256",
+            "pdf_sha256",
+            "source_sha256",
+        ];
+        if self.manifest.as_object().is_some_and(|o| {
+            o.len() == fields.len() && fields.iter().all(|key| o.contains_key(*key))
+        }) {
+            let content = fields
+                .map(|key| format!(r#""{key}":{}"#, self.manifest[key]))
+                .join(",");
+            format!("{{{content}}}\n").into_bytes()
+        } else {
+            serde_json::to_vec(&self.manifest).unwrap()
+        }
+    }
+
     fn assets(&mut self) {
-        let manifest = serde_json::to_vec(&self.manifest).unwrap();
+        let manifest = self.manifest_bytes();
         self.release["body"] = json!(hash(&manifest));
         self.release["assets"] = [("manifest.json", &manifest),("paper.pdf",&self.pdf),("source.zip",&self.source)]
             .into_iter().enumerate().map(|(i,(name,data))| json!({
@@ -166,7 +205,7 @@ impl Fixture {
                 self.file_requests += 1;
                 assert_eq!(accept,"application/octet-stream");
                 match p {
-                    "/releases/assets/1" => serde_json::to_vec(&self.manifest).unwrap(),
+                    "/releases/assets/1" => self.manifest_bytes(),
                     "/releases/assets/2" => self.pdf.clone(),
                     "/releases/assets/3" => self.source.clone(),
                     _ => panic!("{p}"),
@@ -699,6 +738,12 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool) {
     if early.is_none() {
         let (paper, _) = refresh_links(&app, NAME, None).await.unwrap();
         assert_eq!(paper.commit, MERGE);
+        // An accepted receipt is sufficient even before a proofDecision is present.
+        let (status, listed) = get("/api/v1/problems?solutionPaper=available".into()).await;
+        assert_eq!(status.status, 200);
+        let listed: Value = serde_json::from_slice(&listed).unwrap();
+        assert_eq!(listed["problems"][0]["problemId"], NAME);
+        assert_eq!(listed["problems"][0]["solutionPaper"], json!({}));
         assert_eq!(data.lock().unwrap().file_requests, 0);
         assert_eq!(
             db.collection::<Document>("zenodoReleases")
@@ -748,6 +793,14 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool) {
             assert_eq!(get(format!("{url}/{MERGE}/{name}")).await.0.status, 404);
         }
         assert_eq!(data.lock().unwrap().file_requests, 0);
+        let (public_status, public_body) = get(format!("{url}?view=public")).await;
+        assert_eq!(public_status.status, 200);
+        assert_eq!(public_body, body);
+        assert_eq!(
+            get(format!("{url}?linksOnly=true&view=public")).await.1,
+            body
+        );
+        assert_eq!(get(format!("{url}?view=unknown")).await.0.status, 400);
         assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 0);
         let (parts, full) = get(url.clone()).await;
         assert_eq!(parts.status, 200);
@@ -955,6 +1008,96 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool) {
         if publish {
             assert_eq!(get(url.clone()).await.0.status, 200);
             assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 0);
+            if !early && !legacy {
+                let edition = db
+                    .collection::<Document>("zenodoEditions")
+                    .find_one(doc! {})
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let id = edition.get_str("_id").unwrap();
+                let account = edition
+                    .get_document("receipt")
+                    .unwrap()
+                    .get_document("approval")
+                    .unwrap()
+                    .get_str("account")
+                    .unwrap();
+                let stored: Value = serde_json::from_slice(&bytes).unwrap();
+                let deposits = db.collection::<Document>("zenodoDeposits");
+                let doi = "10.5281/zenodo.42";
+                let work = format!("lean4human-{}", hash(NAME.as_bytes()));
+                deposits.insert_one(doc!{
+                    "_id":format!("{work}:{MERGE}"),"origin":"https://lean4human.org",
+                    "edition":id,"account":account,"version":1_i64,
+                    "service":"https://zenodo.org","problem":NAME,"repoId":"42","repository":REPO,
+                    "first":MERGE,"proof":LATER,"commit":MERGE,"target":TARGET,"tex":hash(TEX),
+                    "pdf":stored["pdfSha256"].as_str().unwrap(),"source":stored["sourceSha256"].as_str().unwrap(),
+                    "verified":doi,"parent":"40","job":json!({"phase":"published","doi":doi,"deposit_id":42}).to_string()
+                }).await.unwrap();
+                let public = || async {
+                    let (status, body) = get(format!("{url}?view=public")).await;
+                    assert_eq!(status.status, 200);
+                    serde_json::from_slice::<Value>(&body).unwrap()
+                };
+                let mut want = stored.clone();
+                want["doi"] = json!(doi);
+                want["conceptDoi"] = json!("10.5281/zenodo.40");
+                want["recordOrigin"] = json!("https://zenodo.org");
+                let full = get(url.clone()).await;
+                assert_eq!(serde_json::from_slice::<Value>(&full.1).unwrap(), want);
+                assert_eq!(get(format!("{url}?linksOnly=true")).await.1, bytes);
+                let mut cited = want.clone();
+                cited["bibliography"] = json!({
+                    "title":"Offline proof","version":1,"publishedOn":"2026-12-25T12:15:00Z",
+                    "authors":[
+                        {"name":"Alice Example","kind":"personal","affiliation":"Example University"},
+                        {"name":"Sam Test","kind":"personal","orcid":"0000-0002-1825-0097"},
+                        {"name":"The Omega Institute","kind":"organization","affiliation":"A project of ChronoAI Pte. Ltd., Singapore"}
+                    ]
+                });
+                assert_eq!(public().await, cited);
+                let (status, guarded) = get(format!("{url}?linksOnly=true&view=public")).await;
+                assert_eq!(status.status, 200);
+                assert_eq!(serde_json::from_slice::<Value>(&guarded).unwrap(), cited);
+                deposits
+                    .update_one(
+                        doc! {},
+                        doc! {"$set":{"service":"https://sandbox.zenodo.org"}},
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(public().await, stored);
+                deposits
+                    .update_one(
+                        doc! {},
+                        doc! {"$set":{"service":"https://zenodo.org","version":2_i64}},
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(public().await, want);
+                deposits
+                    .update_one(doc! {}, doc! {"$set":{"version":1_i64}})
+                    .await
+                    .unwrap();
+                deposits
+                    .update_one(doc! {}, doc! {"$set":{"edition":"wrong"}})
+                    .await
+                    .unwrap();
+                assert_eq!(public().await, want);
+                deposits
+                    .update_one(doc! {}, doc! {"$set":{"edition":id,"proof":FIRST}})
+                    .await
+                    .unwrap();
+                assert_eq!(public().await, stored);
+                deposits
+                    .update_one(doc! {}, doc! {"$set":{"proof":LATER,"job":"invalid"}})
+                    .await
+                    .unwrap();
+                assert_eq!(public().await, stored);
+                assert_eq!(data.lock().unwrap().requests, before);
+                assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 0);
+            }
         }
         // A failed rerun hides the link. A later success for the same commit
         // restores it without resubmitting the edition or reading files.
