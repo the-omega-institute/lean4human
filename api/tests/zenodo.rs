@@ -448,6 +448,7 @@ fn automatic_intake_has_a_bounded_schedule() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn timed_recovery_claim_is_scoped_exclusive_and_restartable() {
+    summer::log::install_bootstrap_logger();
     let (mut env, db) = mongo_fixture().await;
     for (name, value) in [
         ("PUBLIC_BASE_URL", "https://lean4human.org"),
@@ -462,23 +463,65 @@ async fn timed_recovery_claim_is_scoped_exclusive_and_restartable() {
     let c = Application::new(defaults(), &env).await.unwrap();
     let inbox = db.collection::<Document>("zenodoReleases");
     ledger::prepare(&a).await.unwrap();
+    let (_, index_logs) = crate::logging::tests::capture(ledger::prepare_retry_index(&a)).await;
+    assert!(index_logs
+        .iter()
+        .any(|r| r["fields"]["event"] == "zenodo_retry_index"
+            && r["fields"]["state"] == "ready"
+            && r["fields"]["duration_ms"].is_number()));
     let id = "1512891115:94eb375db9738d7a065d5d3cb8f16046d56d966c";
-    let original = doc! {"_id":id,"state":"failed","queued":false,"origin":"https://lean4human.org",
-    "problem":"L4H-20261226-183311-9220-DegreeThreeCommonSumOfSquaresMultiplier",
-    "repo":"1512891115","commit":"94eb375db9738d7a065d5d3cb8f16046d56d966c",
-    "run":"52030444925","attempt":1i64};
-    for mutation in [
-        doc! {"run":"999"},
-        doc! {"attempt":2i64},
-        doc! {"requeuedAt":DateTime::now()},
-        doc! {"batch":"exists"},
-        doc! {"state":"files_only"},
-        doc! {"failureCode":"invalid_zenodo_edition"},
+    // Recreate the old release from its actual signed-delivery writer. #2116's
+    // pre-upgrade finish only changed state and queued for this failed intake.
+    release::received(
+        &a,
+        "L4H-20261226-183311-9220-DegreeThreeCommonSumOfSquaresMultiplier",
+        1_512_891_115,
+        "94eb375db9738d7a065d5d3cb8f16046d56d966c",
+        52_030_444_925,
+        1,
+    )
+    .await
+    .unwrap();
+    let mut original = inbox
+        .find_one_and_delete(doc! {"_id":id,"state":"waiting","queued":true})
+        .await
+        .unwrap()
+        .unwrap();
+    original.extend(doc! {"state":"failed","queued":false});
+    let check_skip = |reason: &'static str| {
+        let app = &a;
+        async move {
+            let (result, logs) = crate::logging::tests::capture(release::seed_legacy(app)).await;
+            result.unwrap();
+            let fields: Vec<_> = logs
+                .iter()
+                .map(|r| &r["fields"])
+                .filter(|f| f["event"] == "zenodo_retry_skipped")
+                .collect();
+            assert_eq!(fields.len(), 1, "{reason}");
+            assert_eq!(
+                *fields[0],
+                json!({"event":"zenodo_retry_skipped", "release":id, "reason":reason})
+            );
+        }
+    };
+    check_skip("missing").await;
+    for (mutation, reason) in [
+        (doc! {"run":"999"}, "run_changed"),
+        (doc! {"attempt":2i64}, "attempt_changed"),
+        (doc! {"requeuedAt":DateTime::now()}, "redelivered"),
+        (doc! {"batch":"exists"}, "batch_exists"),
+        (doc! {"state":"files_only"}, "not_failed"),
+        (doc! {"queued":true}, "not_idle"),
+        (doc! {"failureCode":"invalid_zenodo_edition"}, "classified"),
+        (doc! {"retryCount":12i64}, "classified"),
+        (doc! {"repo":"private-other-repo"}, "identity_changed"),
+        (doc! {"origin":"https://example.org"}, "missing"),
     ] {
         let mut row = original.clone();
         row.extend(mutation);
         inbox.insert_one(row).await.unwrap();
-        release::seed_legacy(&a).await.unwrap();
+        check_skip(reason).await;
         assert!(release::claim_due(&a).await.unwrap().is_none());
         inbox.delete_one(doc! {"_id":id}).await.unwrap();
     }
@@ -488,7 +531,12 @@ async fn timed_recovery_claim_is_scoped_exclusive_and_restartable() {
         "https://sandbox.zenodo.org".into(),
     );
     let other = Application::new(defaults(), &env).await.unwrap();
-    release::seed_legacy(&other).await.unwrap();
+    let (skipped, logs) = crate::logging::tests::capture(release::seed_legacy(&other)).await;
+    skipped.unwrap();
+    assert!(logs.iter().any(|r| r["fields"]
+        == json!({
+            "event":"zenodo_retry_skipped", "reason":"other_site_or_service"
+        })));
     assert!(release::claim_due(&a).await.unwrap().is_none());
     release::seed_legacy(&a).await.unwrap();
     let scheduled = inbox.find_one(doc! {"_id":id}).await.unwrap().unwrap();
@@ -576,4 +624,42 @@ async fn timed_recovery_claim_is_scoped_exclusive_and_restartable() {
         times[37]
     );
     db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn retry_lookup_conflict_does_not_bypass_unique_publication_indexes() {
+    summer::log::install_bootstrap_logger();
+    let (mut env, db) = mongo_fixture().await;
+    for (name, value) in [
+        ("PUBLIC_BASE_URL", "https://lean4human.org"),
+        ("ZENODO_BASE_URL", "https://zenodo.org"),
+        ("ZENODO_CLIENT_ID", "test"),
+        ("ZENODO_CLIENT_SECRET", "test"),
+    ] {
+        env.insert(name.to_owned(), value.to_owned());
+    }
+    let app = Application::new(defaults(), &env).await.unwrap();
+    for (collection, keys) in [
+        (
+            release::RELEASES,
+            doc! {"origin":1,"retryService":1,"retryAt":1},
+        ),
+        (BATCHES, doc! {"editions":1}),
+    ] {
+        db.collection::<Document>(collection)
+            .create_index(mongodb::IndexModel::builder().keys(keys).build())
+            .await
+            .unwrap();
+    }
+    let (_, logs) = crate::logging::tests::capture(ledger::prepare_retry_index(&app)).await;
+    let fields = logs
+        .iter()
+        .map(|r| &r["fields"])
+        .find(|f| f["event"] == "zenodo_retry_index" && f["state"] == "unavailable")
+        .unwrap();
+    assert!(fields["code"].is_number() && fields["duration_ms"].is_number());
+    assert_eq!(fields.as_object().unwrap().len(), 4);
+    assert!(ledger::prepare(&app).await.is_err());
+    assert!(!app.zenodo_indexes.initialized());
 }
