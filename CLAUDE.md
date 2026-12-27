@@ -248,6 +248,8 @@ Issue 正文说清问题或期望结果，PR 正文说清改动及其影响。�
 
 ## 本仓追加指令
 
+staging 使用 Zenodo Sandbox。开发者和 Agent 已获授权，可按需通过现有流程自由发布测试稿、签发测试 DOI 和发布新版本，无需逐次请示。Sandbox 测试号如 `10.5072/zenodo.670130`，直接查 [Sandbox 记录](https://sandbox.zenodo.org/records/670130)。正式号如 `10.5281/zenodo.25672516`，查[正式记录](https://doi.org/10.5281/zenodo.25672516)。两者不可互换。核对测试号要读单题默认归档接口，题库或公开视图没有显示 DOI 不能据此断定未发号。生产发布仍按原授权执行。[核对方法](docs/deployment.zh.md#staging-doi)
+
 主站和 `the-omega-institute/lean4human-agent-skills` 都以 `dev` 为默认开发和验收分支。功能从最新 `dev` 开始，经 PR 合入 `dev` 并验收。两个仓库的 `main` 只用于正式发布已通过 `dev` 验收的内容。跨仓发布先验证主站兼容性，再发布配套客户端和技能。核对实际版本、产物与可用性，逐项附证后关闭已满足验收条件的 Issue。
 
 主站和 research-watch 共同遵守[冻结的双向任务契约](docs/research-dispatch.zh.md)。修改双方可观察的契约必须另获用户明确授权。内部实现、调度策略和存储调整遵守现有契约即可，不需要额外授权。

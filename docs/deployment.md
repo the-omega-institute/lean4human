@@ -37,6 +37,21 @@ The official catalog is optional. Read the target site's `/api/app`. When `agent
 
 Both hosted environments use issuer `https://nyx-api.chrono-ai.fun` and keys from `https://api.nyxid.ai/.well-known/jwks.json`. Verify the destination, service ID and JWT audience separately for each site. The `lean4human` catalog entry targets production. For staging use a staging connection in production NyxID. Read the target site's `/api/app`, then request `/api/v1/me` through the matching connection and compare the subject and service ID.
 
+<a id="staging-doi"></a>
+
+### Mint and verify test DOIs on staging
+
+Staging uses Zenodo Sandbox. Developers and agents may submit test papers, mint test DOIs and publish revisions as needed without asking each time. Use the [existing submission and writeback workflow](../api/oauth.md), the `lean4human-staging` repositories and the application for `https://sandbox.zenodo.org`. Production and live Zenodo releases retain their separate authorization requirements.
+
+| Environment | Example version DOI | Record |
+|---|---|---|
+| staging | `10.5072/zenodo.670130` | [Zenodo Sandbox](https://sandbox.zenodo.org/records/670130) |
+| production | `10.5281/zenodo.25672516` | [Zenodo](https://doi.org/10.5281/zenodo.25672516) |
+
+Follow the [connection guide](../.agents/skills/chrono-app-participate/SKILL.md) to confirm the site. Read `GET /api/v1/problems/{problemId}/solution-paper` anonymously, omitting both `linksOnly` and `view`. Use `recordOrigin` to identify the registry. Check `doi` for the specific version and `conceptDoi` for the entire work. The [2D9B archive response](https://just-for-staging.lean4human.org/api/v1/problems/L4H-20261225-215131-2D9B-NaturalNumberAddThenSubtract/solution-paper) identifies version 670130 and concept 670129. Open Sandbox records directly because doi.org may redirect test DOIs to a DataCite test page. Never swap prefixes or present a test DOI as a production DOI.
+
+The catalog DOI filter and public problem view show production DOIs only. They cannot establish whether a Sandbox DOI was issued. Reuse existing test records when suitable. When the outcome of a submission is uncertain, read back its original state before retrying to avoid duplicates.
+
 ### From requirements to staging
 
 1. Open an issue in the responsible repository with the affected user, current behavior, requirement and observable acceptance criteria. Use a parent roadmap and GitHub sub-issues for work spanning components or dependent deliveries. Record component ownership, state and interfaces, recovery and delivery order in the roadmap. Fix a confirmed upstream defect in the owning repository and track adoption here.
