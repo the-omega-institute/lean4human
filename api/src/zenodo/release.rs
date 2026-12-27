@@ -1,5 +1,6 @@
 //! The GitHub workflow is the intake. No browser principal or account binding is involved.
 use super::*;
+use summer::tracing::Instrument as _;
 
 pub(super) const RELEASES: &str = "zenodoReleases";
 pub(crate) const MARKER: &str = "% Lean4Human-Zenodo-v1 ";
@@ -404,7 +405,7 @@ pub(super) async fn finish(
     Ok(())
 }
 
-// verus-boundary 33ad5b884204808214c28c9688033ad210f4cfdce0fe8a46b54d611c5ca986b4 Drain signed release notices, keeping the inbox durable until batch acceptance. Concurrent workers converge on the same receipt.
+// verus-boundary b08186fd1557a1a3dee3eca167696dab8e6bd927cab8e6d89a3c65e50fa9859e Drain signed release notices, keeping the inbox durable until batch acceptance. Concurrent workers converge on the same receipt.
 pub(crate) async fn drain(app: &App) -> Result<()> {
     let collection = app.store.durable_collection(RELEASES);
     let mut rows = collection
@@ -412,7 +413,8 @@ pub(crate) async fn drain(app: &App) -> Result<()> {
         .sort(doc! {"createdAt":1})
         .await?;
     while let Some(mut row) = rows.try_next().await? {
-        let result = intake(app, &mut row).await;
+        let span = tracing::info_span!("zenodo_intake", release = row.get_str("_id").ok());
+        let result = intake(app, &mut row).instrument(span).await;
         finish(app, &row, result).await?;
     }
     Ok(())
@@ -467,7 +469,7 @@ pub(super) async fn claim_due(app: &App) -> Result<Option<Document>> {
     Ok(row)
 }
 
-// verus-boundary 1d7e973aedfa53219c6f6817245b91412e41dcfdd8e1737d8573f2fdaccd6a8e Run one database claim through the original intake path without creating a delivery or changing its authorization evidence.
+// verus-boundary df9b35a3104ed8817278ae46c10b8aadbdcaf3640f302f8656ab106090646c8e Run one database claim through the original intake path without creating a delivery or changing its authorization evidence.
 pub(crate) async fn retry_due(app: &App) -> Result<()> {
     let Some(mut row) = claim_due(app).await? else {
         return Ok(());
@@ -481,7 +483,8 @@ pub(crate) async fn retry_due(app: &App) -> Result<()> {
         retry = row.get_i64("retryCount").unwrap_or(0) + 1,
         reason = row.get_str("failureCode").ok()
     );
-    let result = intake(app, &mut row).await;
+    let span = tracing::info_span!("zenodo_intake", release = id);
+    let result = intake(app, &mut row).instrument(span).await;
     if let Err(e) = finish(app, &row, result).await {
         tracing::warn!(
             event = "zenodo_retry_finish_failed",

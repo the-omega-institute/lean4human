@@ -2,6 +2,7 @@
 //! serializes writers even if multiple API replicas recover the same batch.
 use super::*;
 use mongodb::{options::IndexOptions, IndexModel};
+use summer::tracing::Instrument as _;
 use tokio::runtime::Handle;
 
 const JOBS: &str = "zenodoDeposits";
@@ -289,7 +290,7 @@ pub(super) async fn publish(app: &App, b: &Submission, id: &str) -> Result<Outco
     }
 }
 
-// verus-boundary e74afafc4eb4db808b3d08142645808e4846b4febfb8e67881199c0f9512cdd8 Resolve approved originals, reconcile the one durable operation, then persist a public citation only after complete verification.
+// verus-boundary 8727f8ca87386669fad333f3d36c3c023cd0383f2db440b920fed2209ef33428 Resolve approved originals, reconcile the one durable operation, then persist a public citation only after complete verification.
 async fn publish_once(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
     let (r, enabled) = receipt(app, id, &b.account).await?;
     if !enabled || r.approval.uploader != b.uploader {
@@ -324,7 +325,9 @@ async fn publish_once(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
         let edition = id.to_owned();
         let work = w.clone();
         let endpoint = service.clone();
+        let span = tracing::Span::current();
         let (result, revision, token) = tokio::task::spawn_blocking(move || {
+            let _entered = span.enter();
             let check = |publishing| {
                 handle
                     .block_on(active(&a, &copy, &edition, &token, publishing))
@@ -454,7 +457,7 @@ async fn process(app: &App, b: Submission) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 0b798c1fb7756ac3efc6d6dbb7c12c2a08211a54060dc76f80c956c992e77838 Drain notified submissions and use a skip-on-delay interval to reclaim due, site-scoped intake failures without replaying submissions.
+// verus-boundary 21603df39a7f11ba2ae9433a279c786c0c49febc1b6a43e82c7b1ff4b3ca3616 Drain notified submissions and use a skip-on-delay interval to reclaim due, site-scoped intake failures without replaying submissions.
 pub(crate) async fn run_pending(app: &App) {
     // After a restart only recover batches previously accepted by this site's
     // signed release inbox. The journal still fences every external write.
@@ -486,8 +489,9 @@ pub(crate) async fn run_pending(app: &App) {
                 )
                 .await
             {
-                if process(app, batch).await.is_err() {
-                    tracing::warn!(event = "zenodo_submission_unavailable");
+                let span = tracing::info_span!("zenodo_publish", batch = batch.id.as_str());
+                if let Err(e) = process(app, batch).instrument(span.clone()).await {
+                    tracing::warn!(parent: &span, event = "zenodo_submission_unavailable",code=e.1);
                 }
             }
         }

@@ -123,6 +123,8 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 
 按 `release` 关联 `zenodo_release_intake_failed`、`zenodo_retry_claimed` 和 `zenodo_release_intake`。失败记录给出错误码、已试次数和下次等待秒数，0 表示停止。过期结果记为 `zenodo_retry_skipped`。收稿成功后按 `batch` 找 `zenodo_publication_result`，仅在 `verified` 时核对 DOI 和公开文件。日志不含授权正文、令牌和临时链接。
 
+排查时先找 `zenodo_grant_blocked`。若 `request_sent=false`，该次在本站停止。对外调用看 `zenodo_http` 的阶段、响应头耗时（毫秒）和实际 HTTP 状态。403 表示请求被拒，429 表示限流，5xx 表示上游或网关返回错误。连接失败和超时没有 HTTP 状态，单靠这些现象无法定位故障方。200 后出现 `zenodo_oauth_invalid_response` 表示读取或核验授权响应失败。HTTP 成功也要以最终文件核验结果为准。
+
 迁移旧版首次授权时，先确认旧副本全部退出。重送原 GitHub 签名通知后，若日志出现 `zenodo_legacy_grant_observed` 且收稿失败，确认尚无批次并且已超过原请求的 8 秒时限，再重送同一通知。服务端会复核站点、稿件、运行与尝试编号及同一代未绑定的旧记录。新请求不按时间自动解锁。无需管理员提交令牌。
 
 核实公开记录的父号、作者、许可和两份文件后，默认的论文元数据响应可返回 `recordOrigin`、`doi` 与 `conceptDoi`。修订从上一版建立新版本。重送沿用原操作，发布结果未明只读回原记录。已有账号接口独立于此流程。

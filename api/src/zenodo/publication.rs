@@ -154,12 +154,24 @@ async fn verify_with<F: Future<Output = Option<Response>>>(
         .is_some()
 }
 
-// verus-boundary 5057865a666fc7bf36ede1b0afa55af1739f25b6a07b008e755d1bc4722053b4 Use the original publishing service to verify the version and concept identifier.
+// verus-boundary 12e8085801bc804f019007f0fc68beeac325b003f081c3369a2bc3e50a553b7f Use the original publishing service to verify the version and concept identifier.
 pub(super) async fn verified(origin: &str, work: &Value, doi: &str) -> Option<String> {
     let client = client()?;
     verified_parent(origin, work, doi, |req| {
         let client = &client;
-        async move { client.execute(req).await.ok() }
+        async move {
+            let stage = if req.url().origin().ascii_serialization() != origin {
+                "verify_gateway"
+            } else if req.url().path().ends_with("/content") {
+                "verify_file"
+            } else {
+                "verify_record"
+            };
+            let now = std::time::Instant::now();
+            let result = client.execute(req).await;
+            super::observe_http(stage, now, result.as_ref().map(Response::status));
+            result.ok()
+        }
     })
     .await
 }
