@@ -2826,6 +2826,7 @@ async fn catalog_solution_papers_document_the_public_query_and_reject_invalid_va
         .iter()
         .any(|part| part["properties"]["solutionPaper"].is_object()));
     assert!(schemas["SolutionPaperSummary"]["properties"]["doi"].is_object());
+    assert!(schemas["SolutionPaperSummary"]["properties"]["recordOrigin"].is_object());
     let app = Application::new(defaults(), &Settings::new())
         .await
         .unwrap();
@@ -2999,7 +3000,7 @@ async fn catalog_solution_papers_match_current_releases_before_pagination() {
     }
     assert_eq!(
         available["problems"][3]["solutionPaper"],
-        json!({"doi":"10.5281/zenodo.1110"})
+        json!({"doi":"10.5281/zenodo.1110","recordOrigin":"https://zenodo.org"})
     );
     assert_eq!(available["nextBefore"], catalog_scale_id(110));
     let next = get(format!(

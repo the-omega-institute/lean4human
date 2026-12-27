@@ -281,18 +281,26 @@ pub(super) fn current_paper(problem: &str, row: &Document) -> Option<CurrentPape
     Some(CurrentPaper { topic, metadata })
 }
 
-// verus-boundary c9a3277dc41edff18c42ee03b4ea577869d9c4b05f7793f0d88bf3b228d2776e Project only problem identifiers and verified version DOIs from the batch MongoDB ledger lookup.
+// verus-boundary 89b907ea11430287fb9a9d06c06d608fd46d47f5353901328347daee58edac7c Project only problem identifiers, verified version DOIs and their registry from the batch MongoDB ledger lookup.
 pub(super) async fn verified_dois(
     app: &App,
     papers: &[CurrentPaper],
-) -> Result<HashMap<String, String>> {
+) -> Result<HashMap<String, super::SolutionPaperSummary>> {
     let lookups = papers
         .iter()
         .map(|paper| paper.topic.lookup(&paper.metadata));
     Ok(zenodo::publications(app, lookups)
         .await?
         .into_iter()
-        .map(|(problem, publication)| (problem, publication.doi))
+        .map(|(problem, publication)| {
+            (
+                problem,
+                super::SolutionPaperSummary {
+                    doi: Some(publication.doi),
+                    record_origin: Some(publication.service),
+                },
+            )
+        })
         .collect())
 }
 

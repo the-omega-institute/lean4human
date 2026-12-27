@@ -15,7 +15,7 @@ import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
   addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, attributionCorrectionHref, citedDeclarations, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
-  canWritePaper, problemFormula, problemHref, problemRoute, readProblem, readSolutionPaper, readTags, removeTagFilter, selectedTag, sameTag, supplementPrompt, tagCategories, tagName, tagOptions,
+  canWritePaper, paperRecord, problemFormula, problemHref, problemRoute, readProblem, readSolutionPaper, readTags, removeTagFilter, selectedTag, sameTag, supplementPrompt, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, SolutionPaper, TagCategory } from './problems'
 import { CategoryIcon, OriginByline, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
@@ -273,7 +273,7 @@ export function CatalogRow({ problem, locale, filters }: {
             <a className="solution-paper catalog-paper-tag" href={solutionPaperHref(locale, filters, 'available')}>
               <FileText size={14} aria-hidden="true" />{t.hasSolutionPaper}
             </a>
-            {problem.solutionPaper.doi && <DoiLink doi={problem.solutionPaper.doi} label={t.paperDoi} />}
+            <DoiLink record={paperRecord(problem.solutionPaper.recordOrigin, problem.solutionPaper.doi)} locale={locale} />
           </>}
         </div>
         <div className="catalog-row-record">
@@ -481,9 +481,14 @@ function SolutionPaperActions({ problem, locale }: { problem: ProblemDetail; loc
   </>
 }
 
-function DoiLink({ doi, label }: { doi: string; label: string }) {
-  return <a className="catalog-text-link paper-doi" href={'https://doi.org/' + doi} rel="noreferrer">
-    <span>{label} <bdi translate="no">{doi}</bdi></span><ArrowUpRight size={14} aria-hidden="true" />
+type PaperRecord = ReturnType<typeof paperRecord>
+
+function DoiLink({ record, locale, allVersions }: { record: PaperRecord; locale: Locale; allVersions?: boolean }) {
+  if (!record) return null
+  const t = messages(locale, 'problems')
+  const label = allVersions ? (record.test ? t.paperAllTestDoi : t.paperAllDoi) : (record.test ? t.paperTestDoi : t.paperDoi)
+  return <a className="catalog-text-link paper-doi" href={record.url} rel="noreferrer">
+    <span>{label} <bdi translate="no">{record.doi}</bdi></span><ArrowUpRight size={14} aria-hidden="true" />
   </a>
 }
 
@@ -491,21 +496,22 @@ export function SolutionPaperRecord({ locale, paper, children }: {
   locale: Locale; paper: SolutionPaper; children?: React.ReactNode
 }) {
   const t = messages(locale, 'problems')
-  const { pdfUrl, doi, conceptDoi, bibliography } = paper
+  const { pdfUrl, recordOrigin, doi, conceptDoi, bibliography } = paper
+  const record = paperRecord(recordOrigin, doi)
   const day = bibliography?.publishedOn.slice(0, 10)
-  const citation = bibliography && doi ? referenceText({
+  const citation = bibliography && record ? referenceText({
     title: bibliography.title, authors: bibliography.authors, version: bibliography.version,
-    submittedDate: day, publisher: 'Zenodo', doi,
+    submittedDate: day, publisher: record.publisher, doi: record.doi, recordUrl: record.test ? record.url : undefined,
   }, '') : undefined
   return <>
     <a className="secondary-button solution-paper" href={pdfUrl}>
       <FileText size={18} aria-hidden="true" />{t.solutionPaper} PDF<ArrowUpRight size={15} aria-hidden="true" />
     </a>
     {children}
-    {doi && <section className="solution-record" aria-label={t.solutionPaper}>
+    {record && <section className="solution-record" aria-label={t.solutionPaper}>
       <div className="solution-edition">
-        <DoiLink doi={doi} label={t.paperDoi} />
-        {bibliography && day && <span translate="no">Zenodo · v{bibliography.version} · <time dateTime={day}>
+        <DoiLink record={record} locale={locale} />
+        {bibliography && day && <span translate="no">{record.publisher} · v{bibliography.version} · <time dateTime={day}>
           {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(day))}
         </time></span>}
       </div>
@@ -522,13 +528,13 @@ export function SolutionPaperRecord({ locale, paper, children }: {
           </li>)}
         </ol>
       </>}
-      <PaperCopies locale={locale} doi={doi} citation={citation} conceptDoi={conceptDoi} />
+      <PaperCopies locale={locale} doi={record.doi} citation={citation} concept={paperRecord(recordOrigin, conceptDoi)} />
     </section>}
   </>
 }
 
-function PaperCopies({ locale, doi, citation, conceptDoi }: {
-  locale: Locale; doi: string; citation?: ReturnType<typeof referenceText>; conceptDoi?: string
+function PaperCopies({ locale, doi, citation, concept }: {
+  locale: Locale; doi: string; citation?: ReturnType<typeof referenceText>; concept: PaperRecord
 }) {
   const t = messages(locale, 'problems')
   const [feedback, setFeedback] = useState<{ label: string; manualText?: string }>()
@@ -557,7 +563,7 @@ function PaperCopies({ locale, doi, citation, conceptDoi }: {
       {button(t.copyPaperDoi, doi)}
       {citation && button(t.copyPaperCitation, citation.plain)}
       {citation?.bibtex && button(t.copyPaperBibtex, citation.bibtex)}
-      {conceptDoi && <DoiLink doi={conceptDoi} label={t.paperAllDoi} />}
+      <DoiLink record={concept} locale={locale} allVersions />
     </div>
     <p role="status">{feedback && (feedback.manualText ? t.paperManualCopy : t.paperCopied)}</p>
     {feedback?.manualText && <textarea readOnly ref={manual} aria-label={feedback.label} spellCheck={false}

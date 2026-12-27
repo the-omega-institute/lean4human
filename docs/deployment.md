@@ -50,7 +50,7 @@ Staging uses Zenodo Sandbox. Developers and agents may submit test papers, mint 
 
 Follow the [connection guide](../.agents/skills/chrono-app-participate/SKILL.md) to confirm the site. Read `GET /api/v1/problems/{problemId}/solution-paper` anonymously, omitting both `linksOnly` and `view`. Use `recordOrigin` to identify the registry. Check `doi` for the specific version and `conceptDoi` for the entire work. The [2D9B archive response](https://just-for-staging.lean4human.org/api/v1/problems/L4H-20261225-215131-2D9B-NaturalNumberAddThenSubtract/solution-paper) identifies version 670130 and concept 670129. Open Sandbox records directly because doi.org may redirect test DOIs to a DataCite test page. Never swap prefixes or present a test DOI as a production DOI.
 
-The catalog DOI filter and public problem view show production DOIs only. They cannot establish whether a Sandbox DOI was issued. Reuse existing test records when suitable. When the outcome of a submission is uncertain, read back its original state before retrying to avoid duplicates.
+Verify the [catalog DOI filter](https://just-for-staging.lean4human.org/en/problems?solutionPaper=doi) and the public problem view against the same edition DOI and registry. If either omits the DOI, check the default archive response before drawing conclusions about issuance. Reuse existing test records when suitable. When the outcome of a submission is uncertain, read back its original state before retrying to avoid duplicates.
 
 ### From requirements to staging
 

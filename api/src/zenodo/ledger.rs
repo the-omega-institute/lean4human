@@ -286,7 +286,7 @@ pub(crate) struct Publication {
 
 /// One indexed query per page. A stale or malformed checkpoint cannot obscure
 /// another paper's DOI. Both the original and the versioned keys are supported.
-// verus-boundary f5942a3112440de347f7d1117dc5a365b63cfc216822178e562299a5ff0167b0 Batch MongoDB journal keys and reduce matching rows to one public_paper_doi result per problem, omitting collisions.
+// verus-boundary 7b7d1f915ae9994b77c7d09850a3ccd85a350ee7b2acc8d36137791a6b992551 Batch MongoDB journal keys and reduce matching rows to one public_paper_doi result per problem, omitting collisions.
 pub(crate) async fn publications<'a>(
     app: &App,
     lookups: impl IntoIterator<Item = PaperLookup<'a>>,
@@ -330,11 +330,20 @@ pub(crate) async fn publications<'a>(
             && binding(origin, paper.first, paper.pdf, paper.source)
                 .iter()
                 .all(|(key, value)| row.get(key) == Some(value));
-        if !paper_policy::public_paper_doi(
-            same,
-            service == "https://zenodo.org",
-            doi.starts_with("10.5281/zenodo."),
-        ) {
+        // The verified journal remains readable if publishing credentials are disabled.
+        let registry = app
+            .zenodo
+            .as_ref()
+            .is_none_or(|config| config.origin == service);
+        let issuer = matches!(
+            (
+                service.as_str(),
+                doi.split_once('/').map(|(prefix, _)| prefix)
+            ),
+            ("https://zenodo.org", Some("10.5281"))
+                | ("https://sandbox.zenodo.org", Some("10.5072"))
+        );
+        if !paper_policy::public_paper_doi(same, registry, issuer) {
             continue;
         }
         // A work has at most two matching journal keys. Never choose between conflicting records.

@@ -846,11 +846,15 @@ struct SummaryRow {
     literature: LiteratureRow,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 struct SolutionPaperSummary {
     /// Locally verified DOI for this exact release, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     doi: Option<String>,
+    /// Registry that verified this DOI, from the same publication receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_origin: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -973,7 +977,7 @@ fn summary_projection(locale: &str) -> Document {
     ),
     responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 9286f91c816b8d96041076f363bc2b23eadfeb1ead58af812832831146871194 Stream indexed MongoDB summaries, join release evidence by batch and apply solution_paper_matches before retain_page and page_cursors.
+// verus-boundary 4db624bbb911b9b9f64c80b1cf2e4609392299fd63b19636a44d6c11624b41cc Stream indexed MongoDB summaries, join release evidence by batch and apply solution_paper_matches before retain_page and page_cursors.
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref()).map_err(|e| CatalogFailure::data("query", e))?;
     let read = crate::telemetry::phase("problems", "read");
@@ -1033,7 +1037,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<
             .filter_map(|row| {
                 let paper =
                     solution_paper::current_paper(&row.problem_id, &row.paper_evidence.take()?)?;
-                row.solution_paper = Some(SolutionPaperSummary { doi: None });
+                row.solution_paper = Some(SolutionPaperSummary::default());
                 Some(paper)
             })
             .collect();
@@ -1045,8 +1049,8 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<
             match dois {
                 Ok(mut dois) => {
                     for row in &mut batch {
-                        if let Some(paper) = &mut row.solution_paper {
-                            paper.doi = dois.remove(&row.problem_id);
+                        if let Some(published) = dois.remove(&row.problem_id) {
+                            row.solution_paper = Some(published);
                         }
                     }
                 }

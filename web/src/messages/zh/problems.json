@@ -4,6 +4,8 @@
   "hasPaperDoi": "解答论文有 DOI",
   "paperDoi": "本版 DOI",
   "paperAllDoi": "所有版本 DOI",
+  "paperTestDoi": "本版测试 DOI",
+  "paperAllTestDoi": "所有版本测试 DOI",
   "paperAuthors": "解答论文作者",
   "paperPerson": "个人作者",
   "paperOrganization": "机构作者",
