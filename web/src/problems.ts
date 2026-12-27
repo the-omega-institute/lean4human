@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import { bylineOrcid } from './paperCitation.ts'
 import { watchPublicSnapshot, type OpenSocket, type SnapshotState } from './liveSnapshots.ts'
 import { canonicalSiteOrigin, canonicalSiteUrl, type ResearchTask } from './agentPrompt.ts'
 import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
@@ -167,6 +169,7 @@ export type ProblemFilters = {
   q: string
   tags: TagFilter[]
   literatureSolution?: 'unrecorded'
+  solutionPaper?: 'available' | 'doi'
   sort?: 'resolved'
   before?: string
   after?: string
@@ -191,6 +194,7 @@ export type ProofInscription = {
 
 export type ProblemSummary = {
   literature?: Literature
+  solutionPaper?: { doi?: string; recordOrigin?: string }
   publishedAt?: string | null
   inscription?: ProofInscription
   tags: ProblemTag[]
@@ -419,7 +423,7 @@ function canonicalId(value: string | null | undefined): string | undefined {
 export function problemRoute(url: URL) {
   const params = new URLSearchParams(url.search)
   const explicitScope = [...params.keys()].some(key =>
-    key.startsWith('tag.') || ['status', 'background', 'subject', 'literatureSolution'].includes(key))
+    key.startsWith('tag.') || ['status', 'background', 'subject', 'literatureSolution', 'solutionPaper'].includes(key))
   if (!explicitScope) {
     const scope = params.has('sort') ? latestOriginals : unansweredOriginals
     appendTagParams(params, scope.tags)
@@ -429,6 +433,8 @@ export function problemRoute(url: URL) {
   const tags: TagFilter[] = []
   const solutionValues = params.getAll('literatureSolution')
   let invalidTags = solutionValues.length > 1 || solutionValues.some(value => value !== 'unrecorded')
+  const papers = params.getAll('solutionPaper')
+  if (papers.length > 1 || papers.some(value => value !== 'available' && value !== 'doi')) invalidTags = true
   const legacyStatus = params.get('status')
   const legacyBackground = params.get('background')
   for (const category of ['legacy', ...editorialCategories] as const) {
@@ -437,7 +443,7 @@ export function problemRoute(url: URL) {
     tags.push(...values.map(key => ({ category, key })))
   }
   // Old bookmarks defaulted to unproved, including editorial-only tag searches.
-  const hasComputed = Object.keys(computedKeys).some(category => params.has('tag.' + category))
+  const hasComputed = papers.length > 0 || Object.keys(computedKeys).some(category => params.has('tag.' + category))
   for (const category of ['status', 'background', 'contribution'] as const) {
     const values = params.getAll('tag.' + category)
     if (category === 'status') {
@@ -467,6 +473,7 @@ export function problemRoute(url: URL) {
     tags,
     ...(sorts.length > 0 && { sort: 'resolved' as const }),
     ...(solutionValues[0] === 'unrecorded' && { literatureSolution: 'unrecorded' as const }),
+    ...((papers[0] === 'available' || papers[0] === 'doi') && { solutionPaper: papers[0] }),
     before: cursor(params.get('before')),
     after: params.has('before') ? undefined : cursor(params.get('after')),
   }
@@ -485,6 +492,7 @@ function filterQuery(filters: ProblemFilters, locale?: Locale) {
   if (locale) params.set('locale', locale)
   if (!filters.tags.some(tag => tag.category === 'status')) params.set('tag.status', 'all')
   if (filters.literatureSolution) params.set('literatureSolution', filters.literatureSolution)
+  if (filters.solutionPaper) params.set('solutionPaper', filters.solutionPaper)
   if (filters.sort && settledOnly(filters.tags)) params.set('sort', filters.sort)
   if (filters.q) params.set('q', filters.q)
   appendTagParams(params, filters.tags)
@@ -517,6 +525,8 @@ export function catalogCollections(available: ProblemTag[]) {
   const collections: ({ name: string } & Omit<ProblemFilters, 'q'>)[] = [
     { name: 'latestOriginals', ...latestOriginals },
     { name: 'unansweredOriginals', ...unansweredOriginals },
+    { name: 'hasSolutionPaper', tags: [], solutionPaper: 'available' },
+    { name: 'hasPaperDoi', tags: [], solutionPaper: 'doi' },
   ]
   if (classic) collections.push({ name: 'classicProblems', tags: [classic] })
   return collections
@@ -596,6 +606,12 @@ export async function browseProblems(locale: Locale, filters: ProblemFilters & {
     if (!validLiterature(problem.literature)) throw new Error('Invalid literature record')
     if (!validInscription(problem.inscription, problem.status)) throw new Error('Invalid proof inscription')
     if (!validTags(problem.tags)) throw new Error('Invalid catalog tags')
+    const paper = problem.solutionPaper
+    if (paper !== undefined) {
+      if (!paper || typeof paper !== 'object' || Array.isArray(paper)) delete problem.solutionPaper
+      else problem.solutionPaper = paperRecord(paper.recordOrigin, paper.doi)
+        ? { doi: paper.doi, recordOrigin: paper.recordOrigin } : {}
+    }
   }
   return page
 }
@@ -615,16 +631,53 @@ export async function readVerifiedExample(
   return example
 }
 
-type SolutionPaper = {
+// Use a verified registry, not the browser hostname. Test DOIs have no public resolver.
+const paperRegistries = [
+  { origin: 'https://zenodo.org', prefix: '10.5281', owner: 'lean4human', publisher: 'Zenodo', test: false },
+  { origin: 'https://sandbox.zenodo.org', prefix: '10.5072', owner: 'lean4human-staging', publisher: 'Zenodo Sandbox', test: true },
+]
+
+export function paperRecord(origin: unknown, doi: unknown) {
+  const parts = typeof doi === 'string' && /^(10\.\d+)\/zenodo\.([1-9]\d*)$/.exec(doi)
+  if (!parts) return
+  const registry = paperRegistries.find(r => r.origin === origin && r.prefix === parts[1])
+  if (!registry) return
+  const url = registry.test ? registry.origin + '/records/' + parts[2] : 'https://doi.org/' + doi
+  return { ...registry, doi: parts[0], url }
+}
+
+const printedText = z.string().trim().min(1).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u)
+const paperAuthor = z.object({
+  kind: z.enum(['personal', 'organization']), name: printedText,
+  affiliation: printedText.optional().catch(undefined), orcid: z.string().optional().catch(undefined),
+}).transform(({ kind, name, affiliation, orcid }) => ({
+  kind, name,
+  ...(affiliation && { affiliation }),
+  ...(kind === 'personal' && orcid && orcid === bylineOrcid(orcid) && { orcid }),
+}))
+const paperBibliography = z.object({
+  title: printedText, publishedOn: z.iso.datetime({ offset: true }),
+  version: z.int().positive(), authors: z.array(paperAuthor).min(1),
+})
+export type SolutionPaper = {
+  pdfUrl: string
+  recordOrigin?: string
+  doi?: string
+  conceptDoi?: string
+  bibliography?: z.infer<typeof paperBibliography>
+}
+type PaperRelease = {
   repository: string; commit: string; tag: string; targetDigest: string
   pdfSha256: string; pdfUrl: string
+  recordOrigin?: unknown; doi?: unknown; conceptDoi?: unknown; bibliography?: unknown
 }
 
 export async function readSolutionPaper(
   id: string, repositoryUrl: string, digest: string, signal: AbortSignal, request = fetch,
-) {
-  const path = endpoint + '/' + encodeURIComponent(id) + '/solution-paper?linksOnly=true'
-  const paper = await get<SolutionPaper>(path, signal, request).catch(error => {
+): Promise<SolutionPaper | null> {
+  // Older replicas ignore view. Keep linksOnly so they never run the archive lookup.
+  const path = endpoint + '/' + encodeURIComponent(id) + '/solution-paper?linksOnly=true&view=public'
+  const paper = await get<PaperRelease>(path, signal, request).catch(error => {
     if (error instanceof CatalogError && error.status === 404) return null
     throw error
   })
@@ -635,7 +688,17 @@ export async function readSolutionPaper(
     || paper.tag !== 'solution-paper-' + paper.commit || paper.targetDigest !== digest
     || ![paper.pdfSha256, digest].every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
     || paper.pdfUrl !== 'https://github.com/' + paper.repository + '/releases/download/' + paper.tag + '/paper.pdf') return null
-  return paper.pdfUrl
+  const result: SolutionPaper = { pdfUrl: paper.pdfUrl }
+  const record = paperRecord(paper.recordOrigin, paper.doi)
+  if (record && paper.repository === record.owner + '/' + id) {
+    result.doi = record.doi
+    result.recordOrigin = record.origin
+    const concept = paperRecord(record.origin, paper.conceptDoi)
+    if (concept && concept.doi !== record.doi) result.conceptDoi = concept.doi
+    const bibliography = paperBibliography.safeParse(paper.bibliography)
+    if (bibliography.success) result.bibliography = bibliography.data
+  }
+  return result
 }
 
 export async function readProblem(

@@ -651,11 +651,48 @@ test('catalog shortcuts keep the default and published classic collection when p
   const [latest, unanswered] = catalogCollections([])
   assert.equal(latest.name, 'latestOriginals')
   assert.equal(unanswered.name, 'unansweredOriginals')
-  assert.deepEqual(catalogCollections([paper]), [latest, unanswered])
-  assert.deepEqual(catalogCollections([{ ...classic, category: 'subject' }]), [latest, unanswered])
+  const solutions = [
+    { name: 'hasSolutionPaper', tags: [], solutionPaper: 'available' },
+    { name: 'hasPaperDoi', tags: [], solutionPaper: 'doi' },
+  ]
+  assert.deepEqual(catalogCollections([paper]), [latest, unanswered, ...solutions])
+  assert.deepEqual(catalogCollections([{ ...classic, category: 'subject' }]), [latest, unanswered, ...solutions])
   assert.deepEqual(catalogCollections([paper, conjecture, question, classic]), [
-    latest, unanswered, { name: 'classicProblems', tags: [classic] },
+    latest, unanswered, ...solutions, { name: 'classicProblems', tags: [classic] },
   ])
+})
+
+test('solution papers are independent of source papers, legacy status defaults, and page cursors', async () => {
+  const cursor = 'L4H-20261202-120102-ABCD-Example'
+  for (const solutionPaper of ['available', 'doi'] as const) {
+    const { filters, invalidTags } = catalogRoute('/zh/problems?solutionPaper=' + solutionPaper)
+    assert.equal(invalidTags, false)
+    assert.equal(filters.solutionPaper, solutionPaper)
+    assert.deepEqual(filters.tags, [])
+    assert.equal(filters.literatureSolution, undefined)
+    const page = { ...filters, q: 'A & B', before: cursor }
+    const shared = new URL(catalogHref('zh', page), 'https://app.test')
+    assert.equal(shared.searchParams.get('tag.status'), 'all')
+    assert.deepEqual(catalogRoute(languageLocation(shared, 'en')).filters, page)
+    const source = { category: 'source', key: 'research-paper' } as const
+    const combined = catalogRoute(addTagFilter('en', page, source)!).filters
+    assert.deepEqual(combined, { ...page, tags: [source], before: undefined })
+    const removed = catalogRoute(removeTagFilter('zh', { ...combined, after: cursor }, source)).filters
+    assert.deepEqual(removed, { ...page, before: undefined })
+    await browseProblems('en', page, new AbortController().signal, async url => {
+      const query = new URL(String(url), shared).searchParams
+      for (const [key, value] of shared.searchParams) assert.equal(query.get(key), value)
+      return Response.json({ problems: [] })
+    })
+  }
+  for (const value of ['', 'yes', 'available&solutionPaper=doi', 'doi&solutionPaper=doi']) {
+    assert.equal(catalogRoute('/en/problems?solutionPaper=' + value).invalidTags, true)
+  }
+  const explicit = catalogRoute('/en/problems?solutionPaper=doi&tag.status=disproved&sort=resolved&literatureSolution=unrecorded')
+  assert.equal(explicit.invalidTags, false)
+  assert.equal(explicit.filters.sort, 'resolved')
+  assert.equal(explicit.filters.literatureSolution, 'unrecorded')
+  assert.deepEqual(explicit.filters.tags, [{ category: 'status', key: 'disproved' }])
 })
 
 test('latest results keep the receipt cursor across locales and reset it on edits', async () => {

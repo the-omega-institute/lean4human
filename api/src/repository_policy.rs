@@ -1951,6 +1951,43 @@ pub(crate) fn paper_binding(
     repository && target && accepted && commit && digests
 }
 
+/// The durable publication checkpoint and the public verification must identify the same record.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    manifest && published && same_doi && deposit > 0 && deposit == record
+)))]
+pub(crate) fn paper_deposit(
+    manifest: bool,
+    published: bool,
+    same_doi: bool,
+    deposit: u64,
+    record: u64,
+) -> bool {
+    manifest && published && same_doi && deposit > 0 && deposit == record
+}
+
+/// The current release, configured registry and issuer of the DOI must agree.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    binding && registry && prefix
+)))]
+pub(crate) fn public_paper_doi(binding: bool, registry: bool, prefix: bool) -> bool {
+    binding && registry && prefix
+}
+
+/// A byline and title belong to the specific edition whose public files were verified.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    repository && accepted && release && files && version > 0 && version == edition
+)))]
+pub(crate) fn paper_bibliography(
+    repository: bool,
+    accepted: bool,
+    release: bool,
+    files: bool,
+    version: i64,
+    edition: i64,
+) -> bool {
+    repository && accepted && release && files && version > 0 && version == edition
+}
+
 /// A public link still belongs to the accepted proof, even after later paper merges.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
     merge && on_main && current_note && (if first { receipt_head } else { after_first })

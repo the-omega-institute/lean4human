@@ -231,6 +231,8 @@ Clean promptly and preserve work. Use the host’s registered lifecycle entry to
 
 ## Repository instructions
 
+Staging uses Zenodo Sandbox. Developers and agents have standing authorization to publish test papers, mint test DOIs and publish revisions as needed through the existing workflow without asking each time. Look up test DOIs such as `10.5072/zenodo.670130` on [Sandbox](https://sandbox.zenodo.org/records/670130) and production DOIs such as `10.5281/zenodo.25672516` on [live Zenodo](https://doi.org/10.5281/zenodo.25672516). They are distinct. Check the default single-paper archive endpoint for issuance. An empty catalog filter or public view is inconclusive. Production authorization stays separate. [Verification instructions](docs/deployment.md#staging-doi)
+
 Use Simplified Chinese by default for development discussions, collaboration documents, and issue and pull request descriptions. Agents working in this repository default to Simplified Chinese for progress updates, questions, and final replies.
 
 When merging into this repository's `dev`, follow the [merge permission guide](.chrono-harness/USAGE.md#dev-merge) if GitHub reports `REVIEW_REQUIRED` or `BLOCKED`. If the merging account is `loning`, the PR-only review exemption still applies, all required checks passed on the exact head and all other requirements are met, merge through the PR without waiting for another approval. Keep branch protections and checks intact.

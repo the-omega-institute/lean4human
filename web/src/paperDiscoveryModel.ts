@@ -131,24 +131,3 @@ export function changeFilter(route: DiscoveryRoute, key: string, value: string, 
   else if (value) fields.append(key,value)
   return {view:'works', discovery:fields.toString(), q:route.q}
 }
-
-// Only use author-supplied, edition-specific fields. A catalogue label can include an entire citation.
-export function referenceText(data: Bibliography, fallback: string, source?: string | null) {
-  const authors = data.authors?.map(a => a.name) ?? []
-  const date = data.submittedDate
-  const url = data.evidenceUrl || source
-  const plain = [data.title ? [authors.join(', '), data.title].filter(Boolean).join('. ') : fallback,
-    data.journal, date, data.doi && 'https://doi.org/' + data.doi, url].filter(Boolean).join('. ')
-  if (!data.title || !authors.length) return { plain }
-  const escape = (s: string) => s.replace(/\s+/gu,' ').replace(/[\\{}&%#$~_^]/gu, c =>
-    ({'\\':'\\textbackslash{}','~':'\\textasciitilde{}','^':'\\textasciicircum{}'}[c] ?? '\\' + c))
-  const fields = [
-    ['title', data.title], ['journal', data.journal], ['year', date?.slice(0,4)],
-    ['doi', data.doi], ['url', url],
-  ].flatMap(([key,v]) => v ? ['  '+key+' = {'+escape(v)+'}'] : [])
-  // Double braces preserve the exact spelling and order of individual names.
-  fields.unshift('  author = {'+authors.map(name => '{'+escape(name)+'}').join(' and ')+'}')
-  const refKey = [authors[0], date?.slice(0,4), data.doi || data.title].join('_').normalize('NFKD')
-    .replace(/[^A-Za-z0-9_-]/g,'').slice(0,90)
-  return { plain, bibtex: '@'+(data.journal?'article':'misc')+'{'+refKey+',\n'+fields.join(',\n')+'\n}' }
-}
