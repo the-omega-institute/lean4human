@@ -4,6 +4,8 @@
   "hasPaperDoi": "Solution paper with DOI",
   "paperDoi": "Version DOI",
   "paperAllDoi": "DOI for all versions",
+  "paperTestDoi": "Test DOI for this version",
+  "paperAllTestDoi": "Test DOI for all versions",
   "paperAuthors": "Solution paper authors",
   "paperPerson": "Individual",
   "paperOrganization": "Organization",

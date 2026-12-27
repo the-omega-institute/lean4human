@@ -194,7 +194,7 @@ export type ProofInscription = {
 
 export type ProblemSummary = {
   literature?: Literature
-  solutionPaper?: { doi?: string }
+  solutionPaper?: { doi?: string; recordOrigin?: string }
   publishedAt?: string | null
   inscription?: ProofInscription
   tags: ProblemTag[]
@@ -609,7 +609,8 @@ export async function browseProblems(locale: Locale, filters: ProblemFilters & {
     const paper = problem.solutionPaper
     if (paper !== undefined) {
       if (!paper || typeof paper !== 'object' || Array.isArray(paper)) delete problem.solutionPaper
-      else problem.solutionPaper = validPaperDoi(paper.doi) ? { doi: paper.doi } : {}
+      else problem.solutionPaper = paperRecord(paper.recordOrigin, paper.doi)
+        ? { doi: paper.doi, recordOrigin: paper.recordOrigin } : {}
     }
   }
   return page
@@ -630,8 +631,19 @@ export async function readVerifiedExample(
   return example
 }
 
-function validPaperDoi(value: unknown): value is string {
-  return typeof value === 'string' && /^10\.5281\/zenodo\.[1-9]\d*$/.test(value)
+// Use a verified registry, not the browser hostname. Test DOIs have no public resolver.
+const paperRegistries = [
+  { origin: 'https://zenodo.org', prefix: '10.5281', owner: 'lean4human', publisher: 'Zenodo', test: false },
+  { origin: 'https://sandbox.zenodo.org', prefix: '10.5072', owner: 'lean4human-staging', publisher: 'Zenodo Sandbox', test: true },
+]
+
+export function paperRecord(origin: unknown, doi: unknown) {
+  const parts = typeof doi === 'string' && /^(10\.\d+)\/zenodo\.([1-9]\d*)$/.exec(doi)
+  if (!parts) return
+  const registry = paperRegistries.find(r => r.origin === origin && r.prefix === parts[1])
+  if (!registry) return
+  const url = registry.test ? registry.origin + '/records/' + parts[2] : 'https://doi.org/' + doi
+  return { ...registry, doi: parts[0], url }
 }
 
 const printedText = z.string().trim().min(1).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u)
@@ -649,6 +661,7 @@ const paperBibliography = z.object({
 })
 export type SolutionPaper = {
   pdfUrl: string
+  recordOrigin?: string
   doi?: string
   conceptDoi?: string
   bibliography?: z.infer<typeof paperBibliography>
@@ -676,9 +689,12 @@ export async function readSolutionPaper(
     || ![paper.pdfSha256, digest].every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
     || paper.pdfUrl !== 'https://github.com/' + paper.repository + '/releases/download/' + paper.tag + '/paper.pdf') return null
   const result: SolutionPaper = { pdfUrl: paper.pdfUrl }
-  if (paper.repository === 'lean4human/' + id && paper.recordOrigin === 'https://zenodo.org' && validPaperDoi(paper.doi)) {
-    result.doi = paper.doi
-    if (validPaperDoi(paper.conceptDoi) && paper.conceptDoi !== paper.doi) result.conceptDoi = paper.conceptDoi
+  const record = paperRecord(paper.recordOrigin, paper.doi)
+  if (record && paper.repository === record.owner + '/' + id) {
+    result.doi = record.doi
+    result.recordOrigin = record.origin
+    const concept = paperRecord(record.origin, paper.conceptDoi)
+    if (concept && concept.doi !== record.doi) result.conceptDoi = concept.doi
     const bibliography = paperBibliography.safeParse(paper.bibliography)
     if (bibliography.success) result.bibliography = bibliography.data
   }

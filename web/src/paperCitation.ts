@@ -15,6 +15,7 @@ type CitationData = {
   journal?: string | null
   submittedDate?: string | null
   doi?: string | null
+  recordUrl?: string
   evidenceUrl?: string | null
   version?: number
   publisher?: string
@@ -24,10 +25,10 @@ type CitationData = {
 export function referenceText(data: CitationData, fallback: string, source?: string | null) {
   const authors = data.authors?.map(a => a.name) ?? []
   const date = data.submittedDate
-  const url = data.evidenceUrl || source
+  const url = data.recordUrl || data.evidenceUrl || source
   const plain = [data.title ? [authors.join(', '), data.title].filter(Boolean).join('. ') : fallback,
     data.journal, data.version && 'v' + data.version, data.publisher, date,
-    data.doi && 'https://doi.org/' + data.doi, url].filter(Boolean).join('. ')
+    data.doi && (data.recordUrl ? 'DOI ' : 'https://doi.org/') + data.doi, url].filter(Boolean).join('. ')
   if (!data.title || !authors.length) return { plain }
   const escape = (s: string) => s.replace(/\s+/gu,' ').replace(/[\\{}&%#$~_^]/gu, c =>
     ({'\\':'\\textbackslash{}','~':'\\textasciitilde{}','^':'\\textasciicircum{}'}[c] ?? '\\' + c))

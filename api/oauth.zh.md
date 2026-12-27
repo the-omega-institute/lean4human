@@ -102,8 +102,8 @@ orcidBindings 按 Paper 账号键和规范 iD 分别保证唯一。该记录同�
 
 GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录、含稿提交、已接收的解答、标签和 Release 元数据，把版本和三个文件的摘要写入 MongoDB。更新链接时不取文件内容。
 
-- 题页匿名调用 `GET /api/v1/problems/{problemId}/solution-paper?linksOnly=true&view=public`，只读 MongoDB。返回下列文件信息。核实本版正式归档后可另有 `doi`、`conceptDoi` 和 `recordOrigin`。同版公开书目匹配时，`bibliography` 提供 `title`、`publishedOn`、`version` 和按原序排列的 `authors`。每位作者有 `name` 和 `kind`（`personal` 或 `organization`），有据时附 `affiliation` 和 `orcid`。没有书目仍可读已核验文件。
-- `GET /api/v1/problems` 中的 `solutionPaper` 摘要表示有同版解答论文，可能含本版 `doi`。用 `solutionPaper=available` 或 `solutionPaper=doi` 筛选，默认涵盖全部状态，显式条件仍生效。DOI 筛选遇到归档查询故障返回 503。
+- 题页匿名调用 `GET /api/v1/problems/{problemId}/solution-paper?linksOnly=true&view=public`，只读 MongoDB。返回下列文件信息。核实本版归档后可另有 `doi`、`conceptDoi` 和 `recordOrigin`。同版公开书目匹配时，`bibliography` 提供 `title`、`publishedOn`、`version` 和按原序排列的 `authors`。每位作者有 `name` 和 `kind`（`personal` 或 `organization`），有据时附 `affiliation` 和 `orcid`。没有书目仍可读已核验文件。
+- `GET /api/v1/problems` 中的 `solutionPaper` 摘要表示有同版解答论文，可同时含本版 `doi` 与 `recordOrigin`。列表和题页均使用同站、同版本归档回执。生产与预发布共用读取逻辑，测试 DOI 标明 Zenodo Sandbox，直达相应记录。用 `solutionPaper=available` 或 `solutionPaper=doi` 筛选，默认涵盖全部状态，显式条件仍生效。DOI 筛选遇到归档查询故障返回 503。
 - 同一单题接口的 `linksOnly=true` 单独使用时仅返回文件信息。`view=public` 在新版优先，旧服务忽略 `view` 时仍只查本地。响应包含 `repository`、`commit`、`tag`、`targetDigest`、`manifestSha256`、`pdfSha256`、`sourceSha256`、`pdfUrl` 和 `sourceUrl`。两个地址直达同一 GitHub Release 的 PDF 和 ZIP。缺少匹配版本时返回 404。
 - 省略 `view` 和 `linksOnly` 时，接口还会查询已核验的 DOI。[归档技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/d87ff14dd11cb4950b15257c372a7329928e4abd/skills/lean4human-paper-archive/SKILL.md)直接从 GitHub 核对清单、原件和合入稿。本站不提供解答论文的 PDF 或 ZIP 下载路由。
 

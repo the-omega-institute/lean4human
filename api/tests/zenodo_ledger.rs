@@ -140,6 +140,18 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
             Some("https://sandbox.zenodo.org".into())
         ))
     );
+    // Public readers use the same journal as the archive lookup.
+    let lookup = || PaperLookup {
+        origin: proofs::PaperOrigin { ..origin },
+        first: text("first_merge"),
+        pdf,
+        source,
+    };
+    let public = publications(&b, [lookup()]).await.unwrap();
+    let record = &public[text("problem")];
+    assert_eq!(record.doi, doi);
+    assert_eq!(record.concept.as_deref(), Some("10.5072/zenodo.40"));
+    assert_eq!(record.service, "https://sandbox.zenodo.org");
     assert_eq!(
         lineage(&a, &next.approval.work).await.unwrap(),
         json!({"version":2,"previous":"42","parent":"40"})
@@ -147,6 +159,10 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
     assert_eq!(lineage(&a, &w).await.unwrap()["version"], 1);
     env.insert("ZENODO_BASE_URL".into(), "https://example.org".into());
     let switched = Application::new(defaults(), &env).await.unwrap();
+    assert!(publications(&switched, [lookup()])
+        .await
+        .unwrap()
+        .is_empty());
     assert!(lineage(&switched, &next.approval.work).await.is_err());
     assert!(Journal::load(&switched, &batch, &id, &w).await.is_err());
     assert_eq!(
@@ -163,5 +179,6 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
         .await
         .unwrap();
     assert_eq!(read(&b).await.unwrap(), None);
+    assert!(publications(&b, [lookup()]).await.unwrap().is_empty());
     db.drop().await.unwrap();
 }
