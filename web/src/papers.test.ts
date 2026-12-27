@@ -203,12 +203,15 @@ test('a test citation points to the sandbox record and identifies the sandbox in
   const citation = referenceText({
     title: 'Test edition', authors: [{ name: 'Example' }], publisher: 'Zenodo Sandbox', doi,
   }, '')
-  for (const text of [citation.plain, citation.bibtex!]) {
-    assert.ok(text.includes('Zenodo Sandbox'))
-    assert.ok(text.includes(doi))
-    assert.ok(text.includes('https://sandbox.zenodo.org/records/670130'))
-    assert.ok(!text.includes('doi.org/' + doi))
-  }
+  const url = 'https://sandbox.zenodo.org/records/670130'
+  assert.equal(citation.plain, `Example. Test edition. Zenodo Sandbox. DOI ${doi}. ${url}`)
+  assert.equal(citation.bibtex, `@misc{Example__105072zenodo670130,
+  author = {{Example}},
+  title = {Test edition},
+  publisher = {Zenodo Sandbox},
+  doi = {${doi}},
+  url = {${url}}
+}`)
 })
 
 test('discovery never presents an untrusted reference as an executable link', () => {
