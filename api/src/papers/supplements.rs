@@ -274,6 +274,9 @@ pub(super) struct PaperMetadata {
     methods: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     msc: Vec<String>,
+    /// Direct GitHub links are subject to the site's reference policy. Replace
+    /// the indicated link on 400 reference_source_not_allowed. Retry the same
+    /// request later on 503 reference_source_unavailable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     references: Vec<PaperReference>,
 }
@@ -914,7 +917,7 @@ pub(super) async fn read(
     responses((status=200,description="Supplement saved, withdrawn or replayed. Recover by requestId after disconnection.",body=SupplementReceipt),
         (status=400,description="Invalid metadata or fixed source"),(status=404,description="Unknown or inaccessible original"),
         (status=409,description="doi_in_use or paper_supplement_conflict")))]
-// verus-boundary 5e912b1810a7533fd3621ef4bed9af73e4c19736f310c3405a3cfb16df0af9e7 Authenticates the writer and translates operation, next_version and registration into one conditional MongoDB head and search update.
+// verus-boundary 13ac6a3171e089065df3033b9ef1732192719c420c27514aa8097092aba187bd Authenticates the writer and translates operation, next_version and registration into one conditional MongoDB head and search update.
 pub(super) async fn write(
     State(a): State<App>,
     h: HeaderMap,
@@ -966,6 +969,12 @@ pub(super) async fn write(
     let existing = row.get_str("doi").ok();
     let registrant = row.get_str("registrant").ok() == Some(&target.slot);
     if let Some(m) = &mut input.metadata {
+        if let Err(e) = reference_sources::Check::new(&a)
+            .references(&m.references, "/metadata")
+            .await
+        {
+            return Ok(e.into_response());
+        }
         if m.doi.is_none() && !input.clear_doi {
             m.doi = prior
                 .and_then(|r| r.metadata.as_ref())

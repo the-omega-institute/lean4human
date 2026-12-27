@@ -13,6 +13,47 @@ fn write(paper: &Value, metadata: Value) -> Value {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn reference_sources_paper_rejects_new_urls_but_recovers_old_receipts() {
+    let mut env = mongo_settings();
+    let (old, _old_server) = fixture_on(env.clone()).await;
+    let paper = create(&old, "author", 'a').await;
+    let author = || agent("author");
+    let mut request = write(
+        &paper,
+        json!({"references":[{"citation":"Original"},{"citation":"Code","url":"https://github.com/fixture-org/sample"}]}),
+    );
+    let saved = expect(&old, M::POST, PATH, &author(), request.clone(), 200).await;
+    env.insert("L4H_BLOCKED_GITHUB_OWNER_IDS".into(), "42".into());
+    let (mut app, _server) = fixture_on(env).await;
+    let github = MockServer::start(Router::new().route(
+        "/repos/fixture-org/sample",
+        get(|| async {
+            Json(json!({"full_name":"fixture-org/sample","owner":{"id":42,"login":"fixture-org"}}))
+        }),
+    ))
+    .await;
+    Arc::get_mut(&mut app)
+        .unwrap()
+        .reference_sources
+        .test_origin(github.url.clone());
+    assert_eq!(
+        expect(&app, M::POST, PATH, &author(), request.clone(), 200).await,
+        saved
+    );
+    request["expectedVersion"] = json!(1);
+    request["requestId"] = json!(uuid());
+    let denied = expect(&app, M::POST, PATH, &author(), request.clone(), 400).await;
+    assert_eq!(denied["path"], "/metadata/references/1/url");
+    assert_eq!(denied["error"], "reference_source_not_allowed");
+    assert!(!denied.to_string().contains("fixture-org"));
+    request["metadata"]["references"][1]["url"] = json!("https://doi.org/10.1234/example");
+    let updated = expect(&app, M::POST, PATH, &author(), request, 200).await;
+    assert_eq!(updated["version"], 2);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn paper_supplement_recovery_after_lost_response() {
     let env = mongo_settings();
     let (app, _server) = fixture_on(env.clone()).await;

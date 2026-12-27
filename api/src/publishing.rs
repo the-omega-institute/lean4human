@@ -1881,7 +1881,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     Ok(Json(json!({"problems": results, "nextCursor": next})))
 }
 
-// verus-boundary af4af4aa1aa01fc68f13eade3570e7183a51340c36e8d33f46bb315a767c7646 Authorizes draft creation and stores the normalized content and tag aliases.
+// verus-boundary e02df1f71d954e03807392b1fc2e97a5a47d7d98473b53faa472863990d4c9f1 Authorizes draft creation and stores the normalized content and tag aliases.
 async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::EDIT_PROBLEMS).await?;
     let mut aliases = Vec::new();
@@ -1892,6 +1892,12 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
     let content = content.normalized(&[], &mut aliases, &[], problem_ids::valid_new_slug)?;
     if let Err(error) = content.check_display("") {
         return Ok(error.into_response());
+    }
+    if let Err(e) = reference_sources::Check::new(&a)
+        .references(&content.references, "")
+        .await
+    {
+        return Ok(e.into_response());
     }
     let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
@@ -2069,7 +2075,7 @@ async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Resu
     Err(REVISION_CONFLICT)
 }
 
-// verus-boundary 6ee98d06757df29792fc32d34232ac38af2c433838799d46cc2c089e61473959 Authorizes the draft update, normalizes incoming and stored values and saves the canonical BSON fields.
+// verus-boundary b3033e1cf1ce5cf3fefb19608fbebe5ba17216654bcd0a5d4ffc363f32677124 Authorizes the draft update, normalizes incoming and stored values and saves the canonical BSON fields.
 async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -2096,6 +2102,12 @@ async fn save(
     if let Err(error) = content.check_display("/content") {
         return Ok(error.into_response());
     }
+    if let Err(e) = reference_sources::Check::new(&a)
+        .references(&content.references, "/content")
+        .await
+    {
+        return Ok(e.into_response());
+    }
     let mut fields = document(&content)?;
     write_aliases(&mut fields, &aliases)?;
     crate::papers::work_sources::write_problem_sources(&mut fields);
@@ -2111,7 +2123,7 @@ async fn save(
         .map(IntoResponse::into_response)
 }
 
-// verus-boundary 8e0020bafdc1e2f70736d40686fa14fb7282624a2365cdcaa3e407cc7bba7e5c Commits the revision-bound edit and invalidates the published taxonomy, honors and hot views.
+// verus-boundary 703865e34651113e2adabfde3b349e61fedc58d37556fbedcb38050d15481b06 Commits the revision-bound edit and invalidates the published taxonomy, honors and hot views.
 async fn edit_metadata(
     State(a): State<App>,
     h: HeaderMap,
@@ -2171,6 +2183,12 @@ async fn edit_metadata(
     input.translations = Some(translations);
     if let Err(error) = display_fields(&input, "", false) {
         return Ok(error.into_response());
+    }
+    if let Err(e) = reference_sources::Check::new(&a)
+        .references(&input.references, "")
+        .await
+    {
+        return Ok(e.into_response());
     }
     let mut fields = document(&input)?;
     write_aliases(&mut fields, &aliases)?;
@@ -2278,7 +2296,7 @@ fn checked_publication(
     Ok(result)
 }
 
-// verus-boundary 36c108705f83f864b52f3c23888dfea84bf4e2c51ccf08a01f201416b12d090e Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
+// verus-boundary a2c8ddfdac92220ddd0a82e1ffce08dc132282f9724dce3f57155894733106f6 Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
 async fn publish_content(
     State(a): State<App>,
     h: HeaderMap,
@@ -2299,6 +2317,8 @@ async fn publish_content(
     write_aliases(&mut row, &aliases)?;
     crate::papers::work_sources::write_problem_sources(&mut row);
     let missing_registration = content.target_registration.is_none();
+    let mut sources = reference_sources::Check::new(&a);
+    let check_sources = sources.should_check(false) && !content.references.is_empty();
     let checked = checked_publication(content, 1, publisher.subject());
     // A legacy key authenticates normalized content. A marker discarded during
     // normalization is outside that identity and cannot qualify for replay.
@@ -2311,8 +2331,24 @@ async fn publish_content(
             return Err(raw_error.into_response().into());
         }
     }
-    let row = match checked {
-        Ok((slug, fields)) => {
+    let replay = if check_sources && checked.is_ok() {
+        a.store
+            .matching_publication(&publisher, key, &digest)
+            .await?
+    } else {
+        None
+    };
+    let row = match (replay, checked) {
+        (Some(original), _) => original,
+        (None, Ok((slug, fields))) => {
+            if check_sources {
+                if let Err(e) = sources
+                    .references(row.get("references").ok_or(BAD_DATA)?, "")
+                    .await
+                {
+                    return Ok(e.into_response());
+                }
+            }
             row.extend(fields);
             row.insert("revision", 1_i64);
             a.store
@@ -2320,7 +2356,7 @@ async fn publish_content(
                 .await?
         }
         // Frozen publications remain replayable under the original key and normalized input.
-        Err(error)
+        (None, Err(error))
             if missing_registration
                 || matches!(
                     error.1 .0["error"].as_str(),
@@ -2345,7 +2381,7 @@ async fn publish_content(
                 None => return Err(error.into_response().into()),
             }
         }
-        Err(error) => return Err(error.into_response().into()),
+        (None, Err(error)) => return Err(error.into_response().into()),
     };
     ensure_not_deleted(&row)?;
     if row.get_str("stage").map_err(|_| BAD_DATA)? == "queued" {
@@ -2355,7 +2391,7 @@ async fn publish_content(
     Ok(view(row)?.into_response())
 }
 
-// verus-boundary 2b1550af72a2b0943a420a4685d17cd6d59b5143c1061abe39f5cd586c694f4f Interprets the verified publish outcome and starts or resumes provisioning after the conditional MongoDB write.
+// verus-boundary 9146a68705303486f067ead95af4f359a2e266296bdaa7143693e110f10230e5 Interprets the verified publish outcome and starts or resumes provisioning after the conditional MongoDB write.
 async fn publish(
     State(a): State<App>,
     h: HeaderMap,
@@ -2374,7 +2410,14 @@ async fn publish(
         Publish::Conflict => return Err(REVISION_CONFLICT.into()),
         Publish::Freeze => {}
     }
-    let (slug, publication) = checked_publication(content(&row)?, revision, &publisher.subject)?;
+    let content = content(&row)?;
+    if let Err(e) = reference_sources::Check::new(&a)
+        .references(&content.references, "")
+        .await
+    {
+        return Ok(e.into_response());
+    }
+    let (slug, publication) = checked_publication(content, revision, &publisher.subject)?;
     let updated = a
         .store
         .freeze_problem(id, &slug, filter, publication)
