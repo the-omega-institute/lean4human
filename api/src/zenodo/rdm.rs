@@ -157,7 +157,18 @@ pub(super) use http::download;
 pub(crate) mod metadata;
 use crate::auth_policy as policy;
 const CAP: usize = 2 * 1024 * 1024;
-const STEPS: [&str; 7] = [
+const PDF_NAME: &str = "paper.pdf";
+const SOURCE_NAME: &str = "source.zip";
+const STEPS: [&str; 5] = ["create", "init", "put_pdf", "commit_pdf", "publish"];
+const REVISION: [&str; 6] = [
+    "new_version",
+    "update",
+    "init",
+    "put_pdf",
+    "commit_pdf",
+    "publish",
+];
+const LEGACY_STEPS: [&str; 7] = [
     "create",
     "init",
     "put_pdf",
@@ -166,17 +177,43 @@ const STEPS: [&str; 7] = [
     "commit_source",
     "publish",
 ];
-const KIND: &str = "lean4human.rdm-joint.v1";
-const REVISION: [&str; 8] = [
+const LEGACY_REVISION: [&str; 8] = [
     "new_version",
     "update",
-    STEPS[1],
-    STEPS[2],
-    STEPS[3],
-    STEPS[4],
-    STEPS[5],
-    STEPS[6],
+    "init",
+    "put_pdf",
+    "commit_pdf",
+    "put_source",
+    "commit_source",
+    "publish",
 ];
+const LEGACY_KIND: &str = "lean4human.rdm-joint.v1";
+const KIND: &str = "lean4human.rdm-joint.v2";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Files {
+    Pdf,
+    Legacy,
+}
+
+impl Files {
+    // verus-boundary 946d1715612fc8a687040a4e6a7e947834f758e1d6c35484760ba99b997d21c1 Decode the persisted format before inspecting the remote file list.
+    pub(super) fn for_job(job: &Value) -> Result<Self> {
+        match job["kind"].as_str() {
+            Some(KIND) => Ok(Self::Pdf),
+            Some(LEGACY_KIND) => Ok(Self::Legacy),
+            _ => Err(Error::Conflict("unknown deposit journal format")),
+        }
+    }
+
+    // verus-boundary 41053da7cf2417347e7dfbdcb0e8306ab3a8fa0da955833930dced71769f3fb4 Map the persisted protocol format to its file descriptors and fixed registry names.
+    pub(super) fn entries(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Pdf => &[("pdf", PDF_NAME)],
+            Self::Legacy => &[("pdf", PDF_NAME), ("source", SOURCE_NAME)],
+        }
+    }
+}
 
 // verus-boundary 7b4704d9209fc46cbc65d8ed7156932fb95aaa8716774d3fa15b3aabfe9dfb06 Validate the inherited draft before replacing its metadata with this revision.
 fn inherited(r: &Value, w: &Value, id: u64, owner: u64) -> bool {
@@ -207,13 +244,12 @@ pub(super) struct Access<'a> {
 /// The caller owns version-specific consent, OAuth account binding, exclusion,
 /// subsequent public record and artifact verification.
 /// A published DOI is obtained only from the original, published RDM record.
-// verus-boundary b1f773ec7fc0eb7a968d7f0d0200894d4718d7addb3a397927656b4f0875aad3 Construct the blocking fixed-origin client for one OAuth grant and pass the host checkpoint adapter to run.
+// verus-boundary 41229e4ec94e79a1c7d21db65184f8a2438b29b62810bfd1bdc02c2116fbe420 Construct the blocking fixed-origin client for one OAuth grant and pass the host checkpoint adapter to run.
 pub fn deposit(
     access: Access<'_>,
     uploader: &str,
     work: &Value,
     pdf: &Original,
-    source: &Original,
     ledger: &mut dyn Checkpoints,
     recheck: &dyn Fn(bool) -> Result<()>,
 ) -> Result<String> {
@@ -221,7 +257,6 @@ pub fn deposit(
         uploader,
         work,
         pdf,
-        source,
         ledger,
         recheck,
         &mut http::Client::new(access.token, access.origin)?,
@@ -265,20 +300,16 @@ fn verify_file(http: &mut dyn Transport, path: &str, file: &Original) -> Result<
     Ok(())
 }
 
-// verus-boundary 47939c1251c4f5044f5c1123019da11a8e05b03c46738e14b896d3417f34864d Compare RDM file entries, wire statuses and completed sizes to the bound descriptors.
-fn files_match(list: &Value, status: &str, files: &[(&str, &Original); 2]) -> bool {
+// verus-boundary 7a354184a1948ea7e37a33bb710340d7949ebae69a79d625b0baca58f3b984d4 Compare RDM file entries, wire statuses and completed sizes to the bound descriptors.
+fn pdf_matches(list: &Value, status: &str, pdf: &Original) -> bool {
     let Some(entries) = list["entries"].as_array() else {
         return false;
     };
     list["enabled"] == true
-        && entries.len() == 2
-        && files.iter().all(|(name, file)| {
-            entries.iter().any(|item| {
-                item["key"] == *name
-                    && item["status"] == status
-                    && (status == "pending" || item["size"].as_f64() == Some(file.size as f64))
-            })
-        })
+        && policy::zenodo_file_count(entries.len(), false)
+        && entries[0]["key"] == PDF_NAME
+        && entries[0]["status"] == status
+        && (status == "pending" || entries[0]["size"].as_f64() == Some(pdf.size as f64))
 }
 
 // verus-boundary b812467bbe501f2abb89d832f906cc3b31787830bafe47387d80be120fa42189 GET only the original record, verify its RDM publication fields and extract the version DOI.
@@ -302,12 +333,11 @@ fn published(
     Ok(doi.to_owned())
 }
 
-// verus-boundary 2868ec255bbdeb4920920a752aad49152ff7ff7642dc6b3c1ef6786adbe527a5 Decode durable checkpoints, apply zenodo_may_write, open the stream and recheck authorization before recording each RDM mutation.
+// verus-boundary b8dcb1766a38a98c7e530d809280cce8d414777c14ccd232eb4e8cd1b28f7fad Decode durable checkpoints, apply zenodo_may_write, open the stream and recheck authorization before recording each RDM mutation.
 fn run(
     uploader: &str,
     work: &Value,
     pdf: &Original,
-    source: &Original,
     ledger: &mut dyn Checkpoints,
     recheck: &dyn Fn(bool) -> Result<()>,
     http: &mut dyn Transport,
@@ -315,12 +345,10 @@ fn run(
     let platform_id = decimal(uploader).ok_or(Error::Invalid("invalid platform uploader"))?;
     let edition = identity(work)?;
     let key = key_for(&edition);
-    for (k, file) in [("pdf", pdf), ("source", source)] {
-        ensure(
-            edition[k]["bytes"] == file.size && edition[k]["sha256"] == file.sha256,
-            "original file differs",
-        )?;
-    }
+    ensure(
+        edition["pdf"]["bytes"] == pdf.size && edition["pdf"]["sha256"] == pdf.sha256,
+        "original PDF differs",
+    )?;
     let expected = metadata::draft(work, &key)?;
     let binding = digest(&json!({"work":work,"draft":expected,"uploader":uploader}));
     let mut missing_publisher = None;
@@ -344,7 +372,6 @@ fn run(
                 }
             }
             if job["key"] != key
-                || job["kind"] != KIND
                 || job["identity"] != edition
                 || (job["binding"] != binding && missing_publisher.is_none())
             {
@@ -362,7 +389,13 @@ fn run(
         }
     };
     let revision = work["current_version"] != 1;
-    let plan: &[&str] = if revision { &REVISION } else { &STEPS };
+    let format = Files::for_job(&job)?;
+    let pdf_plan: &[&str] = if revision { &REVISION } else { &STEPS };
+    let mut plan: &[&str] = match (format, revision) {
+        (Files::Legacy, true) => &LEGACY_REVISION,
+        (Files::Legacy, false) => &LEGACY_STEPS,
+        (Files::Pdf, _) => pdf_plan,
+    };
     let cursor = job["cursor"]
         .as_u64()
         .filter(|n| *n <= plan.len() as u64)
@@ -381,11 +414,24 @@ fn run(
         "inconsistent operation history",
     )?;
     let unresolved = job["phase"] == "uncertain";
+    if format == Files::Legacy {
+        let init = if revision { 2 } else { 1 };
+        let sent_publish = unresolved && cursor + 1 == plan.len();
+        if policy::zenodo_switch_to_pdf(cursor, init, job["phase"] == "prepared") {
+            // The confirmed prefix is identical. Commit the transition under the
+            // original journal revision before another worker can request init.
+            job["kind"] = json!(KIND);
+            ledger.save(&job)?;
+            plan = pdf_plan;
+        } else if !sent_publish && cursor != plan.len() {
+            return Err(Error::Uncertain(
+                "legacy draft may contain source files; retain original operation",
+            ));
+        }
+    }
     if unresolved && cursor + 1 != plan.len() {
         let step = plan[cursor];
-        if !matches!(step, "put_pdf" | "put_source")
-            || !hex(text(&job["steps"][step]["response_sha256"]), 64)
-        {
+        if step != "put_pdf" || !hex(text(&job["steps"][step]["response_sha256"]), 64) {
             return Err(Error::Uncertain("original draft operation is unresolved"));
         }
     }
@@ -423,12 +469,10 @@ fn run(
             "unchanged rejected publication",
         )?;
     }
-    let files = [("paper.pdf", pdf), ("source.zip", source)];
-    let init = json!([{"key":"paper.pdf"},{"key":"source.zip"}]).to_string();
+    let init = json!([{"key":PDF_NAME}]).to_string();
     let metadata = expected.to_string();
     for (i, step) in plan.iter().enumerate().skip(cursor) {
         let step = *step;
-        let file_step = i.saturating_sub(usize::from(revision));
         let draft = format!("/{id}/draft");
         if i == cursor && i > 0 && step != "publish" {
             let saved = read(http, &draft)?;
@@ -447,12 +491,10 @@ fn run(
             }
             let list = read(http, &format!("{draft}/files"))?;
             ensure(
-                files_match(&list, "completed", &files),
-                "draft must contain exactly both completed files",
+                pdf_matches(&list, "completed", pdf),
+                "draft must contain exactly one completed PDF",
             )?;
-            for (name, file) in files {
-                verify_file(http, &format!("{draft}/files/{name}/content"), file)?;
-            }
+            verify_file(http, &format!("{draft}/files/{PDF_NAME}/content"), pdf)?;
             let mut saved = read(http, &draft)?;
             if let Some(old) = &missing_publisher {
                 let update = digest(&json!(["PUT", draft, sha(metadata.as_bytes())]));
@@ -480,26 +522,22 @@ fn run(
             verify_record(work, &saved, &expected, id, platform_id, false)?;
         }
         let mut upload = None;
-        let (method, path, body): (&str, String, &[u8]) = match file_step {
-            0 if step == "new_version" => (
+        let (method, path, body): (&str, String, &[u8]) = match step {
+            "new_version" => (
                 "POST",
                 format!("/{}/versions", text(&work["previous_record"])),
                 &[],
             ),
-            0 if step == "update" => ("PUT", draft, metadata.as_bytes()),
-            0 => ("POST", String::new(), metadata.as_bytes()),
-            1 => ("POST", format!("{draft}/files"), init.as_bytes()),
-            2 | 4 => {
-                let (name, file) = files[(file_step - 2) / 2];
-                upload = Some(file);
-                ("PUT", format!("{draft}/files/{name}/content"), &[])
+            "update" => ("PUT", draft, metadata.as_bytes()),
+            "create" => ("POST", String::new(), metadata.as_bytes()),
+            "init" => ("POST", format!("{draft}/files"), init.as_bytes()),
+            "put_pdf" => {
+                upload = Some(pdf);
+                ("PUT", format!("{draft}/files/{PDF_NAME}/content"), &[])
             }
-            3 | 5 => (
-                "POST",
-                format!("{draft}/files/{}/commit", files[(file_step - 3) / 2].0),
-                &[],
-            ),
-            _ => ("POST", format!("{draft}/actions/publish"), &[]),
+            "commit_pdf" => ("POST", format!("{draft}/files/{PDF_NAME}/commit"), &[]),
+            "publish" => ("POST", format!("{draft}/actions/publish"), &[]),
+            _ => return Err(Error::Conflict("invalid PDF publication step")),
         };
         let hash = upload.map_or_else(|| sha(body), |f| f.sha256.clone());
         let request_id = digest(&json!([method, path, hash]));
@@ -575,11 +613,9 @@ fn run(
             }
             break;
         }
-        let valid = match file_step {
-            0 if step == "update" => {
-                verify_record(work, &r, &expected, id, platform_id, false).is_ok()
-            }
-            0 => {
+        let valid = match step {
+            "update" => verify_record(work, &r, &expected, id, platform_id, false).is_ok(),
+            "create" | "new_version" => {
                 id = number(&r).map_err(|_| Error::Uncertain("draft id unknown"))?;
                 job["deposit_id"] = json!(id);
                 if revision {
@@ -588,17 +624,14 @@ fn run(
                     verify_record(work, &r, &expected, id, platform_id, false).is_ok()
                 }
             }
-            1 => files_match(&r, "pending", &files),
-            _ => {
-                let (name, file) = files[(file_step - 2) / 2];
-                policy::zenodo_file_receipt(
-                    r["key"] == name,
-                    file_step % 2 == 0,
-                    r["status"] == "pending",
-                    r["status"] == "completed",
-                    r["size"].as_f64() == Some(file.size as f64),
-                )
-            }
+            "init" => pdf_matches(&r, "pending", pdf),
+            _ => policy::zenodo_file_receipt(
+                r["key"] == PDF_NAME,
+                step == "put_pdf",
+                r["status"] == "pending",
+                r["status"] == "completed",
+                r["size"].as_f64() == Some(pdf.size as f64),
+            ),
         };
         if !valid {
             ledger
