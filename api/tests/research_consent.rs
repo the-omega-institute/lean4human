@@ -1,0 +1,168 @@
+use crate::auth::tests::{browser, defaults, mongo_fixture, settings};
+use crate::test_http::{call, expect};
+use crate::{auth, App, Application};
+use axum::http::{HeaderMap, Method};
+use serde_json::{json, Value};
+
+const PATH: &str = "/api/v1/account/research-consent";
+const SUBJECT: &str = "x-chrono-expected-subject";
+
+fn account(app: &App, subject: &str) -> HeaderMap {
+    let mut headers = browser(app, subject, None);
+    headers.insert(SUBJECT, subject.parse().unwrap());
+    headers
+}
+
+fn input(revision: i64, scopes: Value) -> Value {
+    json!({"revision":revision,"scopes":scopes,"termsVersion":"2026-12-28.1","termsDigest":auth::sha256(include_str!("../src/research-agreement.json"))})
+}
+
+#[tokio::test]
+async fn browser_only_and_no_cross_site_or_cross_account_consent() {
+    let app = Application::new(defaults(), &settings()).await.unwrap();
+    let good = input(0, json!(["research"]));
+    let mut h = account(&app, "alice");
+    expect(
+        &app,
+        Method::PUT,
+        PATH,
+        &HeaderMap::new(),
+        good.clone(),
+        401,
+    )
+    .await;
+    for missing in ["origin", SUBJECT] {
+        let mut wrong = h.clone();
+        wrong.remove(missing);
+        expect(
+            &app,
+            Method::PUT,
+            PATH,
+            &wrong,
+            good.clone(),
+            if missing == SUBJECT { 409 } else { 403 },
+        )
+        .await;
+    }
+    for method in [Method::GET, Method::PUT] {
+        let mut wrong = h.clone();
+        wrong.insert(SUBJECT, "mallory".parse().unwrap());
+        expect(&app, method.clone(), PATH, &wrong, good.clone(), 409).await;
+        let mut foreign = h.clone();
+        foreign.insert("origin", "https://foreign.test".parse().unwrap());
+        expect(&app, method, PATH, &foreign, good.clone(), 403).await;
+    }
+    h.insert(auth::IDENTITY_HEADER, "token".parse().unwrap());
+    expect(&app, Method::PUT, PATH, &h, good, 401).await;
+    let proxy = expect(
+        &app,
+        Method::GET,
+        "/api/nyxid/openapi.json",
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        proxy["paths"][PATH]["get"]["operationId"],
+        "readResearchConsent"
+    );
+    assert!(proxy["paths"][PATH].get("put").is_none());
+}
+
+#[tokio::test]
+async fn no_implied_extra_scopes_or_stale_terms() {
+    let app = Application::new(defaults(), &settings()).await.unwrap();
+    let h = account(&app, "alice");
+    for (key, value, code) in [
+        ("revision", json!(-1), 400),
+        ("scopes", json!(["inventory"]), 400),
+        ("scopes", json!(["research", "research"]), 400),
+        ("scopes", json!(["research", "joint"]), 400),
+        ("scopes", json!(["research", "zenodo"]), 400),
+        ("scopes", json!(["research", "other"]), 422),
+        ("termsVersion", json!("draft"), 409),
+        ("termsDigest", json!("other"), 409),
+        ("account", json!("mallory"), 422),
+    ] {
+        let mut bad = input(0, json!(["research"]));
+        bad[key] = value;
+        expect(&app, Method::PUT, PATH, &h, bad, code).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn two_devices_replay_withdraw_race_and_restart() {
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let peer = Application::new(defaults(), &env).await.unwrap();
+    let h = account(&app, "alice");
+    let key = auth::account_key("https://issuer.test", "alice");
+    let (_, headers, empty) = call(&app, Method::GET, PATH, h.clone(), Value::Null).await;
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(empty["revision"], 0);
+    assert_eq!(empty["scopes"], json!([]));
+    let grant = input(0, json!(["research", "inventory"]));
+    let first = expect(&app, Method::PUT, PATH, &h, grant.clone(), 200).await;
+    assert_eq!(first["revision"], 1);
+    assert_eq!(
+        expect(&peer, Method::PUT, PATH, &h, grant.clone(), 200).await,
+        first
+    );
+    assert_eq!(
+        expect(&peer, Method::GET, PATH, &h, Value::Null, 200).await,
+        first
+    );
+    assert_eq!(
+        expect(
+            &peer,
+            Method::GET,
+            PATH,
+            &account(&peer, "bob"),
+            Value::Null,
+            200
+        )
+        .await,
+        empty
+    );
+    assert!(!super::archive_authorized(&peer, &key, 1).await.unwrap());
+    for _ in 0..2 {
+        let mut row = mongodb::bson::Document::new();
+        super::inventory_basis(&peer, &key, Some(1), &mut row)
+            .await
+            .unwrap();
+        assert_eq!(row.get_i64("researchConsentRevision").unwrap(), 1);
+    }
+    let withdraw = input(1, json!([]));
+    let (a, b) = tokio::join!(
+        expect(&app, Method::PUT, PATH, &h, withdraw.clone(), 200),
+        expect(&peer, Method::PUT, PATH, &h, withdraw.clone(), 200)
+    );
+    assert_eq!(a, b);
+    assert_eq!(a["history"].as_array().unwrap().len(), 2);
+    assert_eq!(a["scopes"], json!([]));
+    assert_eq!(super::current_revision(&peer, &key).await.unwrap(), 2);
+    expect(&peer, Method::PUT, PATH, &h, grant, 409).await;
+    let restarted = Application::new(defaults(), &env).await.unwrap();
+    assert_eq!(
+        expect(&restarted, Method::GET, PATH, &h, Value::Null, 200).await,
+        a
+    );
+    let mut row = mongodb::bson::Document::new();
+    assert!(super::inventory_basis(&peer, &key, Some(1), &mut row)
+        .await
+        .is_err());
+    super::inventory_basis(&peer, &key, None, &mut row)
+        .await
+        .unwrap();
+    assert_eq!(row.get_str("licenseBasis").unwrap(), "single");
+    let allowed = input(
+        2,
+        json!(["research", "paper", "joint", "identity", "transfer", "github", "zenodo"]),
+    );
+    expect(&peer, Method::PUT, PATH, &h, allowed, 200).await;
+    assert!(!super::archive_authorized(&peer, &key, 1).await.unwrap());
+    assert!(super::archive_authorized(&peer, &key, 3).await.unwrap());
+    db.drop().await.unwrap();
+}

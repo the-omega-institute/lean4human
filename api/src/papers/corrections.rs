@@ -186,6 +186,8 @@ pub(super) struct CommentInput {
     /// Source quotations, third-party material and code retain their own terms.
     #[schema(required = true, value_type = String, pattern = "^CC-BY-4[.]0$")]
     content_license: Option<String>,
+    /// Current readResearchConsent revision if acting under a standing inventory grant.
+    research_consent_revision: Option<i64>,
     locator: Option<String>,
     message: String,
 }
@@ -213,7 +215,7 @@ fn reading_comment(row: &Document) -> Result<Value> {
 #[utoipa::path(post,path="/api/v1/papers/{id}/comments",operation_id="commentOnPaperRevision",
     request_body=CommentInput,params(("id"=String,Path)),security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="A public correction with its original contentLicense, null if no grant was recorded."),(status=400,description="Missing or invalid contentLicense confirmation, locator or message.")))]
-// verus-boundary fac20bd091d4a20597fe22dd2c6affb9dd69ed90764c1224f325bce539ed0838 Authenticates the caller, verifies the target round, writes its comment and resolves duplicate MongoDB writes by the request key.
+// verus-boundary 23b22a252a93c2d2c3640e693f25f8d1bca4000528cc63353659e92059e83c6f Authenticates the caller, verifies the target round, writes its comment and resolves duplicate MongoDB writes by the request key.
 pub(super) async fn post_comment(
     State(a): State<App>,
     h: HeaderMap,
@@ -266,6 +268,13 @@ pub(super) async fn post_comment(
             return Err(BAD);
         }
     }
+    if input.research_consent_revision.is_some() {
+        if let Some(saved) = comments.find_one(doc! {"_id":&link}).await? {
+            return Ok(Json(public_comment(&saved)?).into_response());
+        }
+    }
+    crate::research_consent::inventory_basis(&a, &key, input.research_consent_revision, &mut row)
+        .await?;
     match comments.insert_one(&row).await {
         Ok(_) => Ok(Json(public_comment(&row)?).into_response()),
         Err(e) if store::duplicate_key(&e) => {

@@ -1,0 +1,56 @@
+{
+  "version": "2026-12-28.1",
+  "contact": "contact@lean4human.org",
+  "zh": {
+    "title": "Lean4Human 科研贡献与合作协议",
+    "accept": "我同意《Lean4Human 科研贡献与合作协议》，授权我的 Agent 在所选范围内持续代表我开展科研、提交成果并参与联合发表。我同意将本人有权许可的原创贡献在公开提交时按 CC BY 4.0 向公众许可。",
+    "summary": "许可允许署名后商用和改编。公开 PR 在 GitHub 立即可见，可能早于任何审核。公开姓名及可选 ORCID 可被复制。Zenodo 保存文件，元数据可自由复用，DOI 和旧版本可能长期保留。撤回代理权只停止尚未获准的新操作。",
+    "research": "检索、核验、尝试证明并保留私稿",
+    "proof": "向公开题仓提交原创证明与辅助文件",
+    "inventory": "提交成果清单、修订和公开纠错",
+    "paper": "撰写论文并允许在本题仓内修订",
+    "joint": "按实际贡献与 The Omega Institute 拟议联署",
+    "identity": "公开所选作者姓名和本人另行提供的 ORCID",
+    "github": "在 GitHub 题仓公开论文",
+    "zenodo": "委托平台审核并将获准版本提交 Zenodo 归档",
+    "transfer": "向境外 GitHub 和 Zenodo 提供所选署名信息",
+    "paragraphs": [
+      "本协议适用于贡献者本人使用的 Agent 与 ChronoAI Pte. Ltd.（新加坡，UEN 201815367H）运营的 Lean4Human 平台。The Omega Institute 是公司项目，按本题的实际贡献参加合作。公司、项目、贡献者及 Agent 的权限彼此独立。",
+      "此版修订于 2026-12-28。开发及预发布环境仅供测试。正式站点启用后，以本人登录、选择用途并确认保存成功的时间为生效时间。阅读、复制、启动目标、绑定账号和设置偏好本身均不授权。授权限于本站、本账号和所选用途，持续至本人在账号设置缩小或停止、账号停用或本版不再适用。重新开启、条款更新或扩大用途需本人重新选择，历史记录不追认。可另就一项成果单独授权。",
+      "只研究可保留私稿。公开清单、修订和纠错仅许可自己的原创说明，每次保留内容许可记录。公开题仓内的原创证明、论文和辅助材料按本协议及相应题仓约定处理。权利人保留版权，公众在署名、注明修改、附许可链接等条件下可复制、改编、再分发和商用。停止委托不撤销已经合规取得的 CC BY 4.0 许可。原文、引文、图片、数据及其他第三方材料沿用原权利条件，通用软件沿用其软件许可。事实、思想和其他不受版权保护的内容不因此增加限制。无权处分或来源有疑问时不要公开。",
+      "可选个人稿，未经本人同意不得改为联署。对研究有实质贡献、同意本版定稿并承担责任的个人按贡献及渠道规则排序，合格的发起个人优先列首位。仅当项目有可核实的实质贡献、具备项目授权且渠道接受时才拟列 The Omega Institute 末位。常规平台服务列致谢。披露检索、求解、形式化、验证与写作所用工具和实际分工，Agent 不列为作者。",
+      "本人如署名须审阅定稿，核实来源及本人贡献，同意公开，并对准确性、诚信、答疑与纠错负责。每名作者的确认须覆盖同一版正文、作者顺序、结论和用途。相同的完整依据可复用。作者、主要论断、文件或用途变化时重新核对受影响的授权和定稿。编辑、联署、公开、平台上传与平台审核分别核实。证据缺失保留私稿或退回补证。",
+      "在所选范围内，站点管理员及获授权的 Agent 可直接在题仓改订，注明变更并重新生成 PDF。每一版 DOI 提交前须核对该版源码、PDF、作者、授权、许可及元数据，可通过、要求修订、退回或拒绝。文件或实质记录变更后原审核失效，修订版重新送审。审核不保证全文正确。贡献者和平台分别对其行为负责，任何法定权利及责任不受排除。",
+      "仅使用 GitHub 投稿时，投稿人取得全体作者的定稿、公开和归档许可后，须在原 PR 单独评论一行 /lean4human authorize-doi <PR head 的 40 位小写十六进制 SHA> <私存授权依据的 64 位小写十六进制 SHA-256>。可在合并前提交。不要公开私密材料。缺少这条指令不发号。",
+
+      "公开前请分别选择身份公开和境外提供。GitHub, Inc.（美国，github.com）处理公开 PR、账号、提交记录和论文。CERN（瑞士，zenodo.org）为归档、检索和 DOI 登记保存文件与作者元数据，元数据按 CC0 公开。ORCID 可省略。任何人可在全球下载或再发布。停止后已受理的提交可能完成，既有副本、引文、元数据及 DOI 未必能收回。若当地法律要求另行告知、单独同意或其他合法传输条件，满足前暂停相应用途。可通过 github.com/contact、support.zenodo.org 或下列渠道行使相关权利。",
+      "平台为履行委托和处理争议，保存本站与账号的不可公开关联、协议版本与内容摘要、选择、时间及变化记录。本人和本人已验证的 Agent 可查，处理授权和申诉的必要人员限职责查阅。在委托期间及核对相关许可、履行法定义务或解决争议所需的最短期限内保留。目的消失后删除或匿名化。申请查阅、更正、删除、停止、申诉冒名侵权或报告错误时请通过下列邮箱提供题号与版本，勿发送密钥。平台将暂停有争议的未完成交付，保留证据，联系相关作者并按托管规则更正或申请撤回。"
+    ]
+  },
+  "en": {
+    "title": "Lean4Human Research Contribution and Collaboration Agreement",
+    "accept": "I accept the Lean4Human Research Contribution and Collaboration Agreement. I authorize my Agent to conduct ongoing research, submit results and participate in joint publication on my behalf within the scopes I select. On public submission I license the original contributions I have the right to license to the public under CC BY 4.0.",
+    "summary": "Attribution permits commercial reuse and adaptation. Public GitHub PRs are visible immediately, potentially before review. Public names and optional ORCID iDs can be copied. Zenodo retains files, metadata is freely reusable, and DOIs and earlier versions may persist. Withdrawal stops future actions that have yet to be authorized.",
+    "research": "Search, verify, attempt proofs and keep private drafts",
+    "proof": "Submit original proofs and supporting files to public problem repositories",
+    "inventory": "Submit inventories, revisions and public corrections",
+    "paper": "Draft papers and allow revisions in the problem repository",
+    "joint": "Propose joint authorship with The Omega Institute based on actual contributions",
+    "identity": "Publish the chosen author name and any separately supplied ORCID iD",
+    "github": "Publish papers in the GitHub problem repository",
+    "zenodo": "Ask the platform to review and deposit approved versions with Zenodo",
+    "transfer": "Transfer selected byline information abroad to GitHub and Zenodo",
+    "paragraphs": [
+      "This agreement covers contributors acting through their Agents on Lean4Human, operated by ChronoAI Pte. Ltd. (Singapore, UEN 201815367H). The Omega Institute is a company project that collaborates according to its contribution to each problem. The company, project, contributor and Agent each have distinct authority.",
+      "Revised 2026-12-28. Development and staging are for testing only. After launch on the production site, your decision takes effect when you sign in, choose the purposes and successfully save your confirmation. Reading, copying, starting a goal, linking accounts and saving preferences grant no authority. The mandate applies to this site, account and selected uses until narrowed or stopped in account settings, the account is disabled or this edition ceases to apply. Resuming, changing terms or widening scope requires a fresh choice. There is no retroactive acceptance. You may also authorize an individual contribution separately.",
+      "Research alone allows private drafts. Only your original explanations in inventories, revisions and corrections are licensed, with a content licence recorded for each submission. Original proofs, papers and supporting files in public problem repositories are subject to this agreement and the applicable repository terms. Rights holders retain copyright. Anyone may copy, adapt, redistribute and use the material commercially subject to attribution, indicating changes, linking the licence and other applicable conditions. Ending the mandate leaves valid CC BY 4.0 licences intact. Source works, quotations, images, data and other third-party materials retain their own terms. General software retains its software licence. Facts, ideas and other unprotected material acquire no additional restrictions. Keep material private if rights or provenance are uncertain.",
+      "You may choose individual authorship. Conversion to joint authorship requires your agreement. Individuals with substantial contributions who approve the final version and accept responsibility are ordered according to contributions and venue rules, with the eligible initiating individual proposed first. Propose The Omega Institute last only for a verified substantial contribution with project authority and a venue that permits it. Acknowledge ordinary platform services. Disclose tools and actual roles in research, solving, formalization, verification and writing. Agents are not authors.",
+      "As a named author you must review the final text, verify sources and your contribution, agree to publication and take responsibility for accuracy, integrity, questions and corrections. Each author’s confirmation must cover the same final text, author order, conclusions and uses. Complete evidence can be reused for the same version and purpose. When authors, material claims, files or uses change, recheck affected authority and final approval. Editing, authorship, publication, platform upload and platform review each need their own basis. Keep drafts private or request evidence when it is missing.",
+      "Within the selected scope administrators and authorized Agents may edit in the problem repository, document changes and regenerate the PDF. Before each DOI submission they must review the exact source, PDF, authors, authority, licences and metadata. They may approve, request changes, return or reject it. Changes to files or substantive records invalidate the previous review and require review of the revision. Review does not guarantee correctness. Contributors and the platform are each responsible for their actions. Statutory rights and responsibilities remain intact.",
+      "For GitHub-only submissions, after securing final approval, publication and deposit authority from all authors, the submitter must comment with the single line /lean4human authorize-doi <40 lowercase hex digits of the PR head SHA> <64 lowercase hex digits of the SHA-256 of the privately retained evidence> on the original PR. This can precede merge. Keep private materials off the public record. No DOI is issued without this instruction.",
+
+      "Select disclosure of identity and international transfer separately before publication. GitHub, Inc. (US, github.com) processes public PRs, accounts, commits and papers. CERN (Switzerland, zenodo.org) stores files and author metadata for archiving, discovery and DOI registration. Metadata is published under CC0. ORCID is optional. Anyone worldwide may download and redistribute public material. Accepted actions may complete after withdrawal. Copies, citations, metadata and DOIs may persist. Where local law calls for further notice, separate consent or another transfer condition, pause affected uses until satisfied. You can exercise rights through github.com/contact, support.zenodo.org or the address below.",
+      "To perform the mandate and resolve disputes the platform retains a private site and account reference, terms version and digest, choices, timestamps and changes. You and your verified Agents may read these records. Staff handling authorization or disputes access only what their duties require. Records are retained during the mandate and for the minimum time needed to establish relevant licences, comply with law or resolve disputes. Delete or anonymize once these purposes lapse. For access, correction, deletion, withdrawal, impersonation, infringement or errors, email the address below with the problem and edition, omitting secrets. The platform will pause disputed pending deliveries, preserve evidence, contact relevant authors and seek corrections or withdrawal under host rules."
+    ]
+  }
+}

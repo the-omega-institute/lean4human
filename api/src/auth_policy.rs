@@ -1082,3 +1082,52 @@ pub fn paper_completion(
 ) -> bool {
     completed && push && main && same_repository && valid_commit
 }
+
+/// Reject impossible choices without silently adding permission.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!duplicate && (empty || research)
+        && (!joint || paper)
+        && (!github || (identity && transfer && paper))
+        && (!zenodo || (github && joint))),
+))]
+pub(crate) fn consent_scopes(
+    empty: bool,
+    duplicate: bool,
+    research: bool,
+    paper: bool,
+    joint: bool,
+    identity: bool,
+    transfer: bool,
+    github: bool,
+    zenodo: bool,
+) -> bool {
+    !duplicate
+        && (empty || research)
+        && (!joint || paper)
+        && (!github || (identity && transfer && paper))
+        && (!zenodo || (github && joint))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (terms_match && in_scope && 0 < revision && current == revision),
+))]
+pub(crate) fn consent_authorizes(
+    current: i64,
+    revision: i64,
+    terms_match: bool,
+    in_scope: bool,
+) -> bool {
+    terms_match && in_scope && revision > 0 && current == revision
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (terms_match && current == proposed && choice_matches),
+))]
+pub(crate) fn consent_replay(
+    current: i64,
+    proposed: i64,
+    terms_match: bool,
+    choice_matches: bool,
+) -> bool {
+    current == proposed && terms_match && choice_matches
+}
