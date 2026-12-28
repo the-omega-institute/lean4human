@@ -72,7 +72,7 @@ impl super::Storage {
     }
 
     // This confirms metadata only. The callback still checks SHA-256 and the PDF or ZIP structure.
-    // verus-boundary e000ae79ab5e4ddfa40a2778b447d95ce5878a31ae9041b4424e42cd4279236e Look up this site's exact immutable object and reconcile usage after a lost completion receipt.
+    // verus-boundary e000ae79ab5e4ddfa40a2778b447d95ce5878a31ae9041b4424e42cd4279236e Look up this site's exact immutable object without mutating its bucket.
     pub(crate) async fn solution_exists(
         &self,
         http: &reqwest::Client,
@@ -118,7 +118,7 @@ impl super::Storage {
 }
 
 impl Storage {
-    // verus-boundary 9a5b1d08facd6d65ada5e0249a5e4920d31fb0dc8cade0e38e4db806b2a52691 Check the current listing before deciding whether the lost receipt requires a usage recount or a fresh create.
+    // verus-boundary 8ffbc23a24eb354af82df5135265bb9ff5ab89d85c8ae39fafdf7f6d31927f45 Decode the exact object listing through confirmed_url before a verified read.
     async fn reconcile<F: Future<Output = reqwest::Result<reqwest::Response>>>(
         &self,
         http: &reqwest::Client,
@@ -135,7 +135,8 @@ impl Storage {
             return Err(CONFLICT);
         }
         confirmed_url(&data, &self.base_url, path, size, md5)?;
-        self.complete(http, &send).await?;
+        // The original writer reports usage. chrono-cd periodically recounts
+        // the bucket if the writer lost its receipt. Readers never update it.
         Ok(true)
     }
 
@@ -244,7 +245,7 @@ impl Storage {
         Ok(())
     }
 
-    // verus-boundary 0a12d15bf19e0b2a48c42942dea53863642d63191cbf6693c40ab11b3a1efd63 Execute the signed create and reconcile conflicts with the site-bound object and streamed digest before reporting usage.
+    // verus-boundary fd9cb9d39916b80ef8a90c999ca69a8bc67eabbbe4b451b228715f5fec8cd9ae Execute the signed create and reconcile conflicts with the site-bound object and streamed digest before reporting usage.
     async fn transfer<F: Future<Output = reqwest::Result<reqwest::Response>>>(
         &self,
         http: &reqwest::Client,
@@ -386,7 +387,10 @@ impl Storage {
                 return Err(CONFLICT);
             }
         }
-        self.complete(http, &send).await
+        if created || preview.is_some() {
+            self.complete(http, &send).await?;
+        }
+        Ok(())
     }
 
     // verus-boundary 34d5628290a6a3da2b663fd6366e3ae8af0e436b355d1bd7b0b1dcc64aadf6bf Calls the object deletion API and maps its HTTP status to a retryable result.
@@ -594,57 +598,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lost_receipt_only_recounts_current_matching_objects() {
+    async fn lookup_after_a_lost_receipt_never_writes_bucket_usage() {
         let storage = Storage::new(&settings(SITE, FILES)).unwrap();
         let http = reqwest::Client::new();
         let path = format!("solution-papers/{SHA}.pdf");
         let object = json!({"path":path,"content_type":"application/pdf","size":3,
             "md5":CHECKSUM,"url":format!("https://cdn.unidrop.io/paper-stage/lean4human/{path}")});
-        for (listing, completion, expected) in [
-            (json!({"objects":[]}), 0, Some(false)),
-            (json!({"objects":[object]}), 202, Some(true)),
-            (json!({"objects":[object]}), 504, None),
-            (json!({"objects":[object,object]}), 0, None),
-            (json!({"objects":[{"path":path,"unchecked":true}]}), 0, None),
-            (json!({"objects":[],"next_page_token":"more"}), 0, None),
-            (json!({}), 0, None),
+        for (listing, expected) in [
+            (json!({"objects":[]}), Some(false)),
+            (json!({"objects":[object]}), Some(true)),
+            (json!({"objects":[object,object]}), None),
+            (json!({"objects":[{"path":path,"unchecked":true}]}), None),
+            (json!({"objects":[],"next_page_token":"more"}), None),
+            (json!({}), None),
         ] {
-            let completed = std::cell::Cell::new(false);
             let result = storage
                 .reconcile(&http, &path, 3, |builder| {
                     let r = builder.build().unwrap();
-                    let (status, body) = if r.url().path().ends_with("/objects") {
-                        assert_eq!(r.method(), Method::GET);
-                        (200, listing.to_string())
-                    } else {
-                        assert!(r.url().path().ends_with("/uploads/complete"));
-                        assert_eq!(r.method(), Method::POST);
-                        assert!(!completed.replace(true));
-                        (completion, "{}".to_owned())
-                    };
-                    std::future::ready(Ok(axum::http::Response::builder()
-                        .status(status)
-                        .body(body)
-                        .unwrap()
-                        .into()))
+                    assert_eq!(r.method(), Method::GET);
+                    assert!(r.url().path().ends_with("/objects"));
+                    std::future::ready(Ok(axum::http::Response::new(listing.to_string()).into()))
                 })
                 .await;
             assert_eq!(result.ok(), expected);
-            assert_eq!(completed.get(), completion != 0);
         }
     }
 
     #[tokio::test]
     async fn create_only_upload_recovers_conflicts_and_rejects_damaged_objects() {
         use std::cell::RefCell;
-        for (sign, put, remote, ok) in [
-            (200, 200, "abc", true),
-            (409, 0, "abc", true),
-            (200, 412, "abc", true),
-            (200, 412, "abd", false),
-            (200, 200, "ab", false),
-            (409, 0, "abcd", false),
-            (200, 504, "", false),
+        for (sign, put, remote, completion, ok) in [
+            (200, 200, "abc", 202, true),
+            (200, 200, "abc", 504, false),
+            (409, 0, "abc", 0, true),
+            (200, 412, "abc", 0, true),
+            (200, 412, "abd", 0, false),
+            (200, 200, "ab", 0, false),
+            (409, 0, "abcd", 0, false),
+            (200, 504, "", 0, false),
         ] {
             let storage = Storage::new(&settings(SITE, FILES)).unwrap();
             let http = reqwest::Client::new();
@@ -690,7 +681,7 @@ mod tests {
                 } else {
                     assert!(location.path().ends_with("/uploads/complete"));
                     calls.borrow_mut().push("complete");
-                    (202, "{}".to_owned())
+                    (completion, "{}".to_owned())
                 };
                 std::future::ready(Ok(axum::http::Response::builder()
                     .status(status)
@@ -720,7 +711,7 @@ mod tests {
             if put != 504 {
                 expected.extend(["list", "verify"]);
             }
-            if ok {
+            if completion != 0 {
                 expected.push("complete");
             }
             assert_eq!(calls.into_inner(), expected);
