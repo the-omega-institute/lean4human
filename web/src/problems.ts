@@ -548,7 +548,7 @@ export function canWritePaper(problem: ProblemDetail, origin = canonicalSiteOrig
     && (!problem.acceptedSolution || problem.status !== 'unproved')
 }
 
-export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>): ResearchTask {
+export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>, site?: string): ResearchTask {
   const { problemId, repository, target } = problem
   const values: Record<string, string> = {
     problemId, repository: repository.url, targetId: target.id, baselineSha: target.baselineSha,
@@ -558,7 +558,8 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
   const accepted = problem.acceptedSolution
   const update = accepted && copy.updatePrompt.replace('{author}', '@' + accepted.login).replace('{mergeUrl}', accepted.mergeUrl)
   return {
-    skill: 'lean4human-prove', goal: accepted ? 'update' : 'target',
+    skill: 'lean4human-prove', goal: accepted ? 'update' : 'target', site,
+    proofOnly: site !== undefined && !canWritePaper(problem, site),
     argument: accepted ? 'mode=update' : 'mode=auto',
     details: [fields, update].filter(Boolean).join('\n\n'),
   }
@@ -567,7 +568,7 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
 export function supplementPrompt(problem: ProblemDetail, copy: Record<string, string>, origin: string): ResearchTask | undefined {
   if (!problem.acceptedSolution || !canWritePaper(problem, origin)) return
   return {
-    skill: 'lean4human-pr-paper', goal: 'writeup', argument: 'problem=' + problem.problemId,
+    skill: 'lean4human-pr-paper', goal: 'writeup', argument: 'problem=' + problem.problemId, site: origin,
     details: [
       contributionPrompt(problem, copy).details,
       copy.targetDigest.replace('{digest}', problem.target.digest),

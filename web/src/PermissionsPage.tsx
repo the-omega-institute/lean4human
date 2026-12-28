@@ -121,6 +121,19 @@ function sameFields(fields: FieldConditions, stored: FieldConditions) {
 
 type RoleChoice = { custom: boolean; selected: string[] }
 
+const publicationReview = 'paper.publication-review'
+
+function PublicationAccess({ roles, overridden, copy, preview }: {
+  roles: string[]; overridden: boolean; copy: Copy; preview?: boolean
+}) {
+  return <>
+    <dt>{preview ? copy.webPreview : copy.webRoles}</dt><dd>{copy.publicationWeb}</dd>
+    <dt>{preview ? copy.agentPreview : copy.publicationAgent}</dt>
+    <dd>{!roles.includes('admin') ? copy.publicationDisabled
+      : overridden ? copy.publicationAllowed : copy.publicationDefault}</dd>
+  </>
+}
+
 function RoleEditor({ channel, choice, change, roles, defaults, copy, locale, disabled }: {
   channel: 'webRoles' | 'agentRoles'; choice: RoleChoice; change: (choice: RoleChoice) => void
   roles: string[]; defaults: string[]; copy: Copy; locale: Locale; disabled: boolean
@@ -140,10 +153,11 @@ function RoleEditor({ channel, choice, change, roles, defaults, copy, locale, di
   </fieldset>
 }
 
-function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
+export function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
   action: PermissionAction; policy: PermissionPolicy; copy: Copy; locale: Locale
   saving: boolean; save: (change: PermissionChange) => void; cancel: () => void
 }) {
+  const publication = action.id === publicationReview
   const [web, setWeb] = useState({ custom: action.overridden, selected: action.roles })
   const [agent, setAgent] = useState({ custom: action.agentRolesOverridden, selected: action.agentRoles })
   const [lists, setLists] = useState<Record<AccountRuleList, string[]>>({
@@ -200,7 +214,7 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
   }
   const webRoles = web.custom ? web.selected : action.defaultRoles
   const agentRoles = agent.custom ? agent.selected : action.defaultAgentRoles
-  const webChanged = web.custom !== action.overridden || !sameMembers(webRoles, action.roles)
+  const webChanged = !publication && (web.custom !== action.overridden || !sameMembers(webRoles, action.roles))
   const agentChanged = agent.custom !== action.agentRolesOverridden || !sameMembers(agentRoles, action.agentRoles)
   const changed = conditionChanged || Object.keys(listChanges).length > 0 || webChanged || agentChanged
 
@@ -216,15 +230,30 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
       ...(conditionChanged && { proxyCondition: groups.length > 1 ? { anyOf: groups } : groups[0] ?? null }),
       ...listChanges })
   }}>
-    <RoleEditor channel="webRoles" choice={web} change={setWeb} roles={policy.roles} defaults={action.defaultRoles}
-      copy={copy} locale={locale} disabled={saving} />
-    <RoleEditor channel="agentRoles" choice={agent} change={setAgent} roles={policy.roles} defaults={action.defaultAgentRoles}
-      copy={copy} locale={locale} disabled={saving} />
-    {accountRuleLists.map(list => action[list] !== undefined && <AccountListEditor key={list}
-      list={list} ids={lists[list]} draft={drafts[list]} copy={copy} disabled={saving}
-      scope={list === 'serviceAccountSubjects' ? action.serviceAccountScope : undefined}
-      setIds={ids => setLists(previous => ({ ...previous, [list]: ids }))}
-      setDraft={value => setDrafts(previous => ({ ...previous, [list]: value }))} />)}
+    {publication ? <fieldset disabled={saving}>
+      <legend>{copy.publicationAgent}</legend>
+      <label><input type="radio" name="agentRoles" value="inherit" checked={!agent.custom}
+        onChange={() => setAgent({ custom: false, selected: action.defaultAgentRoles })} />
+        {action.agentRolesOverridden ? copy.publicationRestore : copy.publicationDefault}</label>
+      {action.agentRolesOverridden && action.agentRoles.includes('admin') &&
+        <label><input type="radio" name="agentRoles" value="saved" checked={agent.custom && agent.selected.includes('admin')}
+          onChange={() => setAgent({ custom: true, selected: action.agentRoles })} />
+          {copy.publicationKeep}</label>}
+      <label><input type="radio" name="agentRoles" value="deny" checked={agent.custom && !agent.selected.includes('admin')}
+        onChange={() => setAgent({ custom: true, selected: [] })} />
+        {copy.publicationDisable}</label>
+      <p>{copy.publicationConditions}</p>
+    </fieldset> : <>
+      <RoleEditor channel="webRoles" choice={web} change={setWeb} roles={policy.roles} defaults={action.defaultRoles}
+        copy={copy} locale={locale} disabled={saving} />
+      <RoleEditor channel="agentRoles" choice={agent} change={setAgent} roles={policy.roles} defaults={action.defaultAgentRoles}
+        copy={copy} locale={locale} disabled={saving} />
+      {accountRuleLists.map(list => action[list] !== undefined && <AccountListEditor key={list}
+        list={list} ids={lists[list]} draft={drafts[list]} copy={copy} disabled={saving}
+        scope={list === 'serviceAccountSubjects' ? action.serviceAccountScope : undefined}
+        setIds={ids => setLists(previous => ({ ...previous, [list]: ids }))}
+        setDraft={value => setDrafts(previous => ({ ...previous, [list]: value }))} />)}
+    </>}
     {action.supportsProxyCondition && <fieldset className="proxy-condition" disabled={saving}>
       <legend>{copy.proxyCondition}</legend>
       <p>{copy.proxyHelp}</p>
@@ -323,11 +352,13 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
       </>}
     </fieldset>}
     <dl className="permission-preview" aria-live="polite">
-      <dt>{copy.webPreview}</dt><dd>{webRoles.length
-        ? copy.rolePreview.replace('{roles}', roleNames(copy, webRoles, locale)) : copy.denyAll}</dd>
-      <dt>{copy.agentPreview}</dt><dd>{agentRoles.length
-        ? copy.agentRolePreview.replace('{roles}', roleNames(copy, agentRoles, locale)) : copy.denyAll}</dd>
-      <AccountSummaries action={action} lists={lists} copy={copy} />
+      {publication ? <PublicationAccess roles={agentRoles} overridden={agent.custom} copy={copy} preview /> : <>
+        <dt>{copy.webPreview}</dt><dd>{webRoles.length
+          ? copy.rolePreview.replace('{roles}', roleNames(copy, webRoles, locale)) : copy.denyAll}</dd>
+        <dt>{copy.agentPreview}</dt><dd>{agentRoles.length
+          ? copy.agentRolePreview.replace('{roles}', roleNames(copy, agentRoles, locale)) : copy.denyAll}</dd>
+        <AccountSummaries action={action} lists={lists} copy={copy} />
+      </>}
       {action.supportsProxyCondition && <>
         <dt>{copy.proxyCondition}</dt><dd>{pendingValue ? copy.pendingValue : !validConditions ? copy.incompleteBranch :
           <BranchSummary branches={branches.map(branch => branch.fields)} copy={copy} locale={locale} />}</dd>
@@ -653,9 +684,13 @@ function PolicyEditor({ subject, locale, refreshAccount }: { subject: string; lo
             aria-label={copy.editFor.replace('{action}', label(copy, 'action', action.id))}
             onClick={() => { setEditing(action.id); setSaved('') }}>{copy.edit}</button>}</div>
         <dl className="permission-mapping">
-          <dt>{copy.webRoles}</dt><dd>{roleNames(copy, action.roles, locale)} · {action.overridden ? copy.database : copy.code}</dd>
-          <dt>{copy.agentRoles}</dt><dd>{roleNames(copy, action.agentRoles, locale)} · {action.agentRolesOverridden ? copy.database : copy.code}</dd>
-          <AccountSummaries action={action} lists={action} copy={copy} />
+          {action.id === publicationReview
+            ? <PublicationAccess roles={action.agentRoles} overridden={action.agentRolesOverridden} copy={copy} />
+            : <>
+              <dt>{copy.webRoles}</dt><dd>{roleNames(copy, action.roles, locale)} · {action.overridden ? copy.database : copy.code}</dd>
+              <dt>{copy.agentRoles}</dt><dd>{roleNames(copy, action.agentRoles, locale)} · {action.agentRolesOverridden ? copy.database : copy.code}</dd>
+              <AccountSummaries action={action} lists={action} copy={copy} />
+            </>}
           {action.supportsProxyCondition && <>
             <dt>{copy.proxyCondition}</dt><dd><BranchSummary branches={conditionBranches(action.proxyCondition)}
               copy={copy} locale={locale} /></dd>

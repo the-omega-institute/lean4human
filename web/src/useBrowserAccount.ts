@@ -6,7 +6,7 @@ import { startBrowserPresence } from './browserPresence'
 import { checkManagementAccess } from './permissions'
 
 export function useBrowserAccount(checkPermissions: boolean) {
-  const [{ session, displayIdentity }, updateAccount] = useReducer(updateBrowserAccount, { session: null })
+  const [{ session, displayIdentity, needsGuestChoice }, updateAccount] = useReducer(updateBrowserAccount, { session: null })
   const [checkingSession, setCheckingSession] = useState(false)
   const [adminSession, setAdminSession] = useState<BrowserSession | null>(null)
   const [error, setError] = useState('')
@@ -34,7 +34,10 @@ export function useBrowserAccount(checkPermissions: boolean) {
     }
   }, [])
 
-  const observedSubject = !leaving && !error && !checkingSession ? session?.user?.subject : undefined
+  // Only a confirmed signed-out session (null) can offer fresh GitHub-only work.
+  // A missing session or a recheck (undefined) says nothing about the last user's authority.
+  const researchSubject = !leaving && !error && !checkingSession && session ? session.user?.subject ?? null : undefined
+  const observedSubject = researchSubject ?? undefined
   useEffect(() => {
     if (observedSubject) return startBrowserPresence(observedSubject)
   }, [observedSubject])
@@ -101,7 +104,12 @@ export function useBrowserAccount(checkPermissions: boolean) {
 
   const canManagePermissions = accessSession !== null && adminSession === accessSession
   const notice = error === 'sessionError' && displayIdentity ? 'lastSessionError' : error
-  return { session, confirmedSubject: observedSubject, displayIdentity, error: notice, checkingSession, canManagePermissions, refresh, logout, leaving }
+  return {
+    session, confirmedSubject: observedSubject, researchSubject, displayIdentity, error: notice,
+    checkingSession, canManagePermissions, refresh, logout, leaving,
+    needsGuestChoice: researchSubject === null && !!needsGuestChoice,
+    startGuestTask: () => updateAccount('new-github-task'),
+  }
 }
 
 export type BrowserAccount = ReturnType<typeof useBrowserAccount>

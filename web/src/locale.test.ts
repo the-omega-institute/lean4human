@@ -514,6 +514,22 @@ test('new and accepted topics copy only the original proof task in either langua
       const details = update ? fields + '\n\n' + copy.updatePrompt.replace('{author}', '@solver').replace('{mergeUrl}', accepted.mergeUrl) : fields
       const expected = ['/goal ' + header, details, home.agentUpdates, 'https://github.com/the-omega-institute/lean4human-agent-skills'].join('\n')
       assert.equal(buildGoalPrompt(task, home).text, expected)
+      const { text, cmaHref } = buildGoalPrompt({ ...task, route: 'github', site: 'https://lean4human.org' }, home)
+      assert.ok(text.includes(details) && text.includes('https://lean4human.org' + home.agentAgreementPath))
+      assert.match(text, /仅用 GitHub|GitHub only/)
+      assert.doesNotMatch(text, /下一项|next task|lean4human-auto|authorName|consentRevision/)
+      assert.equal(cmaHref, undefined)
+      if (update) {
+        assert.match(text, /paper=lean/)
+        assert.doesNotMatch(text, /DOI/)
+      } else {
+        assert.match(text, /逐版|per.edition/i)
+        const mirror = contributionPrompt({ ...problem, repository }, copy, 'https://just-for-staging.lean4human.org')
+        const mirrored = buildGoalPrompt({ ...mirror, route: 'github' }, home).text
+        assert.match(mirrored, /paper=lean/)
+        assert.ok(mirrored.includes('https://just-for-staging.lean4human.org' + home.agentAgreementPath))
+        assert.doesNotMatch(mirrored, /DOI/)
+      }
     }
   }
 })
@@ -547,6 +563,11 @@ test('a separate supplement requires an accepted solution on the same site and i
       assert.ok(text.split('\n').includes(origin + '/api/v1/problems/' + topic.problemId))
       assert.match(text, /只提交 paper\/note\.tex|only paper\/note\.tex/i)
       assert.doesNotMatch(text, /mode=|lean4human-prove|authorship=|authorName|orcid|lean4human-paper-archive/i)
+      const oneOff = buildGoalPrompt({ ...task, route: 'github', site: origin }, home).text
+      assert.ok(oneOff.includes(origin + home.agentAgreementPath))
+      assert.match(oneOff, /仅用 GitHub|GitHub only/)
+      assert.match(oneOff, /原 PR|original PR/)
+      assert.doesNotMatch(oneOff, /paper=lean|lean4human-prove|consentRevision|authorName/)
     }
   }
 })

@@ -7616,7 +7616,7 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
         json!({"revision":6,"allowed":false})
     );
 
-    // The same signed administrator can monitor papers but needs an explicit publication grant.
+    // The same verified person can review by default. Organization restrictions still apply.
     let queue = "/api/v1/admin/publication-reviews";
     let missing_review = format!("{queue}/{}", "a".repeat(64));
     let claim =
@@ -7632,7 +7632,31 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
             "action":"paper.publication-review","agentRoles":roles
         })
     };
+    let policy = expect(&app, M::GET, browser_policy, &admin, Value::Null, 200).await;
+    let review = policy["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "paper.publication-review")
+        .unwrap();
+    assert_eq!(review["defaultAgentRoles"], json!(["admin"]));
+    assert_eq!(review["agentRoles"], json!(["admin"]));
+    assert_eq!(review["agentRolesOverridden"], false);
+    let initial = expect(&app, M::GET, queue, &proxy(), Value::Null, 200).await;
+    assert_eq!(initial["subject"], PERSON);
+    for kind in ["org", "service_account"] {
+        *profile.lock().unwrap() = (kind, true);
+        denied().await;
+    }
+    *profile.lock().unwrap() = ("person", true);
+    *membership.lock().unwrap() = ("admin", json!("2026-07-01T00:00:00Z"));
     denied().await;
+    *membership.lock().unwrap() = ("admin", Value::Null);
+    let mut unsigned = proxy();
+    unsigned.remove("x-nyxid-delegation-token");
+    expect(&app, M::GET, queue, &unsigned, Value::Null, 401).await;
+    let mismatch = proof(CUSTOM, PERSON, ORG, "account:read");
+    expect(&app, M::GET, queue, &mismatch, Value::Null, 403).await;
     let granted = expect(
         &app,
         M::PUT,
@@ -7665,6 +7689,32 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
     .await;
     assert_eq!(revoked["revision"], 8);
     denied().await;
+    let mut keep = publication_grant(8, Value::Null);
+    keep.as_object_mut().unwrap().remove("agentRoles");
+    keep["proxyCondition"] = Value::Null;
+    expect(&app, M::PUT, browser_policy, &admin, keep, 200).await;
+    denied().await;
+    for (revision, roles) in [(9, json!(["member"])), (10, Value::Null)] {
+        let update = publication_grant(revision, roles);
+        let saved = expect(&app, M::PUT, browser_policy, &admin, update, 200).await;
+        let review = saved["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == "paper.publication-review")
+            .unwrap();
+        if revision == 9 {
+            assert_eq!(review["agentRolesOverridden"], true);
+            denied().await;
+        } else {
+            assert_eq!(review["agentRolesOverridden"], false);
+            assert_eq!(review["agentRoles"], json!(["admin"]));
+            assert_eq!(
+                expect(&app, M::GET, queue, &proxy(), Value::Null, 200).await,
+                initial
+            );
+        }
+    }
     app.store.db.drop().await.unwrap();
 }
 

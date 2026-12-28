@@ -421,6 +421,65 @@ test('saves independent Agent Key roles and rejects an acknowledgement for anoth
   }
 })
 
+test('disabling or restoring DOI review requires the matching Agent role receipt without rewriting conditions', async () => {
+  for (const value of [null, []]) {
+    const change = { organizationId: 'org-a', revision: 2, action: 'paper.publication-review', agentRoles: value }
+    const reply = {
+      ...review, id: change.action, defaultAgentRoles: ['admin'], agentRoles: value ?? ['admin'],
+      agentRolesOverridden: value !== null, supportsProxyCondition: true, proxyCondition: { groups: ['review-team'] },
+    }
+    const confirmed = await requestPermissions(subject, signal, change, async (_url, init) => {
+      assert.deepEqual(JSON.parse(String(init?.body)), { ...change, subject })
+      return Response.json({ ...policy, actions: [reply] })
+    })
+    assert.deepEqual(confirmed.actions[0], reply)
+    const wrong = { ...reply, agentRoles: value === null ? [] : ['admin'] }
+    await assert.rejects(requestPermissions(subject, signal, change,
+      async () => Response.json({ ...policy, actions: [wrong] })), /saveFailed/)
+  }
+})
+
+test('the DOI review editor shows only personal administrator access and preserves signed conditions in both languages', async t => {
+  const vite = await renderServer(t)
+  const { RuleEditor } = await vite.ssrLoadModule('/src/PermissionsPage.tsx')
+  const { messages } = await vite.ssrLoadModule('/src/messages.ts')
+  const service = '12345678-1234-1234-1234-123456789abc'
+  const action = {
+    ...review, id: 'paper.publication-review', defaultAgentRoles: ['admin'], agentRoles: ['admin'],
+    serviceAccountSubjects: [service], verifiedServiceAccountSubjects: [service],
+    supportsProxyCondition: true, proxyCondition: { groups: ['review-team'] },
+  }
+  for (const locale of ['en', 'zh']) {
+    const copy = messages(locale, 'permissions')
+    const render = (item: typeof action, saving = false) => renderToStaticMarkup(createElement(RuleEditor, {
+      copy, locale, action: item, policy: { ...policy, actions: [item] }, saving,
+    }))
+    for (const [roles, selected] of [
+      [null, 'inherit'], [[], 'deny'], [['member'], 'deny'], [['admin', 'viewer'], 'saved'],
+    ] as const) {
+      const item = { ...action, agentRoles: roles ? [...roles] : ['admin'], agentRolesOverridden: roles !== null }
+      const html = render(item)
+      assert.doesNotMatch(html, /name="webRoles"|service-account-condition/)
+      assert.ok(!html.includes(service) && !html.includes(copy['role.member']) && !html.includes(copy['role.viewer']))
+      const choices = html.match(/<input[^>]*name="agentRoles"[^>]*>/g) ?? []
+      assert.equal(choices.length, selected === 'saved' ? 3 : 2)
+      assert.deepEqual(choices.filter(tag => tag.includes('checked')).map(tag => tag.match(/value="([^"]+)"/)?.[1]), [selected])
+      const preview = html.split('class="permission-preview"')[1]
+      assert.ok(preview.includes('review-team'))
+      assert.match(preview, locale === 'zh' ? /当前组织管理员/ : /current organization administrators/i)
+      assert.match(preview, selected === 'deny' ? /已禁用|disabled/i :
+        selected === 'inherit' ? /默认继承|inherits/ : /单独允许|explicitly allowed/)
+      assert.match(html, locale === 'zh' ? /禁用 Agent 审核/ : /Disable Agent review/)
+      if (roles) assert.match(html, locale === 'zh' ? /恢复默认/ : /Restore default/)
+      assert.match(html, /<button[^>]*disabled[^>]*>(?:保存权限|Save permissions)/)
+    }
+    assert.match(render(action, true), /<fieldset disabled/)
+    const other = render({ ...action, id: 'problem.review' })
+    assert.match(other, /name="webRoles"/)
+    assert.ok(other.includes(service) && other.includes(copy['role.member']))
+  }
+})
+
 test('reports stale revisions, session changes and authorization failures for recovery', async () => {
   const cases = [
     [401, 'login_required', 'signInRequired'], [403, 'denied', 'denied'], [404, 'unconfigured', 'unconfigured'],

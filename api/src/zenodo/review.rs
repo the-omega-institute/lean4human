@@ -399,23 +399,20 @@ struct Reviewer {
     disclosure: Option<String>,
 }
 
-// verus-boundary 2a6d30c2283685d9bcef96169a107ba2ef8671399ba4b25034579d2db2067fa8 Verify NyxID delegation, administrator membership and Casbin permissions before publication_reviewer and private disclosure storage.
+// verus-boundary b4912d642783165e04a9d773210928dc83b5900d07b8353e77c2f90ba3056bf2 Verify NyxID delegation, administrator membership and Casbin permissions before publication_reviewer and private disclosure storage.
 async fn reviewer(app: &App, h: &HeaderMap, method: Method) -> Result<Reviewer> {
-    let org = app.organization_id.as_deref().ok_or(MISSING)?;
-    let agent = auth::proxy_request(h);
-    let (subject, granted) = if agent {
-        let (sub, assertion) = auth::delegated_administrator(app, h, org).await?;
-        let granted = permissions::allowed(
+    let (subject, assertion) = permissions::personal_administrator(app, h, &method).await?;
+    let agent = assertion.is_some();
+    let granted = if let Some(claims) = assertion.as_ref() {
+        permissions::allowed(
             app,
-            org,
+            app.organization_id.as_deref().ok_or(MISSING)?,
             permissions::Principal::AgentRole("admin"),
             &permissions::REVIEW_PUBLICATIONS,
-            Some(&assertion),
+            Some(claims),
         )
-        .await?;
-        (sub, granted)
+        .await?
     } else {
-        let (_, actor) = permissions::administrator(app, h, &method).await?;
         if !h.contains_key("x-chrono-expected-subject")
             || h.get_all("sec-fetch-site")
                 .iter()
@@ -424,8 +421,7 @@ async fn reviewer(app: &App, h: &HeaderMap, method: Method) -> Result<Reviewer> 
         {
             return Err(DENIED);
         }
-        auth::expected_subject(h, Some(&actor.user.subject), false, true)?;
-        (actor.user.subject, false)
+        false
     };
     if !rules::publication_reviewer(true, agent, granted) {
         return Err(DENIED);
@@ -463,8 +459,8 @@ pub(crate) struct Search {
 #[utoipa::path(get,path="/api/v1/admin/publication-reviews",operation_id="listPublicationReviews",
     security(("NyxIDProxy"=[],"NyxIDDelegation"=[]),("BrowserSession"=[])),
     params(("status"=Option<String>,Query),("problem"=Option<String>,Query),("before"=Option<String>,Query),("edition"=Option<String>,Query)),
-    responses((status=200,description="Site and registry scoped reviews with nextCursor"),(status=403,description="Administrator and explicit agent grant required")))]
-// verus-boundary 8d017d6405142f885f713cd799533581fda80e8817337fb019684b357adc6e81 Apply bounded cursor pagination to the scoped MongoDB inbox and return queue projections.
+    responses((status=200,description="Site and registry scoped reviews with nextCursor"),(status=403,description="Current administrator required. Signed personal requests also follow configured restrictions.")))]
+// verus-boundary 473f886e65bb33d92343a20745d22b0d40c45196e25656ae836130ee41cf2ca9 Apply bounded cursor pagination to the scoped MongoDB inbox and return queue projections.
 pub(crate) async fn list(
     State(app): State<App>,
     h: HeaderMap,

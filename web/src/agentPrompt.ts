@@ -27,11 +27,35 @@ export type ResearchTask = {
   goal: AgentPromptMode | 'target' | 'update' | 'submit' | 'revise' | 'comment' | 'review' | 'nomination' | 'writeup'
   argument?: string
   details?: string
+  route?: 'github' | 'private' | 'account'
+  proofOnly?: boolean
   researchScopes?: readonly ResearchScope[]
   site?: string
 }
 
 export type SkillTask = ResearchTask | { skill: 'chrono-app-participate'; goal: string }
+
+function researchGoal(task: ResearchTask, copy: Record<string, string>) {
+  const goal = copy['agentGoal_' + task.goal]
+  const research = task.skill === 'lean4human-auto' && task.goal === 'research'
+  const solve = task.skill === 'lean4human-prove' || task.skill === 'lean4human-pr-paper'
+  if (!research && !solve) return goal
+  const link = canonicalSiteUrl(copy.agentAgreementPath, task.site)
+  if (task.route === 'private') return [copy.agentGoal_private, copy.agentPrivate, link].join(' ')
+  const proofOnly = task.proofOnly || task.goal === 'formalize' || task.goal === 'update'
+  // A signed task, including one with no current permissions, cannot fall back to a public pass.
+  if (task.route === 'github' && task.researchScopes === undefined) {
+    return [research ? copy.agentGoal_github : goal, copy.agentGithub,
+      proofOnly ? copy.agentProofOnly : copy.agentGithubPaper,
+      !proofOnly && task.goal !== 'writeup' && copy.agentIndependentLean, link].filter(Boolean).join(' ')
+  }
+  if (!research) return task.route === 'account'
+    ? [goal, copy.agentAccountTask, proofOnly && copy.agentProofOnly, link].filter(Boolean).join(' ') : goal
+  const scopes = researchScopes.filter(item => task.researchScopes?.includes(item))
+  const limits = scopes.includes('research')
+    ? copy.agentStanding.replace('{scopes}', () => scopes.join(', ')) : copy.agentPrivate
+  return [goal, limits, copy.agentReview, link].join(' ')
+}
 
 export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   const account = task.skill === 'chrono-app-participate'
@@ -39,14 +63,8 @@ export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
   const skill = !account && task.argument
     ? task.skill + (task.goal === 'nomination' ? ' ' + task.argument : ' (' + task.argument + ')')
     : task.skill
-  const goal = account ? task.goal : copy['agentGoal_' + task.goal]
-  const research = task.skill === 'lean4human-auto' && task.goal === 'research'
-  const scopes = research ? researchScopes.filter(item => task.researchScopes?.includes(item)) : undefined
-  const limits = scopes?.includes('research')
-    ? copy.agentStanding.replace('{scopes}', () => scopes.join(', ')) : copy.agentPrivate
-  const bounded = research
-    ? [goal, limits, copy.agentReview, canonicalSiteUrl(copy.agentAgreementPath, task.site)].join(' ') : goal
-  const header = copy.agentGoal.replace('{skill}', () => skill).replace('{goal}', () => bounded)
+  const goal = account ? task.goal : researchGoal(task, copy)
+  const header = copy.agentGoal.replace('{skill}', () => skill).replace('{goal}', () => goal)
   const updates = account ? copy.agentAccountUpdates : copy.agentUpdates
   const text = ['/goal ' + header, !account && task.details, updates, source].filter(Boolean).join('\n')
   const cmaHref = task.skill === 'lean4human-auto' && task.goal === 'research' && !task.argument && !task.details

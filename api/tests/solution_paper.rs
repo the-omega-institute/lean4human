@@ -1932,16 +1932,8 @@ async fn exercise_agent_review(app: &App) {
         expect(app, Method::PUT, policy, &admin, edit, 200).await;
     };
     let agent = || signed_review_request(Some(&["editors", "reviewers"]));
-    expect(app, Method::GET, queue, &agent(), Value::Null, 403).await;
-    grant(json!(["admin"]), Value::Null).await;
     let unrestricted = signed_review_request(None);
     expect(app, Method::GET, queue, &unrestricted, Value::Null, 200).await;
-    let condition = json!({"groups":["reviewers"]});
-    grant(json!(["admin"]), condition.clone()).await;
-    for groups in [None, Some(&["editors"][..])] {
-        let denied = signed_review_request(groups);
-        expect(app, Method::GET, queue, &denied, Value::Null, 403).await;
-    }
     let inbox = expect(app, Method::GET, queue, &agent(), Value::Null, 200).await;
     assert_eq!(inbox["subject"], AGENT_ADMIN);
     assert_eq!(inbox["items"].as_array().unwrap().len(), 1);
@@ -2013,7 +2005,13 @@ async fn exercise_agent_review(app: &App) {
     stale["revision"] = json!(2);
     stale["requestId"] = json!(uuid::Uuid::new_v4());
     expect(app, Method::POST, &url, &agent(), stale, 409).await;
-    // A live lease and the same subject cannot replace a required signed group.
+    // A new restriction takes effect on the existing lease, even on the default role.
+    let condition = json!({"groups":["reviewers"]});
+    grant(Value::Null, condition.clone()).await;
+    for groups in [None, Some(&["editors"][..])] {
+        let denied = signed_review_request(groups);
+        expect(app, Method::GET, queue, &denied, Value::Null, 403).await;
+    }
     let changed_groups = signed_review_request(Some(&["editors"]));
     expect(
         app,

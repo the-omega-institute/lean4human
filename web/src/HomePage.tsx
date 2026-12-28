@@ -308,7 +308,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
         <p className="home-summary">{copy.intro}</p>
         <div className="home-actions">
           <a className="primary-button" href={'#' + agentQuickstartId}>
-            {copy.agentModeResearch}<ArrowRight size={16} aria-hidden="true" />
+            {copy.agentStart}<ArrowRight size={16} aria-hidden="true" />
           </a>
           <a className="secondary-button home-story" href={pageHref(locale, 'story')}>
             <ScrollText size={16} aria-hidden="true" />{copy.storyLink}
@@ -317,7 +317,8 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
       </div>
     </header>
     <LedgerTelemetry locale={locale} />
-    <AgentQuickstart locale={locale} subject={account.confirmedSubject} />
+    <AgentQuickstart locale={locale} subject={account.researchSubject}
+      needsGuestChoice={account.needsGuestChoice} startGuestTask={account.startGuestTask} />
     <DiscoveryJourney locale={locale} />
     <div className="home-directory">
       <LatestResults key={locale} locale={locale} />
