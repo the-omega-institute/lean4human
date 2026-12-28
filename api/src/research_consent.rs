@@ -249,7 +249,46 @@ pub(crate) async fn archive_authorized(app: &App, account: &str, revision: i64) 
     ))
 }
 
-// verus-boundary 109c9180fe85b2ce0f9f707bd7d77718f9d63a2f367c7e43b6feb0034776d02d Serialize standing admission against withdrawal on the same MongoDB record and attach the private licence basis to the pending write.
+/// Admit one outgoing request for this sealed edition. The caller rechecks
+/// the review for each operation and records individual requests in its journal.
+// verus-boundary 4e1306490587f1c46fdbe9b6efb754e425bd34da63a196da1c41d8542ce4d500 Check the edition digest with evidence_id and the mandate with archive_authorized before writing its conditional admission.
+pub(crate) async fn archive_admit(
+    app: &App,
+    account: &str,
+    revision: i64,
+    edition: &str,
+) -> Result<()> {
+    if !proofs::evidence_id(proofs::EvidenceId::Digest, edition)
+        || !archive_authorized(app, account, revision).await?
+    {
+        return Err(CONFLICT);
+    }
+    record_admission(app, &key(app, account)?, revision, Some(edition)).await
+}
+
+/// The conditional write orders admission against changes to the same mandate.
+/// A grant restored after withdrawal always has a different revision.
+// verus-boundary 6a54dd690ae20dfebdb8c80966855815312582ead088aaae07e8582487a1aa70 Save a private admission marker only if the checked MongoDB mandate revision still matches.
+async fn record_admission(app: &App, id: &str, revision: i64, edition: Option<&str>) -> Result<()> {
+    let update = match edition {
+        Some(edition) => doc! {
+            "$set": {"lastArchiveAdmission.edition":edition,"lastArchiveAdmission.revision":revision},
+            "$currentDate": {"lastArchiveAdmission.at":true}
+        },
+        None => doc! {"$currentDate":{"lastAdmission":true}},
+    };
+    let result = app
+        .store
+        .durable_collection(COLLECTION)
+        .update_one(doc! {"_id":id,"revision":revision}, update)
+        .await?;
+    if result.matched_count != 1 {
+        return Err(CONFLICT);
+    }
+    Ok(())
+}
+
+// verus-boundary 45bc7733184578ccf9fcaea704cc92e2d1c52bc84e034415282a07045fb28bb6 Serialize standing admission against withdrawal on the same MongoDB record and attach the private licence basis to the pending write.
 pub(crate) async fn inventory_basis(
     app: &App,
     account: &str,
@@ -267,19 +306,7 @@ pub(crate) async fn inventory_basis(
         ) {
             return Err(CONFLICT);
         }
-        // This conditional write is the admission point. A withdrawal that wins first
-        // invalidates the check even if another replica read the old grant earlier.
-        let result = app
-            .store
-            .durable_collection(COLLECTION)
-            .update_one(
-                doc! {"_id":id,"revision":revision},
-                doc! {"$currentDate":{"lastAdmission":true}},
-            )
-            .await?;
-        if result.matched_count != 1 {
-            return Err(CONFLICT);
-        }
+        record_admission(app, &id, revision, None).await?;
         row.insert("researchConsentRevision", revision);
         row.insert("licenseBasis", "standing");
         row.insert("researchTermsDigest", value.terms_digest);

@@ -181,6 +181,9 @@ async fn two_devices_replay_withdraw_race_and_restart() {
     assert_eq!(expired["scopes"], json!([]));
     assert_eq!(expired["history"][2]["termsVersion"], "expired");
     assert!(!super::archive_authorized(&peer, &key, 3).await.unwrap());
+    assert!(super::archive_admit(&peer, &key, 3, &"a".repeat(64))
+        .await
+        .is_err());
     storage
         .update_one(
             mongodb::bson::doc! {"_id":&row_id},
@@ -195,5 +198,69 @@ async fn two_devices_replay_withdraw_race_and_restart() {
         .await
         .unwrap();
     assert_eq!(single.get_str("licenseBasis").unwrap(), "single");
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn archive_admission_is_serialized_with_withdrawal() {
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let peer = Application::new(defaults(), &env).await.unwrap();
+    let h = account(&app, "alice");
+    let key = auth::account_key("https://issuer.test", "alice");
+    let id = super::key(&app, &key).unwrap();
+    let scopes = json!(["research", "paper", "joint", "identity", "transfer", "github", "zenodo"]);
+    let first = "a".repeat(64);
+    let second = "b".repeat(64);
+    expect(&app, Method::PUT, PATH, &h, input(0, scopes.clone()), 200).await;
+    super::archive_admit(&app, &key, 1, &first).await.unwrap();
+    super::archive_admit(&peer, &key, 1, &first).await.unwrap();
+    assert!(super::archive_admit(&peer, &key, 1, "invalid")
+        .await
+        .is_err());
+    let bob = auth::account_key("https://issuer.test", "bob");
+    assert!(super::archive_admit(&peer, &bob, 1, &second).await.is_err());
+    // Replica 1 read an active authorization. Replica 2 withdraws before dispatch.
+    assert!(super::archive_authorized(&app, &key, 1).await.unwrap());
+    let withdrawn = expect(&peer, Method::PUT, PATH, &h, input(1, json!([])), 200).await;
+    assert_eq!(withdrawn["revision"], 2);
+    assert!(withdrawn.get("lastArchiveAdmission").is_none());
+    assert!(super::record_admission(&app, &id, 1, Some(&second))
+        .await
+        .is_err());
+    assert!(super::archive_admit(&app, &key, 2, &second).await.is_err());
+    let storage = app.store.durable_collection(super::COLLECTION);
+    let row = storage
+        .find_one(mongodb::bson::doc! {"_id":&id})
+        .await
+        .unwrap()
+        .unwrap();
+    let marker = row.get_document("lastArchiveAdmission").unwrap();
+    assert_eq!(marker.get_str("edition").unwrap(), first);
+    assert_eq!(marker.get_i64("revision").unwrap(), 1);
+    assert!(marker.get_datetime("at").is_ok());
+    expect(&peer, Method::PUT, PATH, &h, input(2, scopes), 200).await;
+    let restarted = Application::new(defaults(), &env).await.unwrap();
+    assert!(super::archive_admit(&restarted, &key, 1, &second)
+        .await
+        .is_err());
+    super::archive_admit(&restarted, &key, 3, &second)
+        .await
+        .unwrap();
+    expect(
+        &peer,
+        Method::PUT,
+        PATH,
+        &h,
+        input(3, json!(["research"])),
+        200,
+    )
+    .await;
+    for revision in [3, 4] {
+        assert!(super::archive_admit(&restarted, &key, revision, &first)
+            .await
+            .is_err());
+    }
     db.drop().await.unwrap();
 }
