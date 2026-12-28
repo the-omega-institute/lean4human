@@ -670,7 +670,7 @@ async fn retry_lookup_conflict_does_not_bypass_unique_publication_indexes() {
             release::RELEASES,
             doc! {"origin":1,"retryService":1,"retryAt":1},
         ),
-        (BATCHES, doc! {"editions":1}),
+        (BATCHES, doc! {"origin":1,"editions":1}),
     ] {
         db.collection::<Document>(collection)
             .create_index(mongodb::IndexModel::builder().keys(keys).build())
