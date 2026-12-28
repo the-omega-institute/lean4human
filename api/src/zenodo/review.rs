@@ -399,18 +399,18 @@ struct Reviewer {
     disclosure: Option<String>,
 }
 
-// verus-boundary 3d70bec0738ef932528dff311099052033be5a440c35e2355b4b20075f6eac32 Verify NyxID delegation, administrator membership and Casbin permissions before publication_reviewer and private disclosure storage.
+// verus-boundary 2a6d30c2283685d9bcef96169a107ba2ef8671399ba4b25034579d2db2067fa8 Verify NyxID delegation, administrator membership and Casbin permissions before publication_reviewer and private disclosure storage.
 async fn reviewer(app: &App, h: &HeaderMap, method: Method) -> Result<Reviewer> {
     let org = app.organization_id.as_deref().ok_or(MISSING)?;
     let agent = auth::proxy_request(h);
     let (subject, granted) = if agent {
-        let sub = auth::monitoring_administrator(app, h, org).await?;
+        let (sub, assertion) = auth::delegated_administrator(app, h, org).await?;
         let granted = permissions::allowed(
             app,
             org,
             permissions::Principal::AgentRole("admin"),
             &permissions::REVIEW_PUBLICATIONS,
-            None,
+            Some(&assertion),
         )
         .await?;
         (sub, granted)
