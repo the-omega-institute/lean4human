@@ -12,7 +12,9 @@ import {
 } from './publicationReview'
 import './paperReading.css'
 
-type Props = { locale: Locale; subject: string; query: URLSearchParams; onAccessError: (code: string) => void }
+export type ReviewDraft = Pick<Publication, 'id' | 'commit' | 'revision'> & { subject: string; note: string; pull: string }
+export type DraftProps = { draft?: ReviewDraft; onDraft: (value?: ReviewDraft) => void }
+type Props = DraftProps & { locale: Locale; subject: string; query: URLSearchParams; onAccessError: (code: string) => void }
 type EditionProps = Props & { review: Publication; onChange: (value: SavedPublication) => void; onError: (code: string) => void }
 
 function deskHref(locale: Locale, query: URLSearchParams, id?: string, cursor = query.get('before')) {
@@ -36,7 +38,7 @@ function time(locale: Locale, at: number) {
   return formatEventTime(locale, new Date(at).toISOString())
 }
 
-export function PublicationDesk({ locale, subject, query, onAccessError }: Props) {
+export function PublicationDesk({ locale, subject, query, onAccessError, draft, onDraft }: Props) {
   const copy = messages(locale, 'adminPapers')
   const [data, setData] = useState<PublicationPage | Publication>()
   const [error, setError] = useState('')
@@ -81,7 +83,9 @@ export function PublicationDesk({ locale, subject, query, onAccessError }: Props
       : <>
         {receipt && <p role="status">{copy.deskSaved} · {receipt}</p>}
         <PublicationEdition key={data.id + ':' + data.revision} review={data} subject={subject} query={query} locale={locale}
+          draft={draft} onDraft={onDraft}
           onAccessError={onAccessError} onError={setError} onChange={updated => {
+            onDraft()
             const { receipt } = updated
             setReceipt([copy['desk_' + receipt.action], time(locale, receipt.at), receipt.requestId].join(' · '))
             setData(updated)
@@ -284,10 +288,12 @@ function Evidence({ locale, review, files }: EditionProps & { files?: Originals 
 }
 
 function Decision(props: EditionProps & { files?: Originals; preview?: File }) {
-  const { locale, subject, review, files, preview, onError, onChange } = props
+  const { locale, subject, review, files, preview, onError, onChange, draft, onDraft } = props
   const t = messages(locale, 'adminPapers')
-  const [note, setNote] = useState(review.status === 'returned' ? review.reason ?? '' : '')
-  const [pull, setPull] = useState('')
+  const { id, commit, revision } = review
+  const matching = draft && draft.subject === subject && draft.id === id && draft.commit === commit && draft.revision === revision
+  const note = matching ? draft.note : review.status === 'returned' ? review.reason ?? '' : ''
+  const pull = matching ? draft.pull : ''
   const [rights, setRights] = useState(false)
   const [busy, setBusy] = useState(false)
   const [validation, setValidation] = useState('')
@@ -333,10 +339,12 @@ function Decision(props: EditionProps & { files?: Originals; preview?: File }) {
     <fieldset disabled={busy}>
       {actions.length > 0 && !actions.includes('claim') && <>
         <label>{t.deskNote}
-          <textarea value={note} rows={5} maxLength={2000} placeholder={t.deskExample} onChange={e => setNote(e.target.value)} />
+          <textarea value={note} rows={5} maxLength={2000} placeholder={t.deskExample}
+            onChange={e => onDraft({ subject, id, commit, revision, note: e.target.value, pull })} />
         </label>
         {actions.includes('return') && <label>{review.status === 'returned' ? t.deskLinkPr : t.deskOptionalPr}
-          <input type="url" placeholder={releaseLinks(review).root + '/pull/…'} value={pull} onChange={e => setPull(e.target.value)} />
+          <input type="url" placeholder={releaseLinks(review).root + '/pull/…'} value={pull}
+            onChange={e => onDraft({ subject, id, commit, revision, note, pull: e.target.value })} />
         </label>}
         {canApprove && <>
           <label className="publication-check">

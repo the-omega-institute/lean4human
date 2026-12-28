@@ -244,6 +244,25 @@ test('the review screen links immutable originals, previous edition and the sour
   }
 })
 
+test('reviewer notes survive a same-account recheck only for the exact edition and decision revision', async t => {
+  const vite = await renderServer(t)
+  const { PublicationEdition } = await vite.ssrLoadModule('/src/PublicationDesk.tsx')
+  const row = await publication()
+  const draft = { subject, id: row.id, commit, revision: row.revision, note: 'p. 2: source needed', pull: root + '/pull/91' }
+  const render = (patch = {}) => renderToStaticMarkup(createElement(PublicationEdition, {
+    review: row, locale: 'en', subject, query: new URLSearchParams(), draft: { ...draft, ...patch },
+  }))
+  const html = render()
+  assert.ok(html.includes(draft.note))
+  assert.ok(html.includes(draft.pull))
+  assert.doesNotMatch(html, /checked=""/)
+  for (const patch of [{ subject: 'new account' }, { commit: 'c'.repeat(40) }, { revision: 9 }, { id: 'a'.repeat(64) }]) {
+    const other = render(patch)
+    assert.ok(!other.includes(draft.note))
+    assert.ok(!other.includes(draft.pull))
+  }
+})
+
 const review = {
   id: 'review', defaultRoles: ['admin'], roles: [], overridden: true,
   defaultAgentRoles: [], agentRoles: [], agentRolesOverridden: false,
