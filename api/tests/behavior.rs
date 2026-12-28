@@ -7226,6 +7226,22 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     app.store.db.drop().await.unwrap();
 }
 
+pub(crate) fn mock_admin_provider(app: &App, issuer: &str, upstream: &MockServer) {
+    assert!(app
+        .browser
+        .as_ref()
+        .unwrap()
+        .provider
+        .set(Provider {
+            issuer: issuer.into(),
+            authorization_endpoint: upstream.url.join("authorize").unwrap(),
+            token_endpoint: upstream.url.join("token").unwrap(),
+            jwks_uri: upstream.url.join("keys").unwrap(),
+            introspection_endpoint: None,
+        })
+        .is_ok());
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn organization_proxy_admin_changes_only_one_verified_service_account_grant() {
@@ -7329,17 +7345,8 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
     state
         .identity
         .test_key_url(upstream.url.join("keys").unwrap());
+    mock_admin_provider(&app, ISSUER, &upstream);
     let config = app.browser.as_ref().unwrap();
-    assert!(config
-        .provider
-        .set(Provider {
-            issuer: ISSUER.into(),
-            authorization_endpoint: upstream.url.join("authorize").unwrap(),
-            token_endpoint: upstream.url.join("token").unwrap(),
-            jwks_uri: upstream.url.join("keys").unwrap(),
-            introspection_endpoint: None,
-        })
-        .is_ok());
     let expires = now() + 600;
     app.store
         .grants()

@@ -631,28 +631,46 @@ async fn github_release_without_registered_account_in_both_orders() {
 }
 
 async fn delivery(early: Option<bool>, publish: bool) {
-    deliver_fixture(early, publish, false, false).await;
+    deliver_fixture(early, publish, Delivery::Standard).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_release_redelivery_recovers_unbound_initial_grant() {
-    deliver_fixture(Some(false), true, true, false).await;
+    deliver_fixture(Some(false), true, Delivery::Legacy).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_release_recovers_after_grant_outage_without_redelivery() {
-    deliver_fixture(Some(false), true, false, true).await;
+    deliver_fixture(Some(false), true, Delivery::Recovery).await;
 }
 
-async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recovery: bool) {
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn signed_agent_reviews_release_and_replays_decision_until_revocation() {
+    deliver_fixture(Some(true), true, Delivery::AgentReview).await;
+}
+
+#[derive(PartialEq)]
+enum Delivery {
+    Standard,
+    Legacy,
+    Recovery,
+    AgentReview,
+}
+
+const AGENT_ADMIN: &str = "c22978dc-3e07-4261-9f09-37de3752d92a";
+
+async fn deliver_fixture(early: Option<bool>, publish: bool, mode: Delivery) {
     use crate::auth::tests::{defaults, mongo_fixture, verified_receipt_fixture};
     use crate::provisioning::tests::settings;
     use axum::body::{to_bytes, Body};
     use mongodb::bson::{oid::ObjectId, Document};
     use tower::ServiceExt;
 
+    let legacy = mode == Delivery::Legacy;
+    let recovery = mode == Delivery::Recovery;
     let (mut env, db) = mongo_fixture().await;
     env.extend(settings());
     use axum::routing::{get, post};
@@ -660,6 +678,10 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
         .route("/keys",get(crate::auth::tests::jwks))
         .route("/oauth/userinfo",get(||async{Json(json!({"sub":"receipt-reviewer"}))}))
         .route("/api/v1/orgs/portal/authorization",get(||async{Json(json!({"id":"portal","your_role":"admin"}))}))
+        .route("/api/v1/users/me",get(||async{Json(json!({"id":AGENT_ADMIN,"user_type":"person","is_active":true}))}))
+        .route(&format!("/api/v1/orgs/portal/members/{AGENT_ADMIN}/authorization"),get(||async{
+            Json(json!({"user_id":AGENT_ADMIN,"role":"admin","revoked_at":null}))
+        }))
         .route("/api/v1/users/me/authorization",get(|h: HeaderMap| async move {
             Json(json!({"id":h["authorization"].to_str().unwrap().strip_prefix("Bearer ").unwrap(),"is_active":true}))
         }))
@@ -1282,7 +1304,12 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
         assert_eq!(get(format!("{url}?linksOnly=true")).await.0.status, 200);
         assert_eq!(data.lock().unwrap().file_requests, files);
         if publish && early && !legacy && !recovery {
-            exercise_review(&app, true).await;
+            if mode == Delivery::AgentReview {
+                crate::auth::tests::mock_admin_provider(&app, "https://issuer.test", &auth);
+                exercise_agent_review(&app).await;
+            } else {
+                exercise_review(&app, true).await;
+            }
         }
         let mut newer = run.clone();
         newer["run_number"] = json!(2);
@@ -1514,6 +1541,155 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
     expect(app, Method::POST, path, &user("ada"), request, 409).await;
     assert_eq!(
         db.collection::<Document>("zenodoDeposits")
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+fn signed_review_request() -> HeaderMap {
+    use crate::{auth::tests::signed_with_kid, identity::now};
+    let mut h = HeaderMap::new();
+    let issuer = "https://issuer.test";
+    let token = |claims| signed_with_kid(&claims, "test").parse().unwrap();
+    h.insert(
+        crate::auth::IDENTITY_HEADER,
+        token(json!({
+            "iss":issuer,"aud":"portal","sub":AGENT_ADMIN,"exp":now()+60,"iat":now(),
+            "jti":uuid::Uuid::new_v4(),"nyx_service_id":"service"
+        })),
+    );
+    h.insert(crate::auth::DELEGATION_HEADER, token(json!({
+        "iss":issuer,"aud":issuer,"sub":AGENT_ADMIN,"exp":now()+60,"iat":now(),
+        "token_type":"access","delegated":true,"delegation_origin":"service","scope":"account:read"
+    })));
+    h
+}
+
+async fn exercise_agent_review(app: &App) {
+    use crate::{
+        auth::tests::proof_reviewer,
+        test_http::{expect, raw_call},
+    };
+    use axum::body::{to_bytes, Body};
+    use tower::ServiceExt;
+    let mut admin = proof_reviewer(app).await;
+    admin.insert(
+        "x-chrono-expected-subject",
+        "receipt-reviewer".parse().unwrap(),
+    );
+    let queue = "/api/v1/admin/publication-reviews";
+    let policy = "/api/v1/admin/permissions";
+    let grant = async |roles: Value| {
+        let before = expect(app, Method::GET, policy, &admin, Value::Null, 200).await;
+        let edit = json!({"organizationId":before["organizationId"],"subject":before["subject"],
+            "revision":before["revision"],"action":"paper.publication-review","agentRoles":roles});
+        expect(app, Method::PUT, policy, &admin, edit, 200).await;
+    };
+    let agent = signed_review_request;
+    expect(app, Method::GET, queue, &agent(), Value::Null, 403).await;
+    grant(json!(["admin"])).await;
+    let inbox = expect(app, Method::GET, queue, &agent(), Value::Null, 200).await;
+    assert_eq!(inbox["subject"], AGENT_ADMIN);
+    assert_eq!(inbox["items"].as_array().unwrap().len(), 1);
+    let id = inbox["items"][0]["id"].as_str().unwrap();
+    let url = format!("{queue}/{id}");
+    let mut claim = json!({"action":"claim","revision":1,"requestId":uuid::Uuid::new_v4()});
+    let missing = raw_call(app, Method::POST, &url, agent(), claim.clone()).await;
+    assert_eq!(missing.0, StatusCode::BAD_REQUEST);
+    assert_eq!(missing.2["error"], "agent_disclosure_required");
+    let disclosure = json!({"agents":[{"tool":"Codex","model":"gpt-6",
+        "role":"Exercise publication review of a synthetic PDF and TeX fixture"}]});
+    claim["agentDisclosure"] = disclosure.clone();
+    let claimed = expect(app, Method::POST, &url, &agent(), claim, 200).await;
+    assert_eq!(claimed["claimedByMe"], true);
+    assert_eq!(claimed["revision"], 2);
+    let detail = expect(app, Method::GET, &url, &agent(), Value::Null, 200).await;
+    assert_eq!(detail["commit"], MERGE);
+    assert_eq!(detail["rightsReady"], true);
+    let read = async |kind: &str| {
+        let mut request = Request::get(format!("{url}/{kind}"))
+            .body(Body::empty())
+            .unwrap();
+        request.headers_mut().extend(agent());
+        let (parts, body) = crate::router(app.clone())
+            .await
+            .unwrap()
+            .oneshot(request)
+            .await
+            .unwrap()
+            .into_parts();
+        (parts, to_bytes(body, 1024 * 1024).await.unwrap())
+    };
+    for (kind, mime) in [
+        ("pdf", "application/pdf"),
+        ("tex", "text/plain; charset=utf-8"),
+    ] {
+        let (parts, bytes) = read(kind).await;
+        assert_eq!(parts.status, 200);
+        assert_eq!(parts.headers["content-type"], mime);
+        assert_eq!(parts.headers["cache-control"], "no-store");
+        assert_eq!(parts.headers["x-content-type-options"], "nosniff");
+        if kind == "pdf" {
+            assert_eq!(hash(&bytes), detail["work"]["pdf"]["sha256"]);
+        } else {
+            assert_eq!(bytes.as_ref(), TEX);
+            assert_eq!(hash(&bytes), detail["work"]["tex_sha256"]);
+        }
+    }
+    let approve = json!({"action":"approve","revision":2,"requestId":uuid::Uuid::new_v4(),
+        "expectedRightsDigest":detail["evidence"],"rightsVerified":true,"agentDisclosure":disclosure,
+        "evidence":"Synthetic p.1 and TeX match, creator evidence and CC BY checked."});
+    let send = async || {
+        let (status, headers, result) =
+            raw_call(app, Method::POST, &url, agent(), approve.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let receipt = headers["x-agent-disclosure-id"].to_str().unwrap();
+        let log = expect(
+            app,
+            Method::GET,
+            &format!("/api/v1/account/agent-disclosures/{receipt}"),
+            &agent(),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(log["agents"], disclosure["agents"]);
+        assert_eq!(log["outcome"], "accepted");
+        assert_eq!(log["objectId"], id);
+        (result, receipt.to_owned())
+    };
+    let (approved, first) = send().await;
+    assert_eq!(approved["status"], "approved");
+    assert_eq!(approved["receipt"]["actor"], format!("agent:{AGENT_ADMIN}"));
+    assert_eq!(approved["receipt"]["disclosure"], first);
+    assert_eq!(approved["receipt"]["requestId"], approve["requestId"]);
+    let (replay, second) = send().await;
+    assert_ne!(first, second);
+    assert_eq!(replay["receipt"], approved["receipt"]);
+    let mut changed = approve.clone();
+    changed["evidence"] = json!("Changed evidence cannot reuse this request ID.");
+    expect(app, Method::POST, &url, &agent(), changed, 409).await;
+    grant(json!([])).await;
+    for path in [queue, &url] {
+        expect(app, Method::GET, path, &agent(), Value::Null, 403).await;
+    }
+    for kind in ["pdf", "tex"] {
+        assert_eq!(read(kind).await.0.status, 403);
+    }
+    expect(app, Method::POST, &url, &agent(), approve, 403).await;
+    let visible = expect(app, Method::GET, &url, &admin, Value::Null, 200).await;
+    assert_eq!(visible["status"], "approved");
+    assert_eq!(visible["revision"], 3);
+    assert_eq!(
+        visible["history"],
+        json!([claimed["receipt"], approved["receipt"]])
+    );
+    assert!(visible["doi"].is_null());
+    assert_eq!(
+        app.store
+            .durable_collection("zenodoDeposits")
             .count_documents(doc! {})
             .await
             .unwrap(),
