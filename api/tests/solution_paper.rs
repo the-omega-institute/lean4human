@@ -679,6 +679,43 @@ async fn github_submitter_withdrawal_is_visible_on_first_recheck_and_survives_re
     deliver_fixture(Some(false), true, Delivery::Withdraw).await;
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn archive_worker_observes_github_withdrawal_before_writing_and_honors_it_on_restart() {
+    deliver_fixture(Some(false), true, Delivery::WorkerWithdrawal).await;
+}
+
+// The real worker runs indefinitely. Stop only once its sole batch has finished,
+// including the last durable state update. A timeout never counts as completion.
+async fn one_worker_batch(app: &App) {
+    use summer::tracing::{instrument::WithSubscriber, span::Id};
+    use tokio::sync::Notify;
+    use tracing_subscriber::{
+        layer::{Context, SubscriberExt},
+        Layer, Registry,
+    };
+
+    struct Complete(Arc<Notify>);
+    impl Layer<Registry> for Complete {
+        fn on_close(&self, id: Id, context: Context<'_, Registry>) {
+            if context
+                .span(&id)
+                .is_some_and(|span| span.name() == "zenodo_publish")
+            {
+                self.0.notify_one();
+            }
+        }
+    }
+    let completed = Arc::new(Notify::new());
+    let subscriber = Registry::default().with(Complete(completed.clone()));
+    tokio::select! {
+        _ = crate::zenodo::run_pending(app).with_subscriber(subscriber) => panic!("worker exited"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(10),completed.notified()) => {
+            result.expect("worker must finish the selected submission");
+        }
+    }
+}
+
 #[derive(PartialEq)]
 enum Delivery {
     Standard,
@@ -688,6 +725,7 @@ enum Delivery {
     AccountFirst,
     GithubFirst,
     Withdraw,
+    WorkerWithdrawal,
 }
 
 const AGENT_ADMIN: &str = "c22978dc-3e07-4261-9f09-37de3752d92a";
@@ -961,7 +999,10 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, mode: Delivery) {
         use crate::zenodo::release;
         if matches!(
             mode,
-            Delivery::AccountFirst | Delivery::GithubFirst | Delivery::Withdraw
+            Delivery::AccountFirst
+                | Delivery::GithubFirst
+                | Delivery::Withdraw
+                | Delivery::WorkerWithdrawal
         ) {
             release::drain(&app).await.unwrap();
             assert_eq!(
@@ -977,6 +1018,49 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, mode: Delivery) {
             let (admin, url, approved) = approve_single_review(&app, &mode).await;
             let reviews = app.store.durable_collection("publicationReviews");
             let active = reviews.find_one(doc! {}).await.unwrap().unwrap();
+            if mode == Delivery::WorkerWithdrawal {
+                // The publisher is the first observer after the original
+                // submitter adds the withdrawal to the merged PR.
+                data.lock().unwrap().withdrawal_by = Some(456);
+                let files = data.lock().unwrap().file_requests;
+                one_worker_batch(&app).await;
+                let stopped = reviews.find_one(doc! {}).await.unwrap().unwrap();
+                assert_eq!(stopped.get_str("status").unwrap(), "revoked");
+                assert_eq!(stopped.get_i64("revision").unwrap(), 4);
+                assert_eq!(
+                    stopped.get_array("history").unwrap(),
+                    active.get_array("history").unwrap()
+                );
+                let receipts = app.store.durable_collection("zenodoEditions");
+                let edition = doc! {"_id":active.get_str("edition").unwrap()};
+                let withdrawn = receipts.find_one(edition.clone()).await.unwrap().unwrap();
+                assert!(withdrawn.get_bool("revoked").unwrap());
+                assert!(!withdrawn.contains_key("lastReviewAdmission"));
+                let jobs = app.store.durable_collection("zenodoDeposits");
+                assert_eq!(jobs.count_documents(doc! {}).await.unwrap(), 0);
+
+                // The fresh replica sees only the old authorization comment
+                // and a duplicate delivery. The persisted stop must prevail.
+                data.lock().unwrap().withdrawal_by = None;
+                assert_eq!(notice(run).await.unwrap().status(), 202);
+                let mut restart = crate::Application::new(defaults(), &env).await.unwrap();
+                let fresh = Arc::get_mut(&mut restart).unwrap();
+                fresh.http = app.http.clone();
+                fresh
+                    .problem_provisioner
+                    .set_test_origin(provider.url.clone());
+                fresh.zenodo.as_mut().unwrap().mock_endpoint(&auth.url);
+                one_worker_batch(&restart).await;
+                assert_eq!(reviews.find_one(doc! {}).await.unwrap().unwrap(), stopped);
+                assert_eq!(
+                    receipts.find_one(edition).await.unwrap().unwrap(),
+                    withdrawn
+                );
+                assert_eq!(jobs.count_documents(doc! {}).await.unwrap(), 0);
+                assert_eq!(data.lock().unwrap().file_requests, files);
+                db.drop().await.unwrap();
+                return;
+            }
             let previous = if mode == Delivery::Withdraw {
                 use crate::test_http::expect;
                 data.lock().unwrap().withdrawal_by = Some(999);
@@ -1676,7 +1760,7 @@ async fn approve_single_review(app: &App, mode: &Delivery) -> (HeaderMap, String
         1
     };
     assert_eq!(detail["revision"], revision);
-    if *mode == Delivery::Withdraw {
+    if matches!(mode, Delivery::Withdraw | Delivery::WorkerWithdrawal) {
         assert_eq!(detail["rightsSource"], "github");
         assert_eq!(detail["evidence"], "a".repeat(64));
     } else {
