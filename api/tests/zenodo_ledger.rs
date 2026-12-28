@@ -468,7 +468,7 @@ async fn legacy_startup_freezes_queue_and_preserves_citations() {
     batch.id = batch.identity();
     let mut row = batch.filter();
     row.extend(doc!{"platform":true,"queued":true,"items":{(&id):{"state":"pending"},(&published):{"state":"verified","doi":"10.5072/zenodo.42"}}});
-    let batches = app.store.durable_collection(BATCHES);
+    let batches = app.store.durable_collection(HISTORY);
     batches.insert_one(row).await.unwrap();
     freeze_legacy(&app, &batch.origin).await.unwrap();
     assert_eq!(batches.count_documents(doc!{"queued":false,(format!("items.{id}.state")):"needs_evidence",(format!("items.{published}.doi")):"10.5072/zenodo.42"}).await.unwrap(),1);

@@ -691,3 +691,90 @@ async fn retry_lookup_conflict_does_not_bypass_unique_publication_indexes() {
     assert!(ledger::prepare(&app).await.is_err());
     assert!(!app.zenodo_indexes.initialized());
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn historical_batch_index_failure_cannot_stop_review_or_mix_account_history() {
+    let (mut env, db) = mongo_fixture().await;
+    env.insert("PUBLIC_BASE_URL".into(), ORIGIN.into());
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let b = Application::new(defaults(), &env).await.unwrap();
+    let history = db.collection::<Document>("zenodoSubmissions");
+    let one = agent_edition(1);
+    let owner = one.approval.account.clone();
+    let mut prior = Submission {
+        id: String::new(),
+        account: owner.clone(),
+        origin: ORIGIN.into(),
+        uploader: "77".into(),
+        editions: vec![agent_edition(3).id()],
+    };
+    prior.id = prior.identity();
+    let mut row = prior.filter();
+    let old = &prior.editions[0];
+    row.extend(doc!{"platform":true,"createdAt":DateTime::from_millis(1),"queued":false,"done":true,
+        "items":{(old):{"state":"verified","problem":"historical","commit":"e".repeat(40),"title":"Previous paper","doi":"10.5072/zenodo.42"}}});
+    history.insert_one(&row).await.unwrap();
+    // Model inability to install a new unique key on a populated legacy collection.
+    history
+        .create_index(
+            mongodb::IndexModel::builder()
+                .keys(doc! {"origin":1,"editions":1})
+                .build(),
+        )
+        .await
+        .unwrap();
+    let ids = vec![
+        seed_edition(&a, &one).await,
+        seed_edition(&a, &agent_edition(2)).await,
+    ];
+    let (x, y) = tokio::join!(
+        accept(&a, owner.clone(), ids.clone()),
+        accept(&b, owner.clone(), ids.clone())
+    );
+    let new_id = x.unwrap();
+    assert_eq!(y.unwrap(), new_id);
+    assert!(accept(&b, owner, vec![ids[0].clone()]).await.is_err());
+    assert_eq!(history.count_documents(doc! {}).await.unwrap(), 1);
+    assert_eq!(history.find_one(doc! {}).await.unwrap(), Some(row));
+    let data = expect(
+        &b,
+        Method::GET,
+        ACCOUNT_PATH,
+        &browser(&b, "ada", None),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(data["batches"].as_array().unwrap().len(), 2);
+    assert_eq!(data["batches"][0]["batch"], new_id);
+    assert_eq!(data["batches"][1]["batch"], prior.id);
+    assert_eq!(data["batches"][1]["items"][0]["doi"], "10.5072/zenodo.42");
+    assert_eq!(
+        expect(
+            &a,
+            Method::GET,
+            ACCOUNT_PATH,
+            &browser(&a, "eve", None),
+            Value::Null,
+            200
+        )
+        .await,
+        json!({"batches":[]})
+    );
+    assert_eq!(
+        db.collection::<Document>("publicationReviews")
+            .count_documents(doc! {"status":"pending"})
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.collection::<Document>("zenodoDeposits")
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+    db.drop().await.unwrap();
+}

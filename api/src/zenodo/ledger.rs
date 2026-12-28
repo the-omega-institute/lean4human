@@ -60,10 +60,12 @@ pub(super) async fn lineage(app: &App, work: &Value) -> Result<Value> {
     Ok(json!({"version":version,"previous":previous.to_string(),"parent":parent}))
 }
 
-// verus-boundary f6eb58fd97464a441bd0ba9805314aedffc9176747b4c1fc3b6f7532bc1ad097 Establish indexes for private account and queue reads before admitting work.
+// verus-boundary 320cc06631ae495500d0b5d02e9d2af577c3d488416609a2e04e44eaeb5e5161 Establish indexes for private account and queue reads before admitting work.
 pub(super) async fn prepare(app: &App) -> Result<()> {
     app.zenodo_indexes
         .get_or_try_init(|| async {
+            let started = std::time::Instant::now();
+            tracing::info!(event = "zenodo_review_indexes", state = "started");
             review::indexes(app).await?;
             let mut unique = IndexOptions::builder().unique(true).build();
             unique.partial_filter_expression = Some(doc! {"version":{"$exists":true}});
@@ -75,6 +77,7 @@ pub(super) async fn prepare(app: &App) -> Result<()> {
                         .options(unique)
                         .build(),
                 )
+                .max_time(std::time::Duration::from_secs(30))
                 .await?;
             let scoped = IndexOptions::builder()
                 .unique(true)
@@ -94,7 +97,13 @@ pub(super) async fn prepare(app: &App) -> Result<()> {
                         .keys(doc! {"queued":1,"platform":1})
                         .build(),
                 ])
+                .max_time(std::time::Duration::from_secs(30))
                 .await?;
+            tracing::info!(
+                event = "zenodo_review_indexes",
+                state = "ready",
+                duration_ms = started.elapsed().as_secs_f64() * 1000.0
+            );
             Ok::<_, ApiError>(())
         })
         .await?;
@@ -889,9 +898,9 @@ async fn reconcile(app: &App, b: &Submission, id: &str) -> Result<Option<String>
 
 /// Old jobs have no edition-specific approval. Retain the account's original handle, close
 /// the old worker queue and reconcile only a publication that had already been sent.
-// verus-boundary ac619fd5a442b5a3d36cf85663ae6ead27faf9ce4237f70c1d6a7e96e4a10b62 Stop pre-review MongoDB queues, retain immutable account history and reconcile only earlier public records.
+// verus-boundary fa9f30147e659a5b3e3711d3be00e60c329bd3c18a252a20f986d64572838ac9 Stop pre-review MongoDB queues, retain immutable account history and reconcile only earlier public records.
 async fn freeze_legacy(app: &App, origin: &str) -> Result<()> {
-    let collection = app.store.durable_collection(BATCHES);
+    let collection = app.store.durable_collection(HISTORY);
     let filter = doc! {"origin":origin,"platform":true,"done":{"$ne":true}};
     collection
         .update_many(filter.clone(), doc! {"$set":{"queued":false}})

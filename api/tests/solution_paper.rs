@@ -1345,7 +1345,7 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, mode: Delivery) {
         assert_eq!(editions.count_documents(doc! {}).await.unwrap(), 1);
         assert_eq!(editions.count_documents(doc!{"receipt.approval.work.github_submitter":"456","receipt.approval.work.authors.0.name":"Alice Example","receipt.approval.work.authors.0.orcid":{"$exists":false},"receipt.approval.work.authors.1.orcid":"0000-0002-1825-0097","receipt.approval.work.authors.2.name":"The Omega Institute"}).await.unwrap(),1);
         assert_eq!(
-            db.collection::<Document>("zenodoSubmissions")
+            db.collection::<Document>(crate::zenodo::BATCHES)
                 .count_documents(
                     doc! {"queued":early && !legacy && !recovery,"reviewIntake":{"$exists":false}}
                 )
@@ -1528,7 +1528,7 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
         queued,
         expect(app, Method::POST, publish, &user("ada"), batch.clone(), 200).await
     );
-    let queue = db.collection::<Document>("zenodoSubmissions");
+    let queue = db.collection::<Document>(crate::zenodo::BATCHES);
     assert_eq!(queue.count_documents(doc! {}).await.unwrap(), 1);
     assert_eq!(
         queue
@@ -1735,7 +1735,7 @@ async fn exercise_review(app: &App, github: Option<&Arc<Mutex<Fixture>>>) {
         assert_eq!(held["revision"], 3);
         assert_eq!(
             app.store
-                .durable_collection("zenodoSubmissions")
+                .durable_collection(crate::zenodo::BATCHES)
                 .count_documents(doc! {"queued":true})
                 .await
                 .unwrap(),
