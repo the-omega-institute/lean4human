@@ -1890,18 +1890,19 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
     );
 }
 
-fn signed_review_request() -> HeaderMap {
+fn signed_review_request(groups: Option<&[&str]>) -> HeaderMap {
     use crate::{auth::tests::signed_with_kid, identity::now};
     let mut h = HeaderMap::new();
     let issuer = "https://issuer.test";
     let token = |claims| signed_with_kid(&claims, "test").parse().unwrap();
-    h.insert(
-        crate::auth::IDENTITY_HEADER,
-        token(json!({
-            "iss":issuer,"aud":"portal","sub":AGENT_ADMIN,"exp":now()+60,"iat":now(),
-            "jti":uuid::Uuid::new_v4(),"nyx_service_id":"service"
-        })),
-    );
+    let mut assertion = json!({
+        "iss":issuer,"aud":"portal","sub":AGENT_ADMIN,"exp":now()+60,"iat":now(),
+        "jti":uuid::Uuid::new_v4(),"nyx_service_id":"service"
+    });
+    if let Some(groups) = groups {
+        assertion["groups"] = json!(groups);
+    }
+    h.insert(crate::auth::IDENTITY_HEADER, token(assertion));
     h.insert(crate::auth::DELEGATION_HEADER, token(json!({
         "iss":issuer,"aud":issuer,"sub":AGENT_ADMIN,"exp":now()+60,"iat":now(),
         "token_type":"access","delegated":true,"delegation_origin":"service","scope":"account:read"
@@ -1923,15 +1924,24 @@ async fn exercise_agent_review(app: &App) {
     );
     let queue = "/api/v1/admin/publication-reviews";
     let policy = "/api/v1/admin/permissions";
-    let grant = async |roles: Value| {
+    let grant = async |roles: Value, condition: Value| {
         let before = expect(app, Method::GET, policy, &admin, Value::Null, 200).await;
         let edit = json!({"organizationId":before["organizationId"],"subject":before["subject"],
-            "revision":before["revision"],"action":"paper.publication-review","agentRoles":roles});
+            "revision":before["revision"],"action":"paper.publication-review",
+            "agentRoles":roles,"proxyCondition":condition});
         expect(app, Method::PUT, policy, &admin, edit, 200).await;
     };
-    let agent = signed_review_request;
+    let agent = || signed_review_request(Some(&["editors", "reviewers"]));
     expect(app, Method::GET, queue, &agent(), Value::Null, 403).await;
-    grant(json!(["admin"])).await;
+    grant(json!(["admin"]), Value::Null).await;
+    let unrestricted = signed_review_request(None);
+    expect(app, Method::GET, queue, &unrestricted, Value::Null, 200).await;
+    let condition = json!({"groups":["reviewers"]});
+    grant(json!(["admin"]), condition.clone()).await;
+    for groups in [None, Some(&["editors"][..])] {
+        let denied = signed_review_request(groups);
+        expect(app, Method::GET, queue, &denied, Value::Null, 403).await;
+    }
     let inbox = expect(app, Method::GET, queue, &agent(), Value::Null, 200).await;
     assert_eq!(inbox["subject"], AGENT_ADMIN);
     assert_eq!(inbox["items"].as_array().unwrap().len(), 1);
@@ -2003,6 +2013,17 @@ async fn exercise_agent_review(app: &App) {
     stale["revision"] = json!(2);
     stale["requestId"] = json!(uuid::Uuid::new_v4());
     expect(app, Method::POST, &url, &agent(), stale, 409).await;
+    // A live lease and the same subject cannot replace a required signed group.
+    let changed_groups = signed_review_request(Some(&["editors"]));
+    expect(
+        app,
+        Method::POST,
+        &url,
+        &changed_groups,
+        approve.clone(),
+        403,
+    )
+    .await;
     let send = async || {
         let (status, headers, result) =
             raw_call(app, Method::POST, &url, agent(), approve.clone()).await;
@@ -2033,7 +2054,7 @@ async fn exercise_agent_review(app: &App) {
     let mut changed = approve.clone();
     changed["evidence"] = json!("Changed evidence cannot reuse this request ID.");
     expect(app, Method::POST, &url, &agent(), changed, 409).await;
-    grant(json!([])).await;
+    grant(json!([]), condition).await;
     for path in [queue, &url] {
         expect(app, Method::GET, path, &agent(), Value::Null, 403).await;
     }
