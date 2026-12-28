@@ -1131,3 +1131,12 @@ pub(crate) fn consent_replay(
 ) -> bool {
     current == proposed && terms_match && choice_matches
 }
+
+/// Only browser reads carry ambient cookie authority. Reject explicit foreign
+/// origins or fetch metadata even on navigations that omit Origin.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!browser || (origin_allowed && !foreign_fetch)),
+))]
+pub(crate) fn consent_read(browser: bool, origin_allowed: bool, foreign_fetch: bool) -> bool {
+    !browser || (origin_allowed && !foreign_fetch)
+}

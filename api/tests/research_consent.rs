@@ -99,6 +99,10 @@ async fn two_devices_replay_withdraw_race_and_restart() {
     let peer = Application::new(defaults(), &env).await.unwrap();
     let h = account(&app, "alice");
     let key = auth::account_key("https://issuer.test", "alice");
+    let mut cross_site = h.clone();
+    cross_site.remove("origin");
+    cross_site.insert("sec-fetch-site", "cross-site".parse().unwrap());
+    expect(&app, Method::GET, PATH, &cross_site, Value::Null, 403).await;
     let (_, headers, empty) = call(&app, Method::GET, PATH, h.clone(), Value::Null).await;
     assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(empty["revision"], 0);

@@ -143,12 +143,23 @@ async fn load(app: &App, id: &str) -> Result<Consent> {
     params(("X-Chrono-Expected-Subject"=Option<String>,Header,description="Browser account check only. Omit on NyxID.")),
     responses((status=200,description="Current site and account only. A missing or outdated mandate has empty scopes.",body=Consent),
     (status=401,description="Sign in required"),(status=403,description="Invalid principal or origin"),(status=409,description="Account changed"),(status=503,description="Unavailable")))]
-// verus-boundary bc36b1ae33df0124e9e2921a2d712caaf80bf80ec1c50aa68bcfc9d9238e3ca9 Resolve a verified person with paper_principal and reject foreign browser origins, then read only the scoped record.
+// verus-boundary 79c751096d839888545c6886b66b4972d8cb91bb762a35e4330e5aa73409dfb8 Resolve a verified person with paper_principal and reject foreign browser origins, then read only the scoped record.
 pub(crate) async fn read(State(app): State<App>, headers: HeaderMap) -> Result<Json<Consent>> {
     let (issuer, subject, channel) =
         auth::paper_principal(&app, &headers, &Method::GET, false).await?;
-    if channel == "browser" && headers.contains_key("origin") {
-        app.browser.as_ref().ok_or(CORRUPT)?.origin(&headers)?;
+    let origin_allowed = !headers.contains_key("origin")
+        || app
+            .browser
+            .as_ref()
+            .ok_or(CORRUPT)?
+            .origin(&headers)
+            .is_ok();
+    let foreign_fetch = headers
+        .get_all("sec-fetch-site")
+        .iter()
+        .any(|value| value != "same-origin" && value != "none");
+    if !policy::consent_read(channel == "browser", origin_allowed, foreign_fetch) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "invalid_origin"));
     }
     let id = key(&app, &auth::account_key(&issuer, &subject))?;
     Ok(Json(load(&app, &id).await?))
