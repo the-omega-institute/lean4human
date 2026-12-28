@@ -78,6 +78,9 @@ pub(super) struct TreeWrite {
     #[serde(default)]
     freeze: bool,
     content_license: Option<String>,
+    /// Current readResearchConsent revision for a standing inventory grant. Omit only for a separate one-off grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    research_consent_revision: Option<i64>,
 }
 
 // verus-boundary acb0c83f5b18300d6aca62892ddf45fab7542410f0f74357d828b391958aa8c2 Converts wire keys, ordered child arrays and page coordinates to visit, in_range and complete decisions.
@@ -408,7 +411,7 @@ fn build_manifest(
 #[utoipa::path(post,path="/api/v1/account/paper-trees",operation_id="savePaperTree",request_body=TreeWrite,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Owner-only immutable revision and material pins. Freeze records a snapshot without dispatching it."),(status=400,description="Invalid outline, range, edit, UUID or licence."),(status=409,description="Stale revision or conflicting request.")))]
-// verus-boundary 12b3b023c2c224628b3a99d2ee0033bbf1dc91bd2d381739eb3a211fc59b75fc Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
+// verus-boundary a12781d05d9aa9b7ab52462eab1d104c03fa473e7f0749896e12a20103a0e8ec Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
 pub(super) async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -480,6 +483,15 @@ pub(super) async fn save(
     "manifest":snapshot,"requestId":&input.request_id,"requestDigest":&digest,"digest":hash};
     if let Some(edit) = input.edit {
         row.insert("material", serialize_to_document(&edit).map_err(|_| BAD)?);
+    }
+    if input.content_license.is_some() || input.research_consent_revision.is_some() {
+        crate::research_consent::inventory_basis(
+            &a,
+            &owner,
+            input.research_consent_revision,
+            &mut row,
+        )
+        .await?;
     }
     let receipt = match c.insert_one(&row).await {
         Ok(_) => manifest(&row)?,

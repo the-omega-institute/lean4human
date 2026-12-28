@@ -6,6 +6,7 @@ import {
   Award, BadgeCheck, Code2, Copy, FileSearch, FileText, GitCommitHorizontal, ListFilter, Orbit, Search, SlidersHorizontal, X,
 } from 'lucide-react'
 import { referenceText } from './paperCitation'
+import { PublicationHelp } from './PublicationHelp'
 import { contributionTermsHref, paperHref } from './paperRoutes'
 import { MathText } from './MathText'
 import { LeanCode } from './LeanCode'
@@ -273,7 +274,7 @@ export function CatalogRow({ problem, locale, filters }: {
             <a className="solution-paper catalog-paper-tag" href={solutionPaperHref(locale, filters, 'available')}>
               <FileText size={14} aria-hidden="true" />{t.hasSolutionPaper}
             </a>
-            <DoiLink record={paperRecord(problem.solutionPaper.recordOrigin, problem.solutionPaper.doi)} locale={locale} />
+            <DoiLink record={paperRecord(problem.solutionPaper.recordOrigin, problem.solutionPaper.doi, problem.solutionPaper.reviewStatus)} locale={locale} />
           </>}
         </div>
         <div className="catalog-row-record">
@@ -497,7 +498,10 @@ export function SolutionPaperRecord({ locale, paper, children }: {
 }) {
   const t = messages(locale, 'problems')
   const { pdfUrl, recordOrigin, doi, conceptDoi, bibliography } = paper
-  const record = paperRecord(recordOrigin, doi)
+  const copy = messages(locale, 'account')
+  const record = paperRecord(recordOrigin, doi, paper.reviewStatus)
+  const status = record ? 'verified' : paper.reviewStatus === 'verified' ? 'uncertain' : paper.reviewStatus ?? 'files_only'
+  const release = pdfUrl.match(/\/releases\/download\/(solution-paper-([0-9a-f]{40}))\/paper\.pdf$/)
   const day = bibliography?.publishedOn.slice(0, 10)
   const citation = bibliography && record ? referenceText({
     title: bibliography.title, authors: bibliography.authors, version: bibliography.version,
@@ -508,6 +512,13 @@ export function SolutionPaperRecord({ locale, paper, children }: {
       <FileText size={18} aria-hidden="true" />{t.solutionPaper} PDF<ArrowUpRight size={15} aria-hidden="true" />
     </a>
     {children}
+    <div className="publication-note">
+      <strong>{copy.publicationRelease} · {copy['zenodo-' + status]}</strong>
+      {release && <> · <a className="catalog-text-link" href={pdfUrl.replace(release[0], '/releases/tag/' + release[1])}
+        rel="noreferrer"><code>{release[2].slice(0, 10)}</code></a></>}
+      <p>{copy.publicationScope}</p>
+      <PublicationHelp locale={locale} />
+    </div>
     {record && <section className="solution-record" aria-label={t.solutionPaper}>
       <div className="solution-edition">
         <DoiLink record={record} locale={locale} />

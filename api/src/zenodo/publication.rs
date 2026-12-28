@@ -109,7 +109,7 @@ async fn same_file(r: Response, descriptor: &Value) -> bool {
     descriptor["sha256"] == hash
 }
 
-// verus-boundary fb2a2580564de54fc27ab91d3550c6145789925783f1faefe30b579ffd616720 Check the Zenodo version record and both files at the configured origin.
+// verus-boundary 4e5a074d62b4ad62774c9f1ac993fb20bb267ddc77bd8fb1b15b71184748962f Check the Zenodo version record and both files at the configured origin.
 async fn verified_parent<F: Future<Output = Option<Response>>>(
     origin: &str,
     work: &Value,
@@ -118,6 +118,12 @@ async fn verified_parent<F: Future<Output = Option<Response>>>(
 ) -> Option<String> {
     let base = format!("{origin}/api/records");
     let (prefix, id) = rdm::record(doi)?;
+    if !matches!(
+        (origin, prefix),
+        ("https://zenodo.org", "10.5281") | ("https://sandbox.zenodo.org", "10.5072")
+    ) {
+        return None;
+    }
     let expected = draft(work)?;
     let record: Value = read(&send, Url::parse(&format!("{base}/{id}")).ok()?, RDM).await?;
     if !same_record(&record, &expected, work, id, doi) {

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { Agent } from 'node:http'
 import { connect } from 'node:net'
 import { fileURLToPath } from 'node:url'
@@ -36,7 +38,10 @@ export function apiProxy(ports: number[]) {
 const ports = (process.env.L4H_API_PORTS ?? process.env.PORT ?? '3001').split(',').map(Number)
 
 export default defineConfig({
-  define: { 'import.meta.env.VITE_SOURCE_URL': JSON.stringify(sourceUrl) },
+  define: {
+    'import.meta.env.VITE_SOURCE_URL': JSON.stringify(sourceUrl),
+    'import.meta.env.VITE_RESEARCH_DIGEST': JSON.stringify(createHash('sha256').update(readFileSync(root('../api/src/research-agreement.json'))).digest('base64url')),
+  },
   plugins: [react()],
   build: {
     rolldownOptions: {
@@ -51,7 +56,7 @@ export default defineConfig({
     },
   },
   server: {
-    fs: { allow: [root('./'), root('../locales.json')] },
+    fs: { allow: [root('./'), root('../locales.json'), root('../api/src/research-agreement.json')] },
     proxy: { '/api': apiProxy(ports) },
   },
 })

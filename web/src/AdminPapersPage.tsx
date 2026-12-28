@@ -6,6 +6,7 @@ import {
   researchPresenceSchema, researchPresenceView, researchSchema, researchSessionKey, type ResearchFilters,
 } from './adminPapers'
 import { ResearchDispatch, SessionPages } from './ResearchDispatch'
+import { PublicationDesk, type DraftProps, type ReviewDraft } from './PublicationDesk'
 import { readAccountSample } from './account'
 import { taskCountdown } from './paperAssignmentModel'
 import { formatEventTime, navigateTo, pageHref, type Locale } from './locale'
@@ -296,13 +297,21 @@ function Rounds({ locale, subject, status, before, onAccessError }: {
   </section>
 }
 
-function Dashboard({ locale, subject, refreshAccount }: { locale: Locale; subject: string; refreshAccount: () => void }) {
+function Dashboard({ locale, subject, refreshAccount, draft, onDraft }: DraftProps & {
+  locale: Locale; subject: string; refreshAccount: () => void
+}) {
   const [error, setError] = useState('')
+  useEffect(() => { if (error) onDraft() }, [error, onDraft])
   const copy = messages(locale, 'adminPapers')
   const query = new URLSearchParams(location.search)
   if (error) return <div className="permission-state"><p role="alert">{copy[error]}</p>
     <button type="button" className="secondary-button" onClick={refreshAccount}>{copy.checkAccount}</button></div>
+  if (query.get('view') === 'publication') return <PublicationDesk key={location.search + locale} locale={locale}
+    subject={subject} query={query} onAccessError={setError} draft={draft} onDraft={onDraft} />
   return <div className="admin-overview-grid">
+    <a className="publication-entry" href={pageHref(locale, 'admin/papers') + '?view=publication'}>
+      {copy.deskTitle} <ArrowRight size={16} aria-hidden="true" />
+    </a>
     <OnlineAgents locale={locale} subject={subject} onAccessError={setError} />
     <Research locale={locale} subject={subject} onAccessError={setError} />
     <Dispatch locale={locale} subject={subject} onAccessError={setError} />
@@ -315,6 +324,10 @@ export default function AdminPapersPage({ locale, account }: { locale: Locale; a
   const copy = messages(locale, 'adminPapers')
   const accountCopy = messages(locale, 'account')
   const subject = account.session?.user?.subject
+  // Following a source link rechecks the session when the reviewer returns. Keep only unsent text in memory.
+  const [draft, setDraft] = useState<ReviewDraft>()
+  const reviewId = new URLSearchParams(location.search).get('review')
+  useEffect(() => { setDraft(undefined) }, [subject, account.error, account.leaving, reviewId])
   return <main className="shell admin-papers">
     <a className="back-link" href={pageHref(locale, 'account')}><ArrowLeft size={15} aria-hidden="true" />{accountCopy.title}</a>
     <header className="admin-overview-heading"><h1 id="admin-papers-heading" tabIndex={-1}>{copy.title}</h1>
@@ -322,7 +335,8 @@ export default function AdminPapersPage({ locale, account }: { locale: Locale; a
     {account.error ? <div className="permission-state"><p role="alert">{accountCopy[account.error]}</p>
       <button type="button" className="secondary-button" onClick={account.refresh}>{accountCopy.check}</button></div>
       : !account.session || account.checkingSession || account.leaving ? <p role="status">{accountCopy.checking}</p>
-      : subject ? <Dashboard key={subject} locale={locale} subject={subject} refreshAccount={account.refresh} />
+      : subject ? <Dashboard key={subject} locale={locale} subject={subject} refreshAccount={account.refresh}
+        draft={draft} onDraft={setDraft} />
       : <p>{copy.signedOut} <a className="back-link" href={pageHref(locale, 'account')}>{accountCopy.title}</a></p>}
   </main>
 }

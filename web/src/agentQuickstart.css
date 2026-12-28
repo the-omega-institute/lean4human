@@ -111,3 +111,16 @@
   .research-sessions button, .research-sessions summary { min-height: 44px; }
   .agent-workspace .skill-invocation-actions a { display: inline-flex; align-items: center; }
 }
+
+.research-consent { min-width: 0; margin-block: 1rem; line-height: 1.6; font-size: .875rem; overflow-wrap: anywhere; }
+.research-consent header, .research-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+.research-consent p, .research-actions:not(:empty) { margin-block: .55rem; }
+.research-consent a:not(.secondary-button), .research-consent summary { color: var(--text-accent); }
+.research-consent details { margin-block: .5rem; }
+.research-consent summary { width: fit-content; padding-block: .4rem; cursor: pointer; font-weight: 600; }
+.research-consent fieldset { min-width: 0; margin: .5rem 0; padding: 0; border: 0; }
+.research-consent legend { color: var(--muted); margin-bottom: .45rem; }
+.research-consent label { display: flex; gap: .65rem; align-items: flex-start; padding-block: .45rem; }
+.research-consent input[type="checkbox"] { flex: none; margin-top: .14rem; width: 1.1rem; height: 1.1rem; accent-color: var(--accent); }
+.research-confirm { border-top: 1px solid var(--line); }
+.research-consent button:disabled { opacity: .6; cursor: default; }

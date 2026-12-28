@@ -44,6 +44,11 @@ test('only the registered GitHub repository and exact paper release can supply t
     assert.deepEqual(await read({ sourceUrl: 'unused', doi: '10.5072/zenodo.123' }), { pdfUrl })
     const published = { doi, conceptDoi, recordOrigin, bibliography }
     if (owner === 'lean4human') {
+      for (const reviewStatus of ['pending', 'claimed', 'approved', 'returned', 'needs_evidence', 'rejected', 'uncertain']) {
+        assert.deepEqual(await read({ ...published, reviewStatus, privateReason: 'secret' }), { pdfUrl, reviewStatus })
+      }
+      assert.deepEqual(await read({ ...published, reviewStatus: 'future' }), { pdfUrl, reviewStatus: 'uncertain' })
+      assert.deepEqual(await read({ ...published, reviewStatus: 'verified' }), { pdfUrl, reviewStatus: 'verified', ...published })
       assert.deepEqual(await read(published), { pdfUrl, ...published })
       assert.deepEqual(await read({ doi, recordOrigin }), { pdfUrl, doi, recordOrigin })
       assert.deepEqual(await read(testRecord), { pdfUrl })
@@ -94,6 +99,25 @@ test('catalog paper badges need no detail requests and malformed optional fields
   assert.deepEqual(page.problems.map(problem => problem.solutionPaper),
     [{ doi, recordOrigin }, {}, {}, undefined, undefined, undefined, testRecord, {}, {}])
   assert.equal(fetchPage.mock.callCount(), 1)
+})
+
+test('a new preprint cannot reuse the previous edition’s archive or imply a journal review', async t => {
+  const { SolutionPaperRecord } = await problemRenderer(t)
+  const pending = { doi, recordOrigin, reviewStatus: 'approved' }
+  const page = await browseProblems('zh', { tags: [], q: '' }, new AbortController().signal, async () =>
+    Response.json({ problems: [{ status: 'proved', tags: [], title: 'Q', solutionPaper: pending }] }))
+  assert.deepEqual(page.problems[0].solutionPaper, {})
+  const pdfUrl = 'https://github.com/lean4human/q/releases/download/solution-paper-' + 'a'.repeat(40) + '/paper.pdf'
+  for (const locale of ['zh', 'en']) {
+    const markup = renderToStaticMarkup(createElement(SolutionPaperRecord, {
+      locale, paper: { ...pending, pdfUrl, bibliography, conceptDoi, reason: 'secret' },
+    }))
+    assert.ok(markup.includes(pdfUrl))
+    assert.match(markup, locale === 'zh' ? /待归档/ : /awaiting archiving/i)
+    assert.match(markup, locale === 'zh' ? /同行评审/ : /peer review/)
+    assert.match(markup, /#contact-email/)
+    assert.doesNotMatch(markup, /doi\.org|BibTeX|ORCID|secret|Exact A/)
+  }
 })
 
 async function problemRenderer(t: TestContext) {

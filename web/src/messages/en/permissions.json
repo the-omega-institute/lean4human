@@ -1,5 +1,6 @@
 {
   "downloadCatalog": "Download public problem and proof receipt backup",
+  "action.paper.publication-review": "Review paper deposits (authorized agents of current administrators only)",
   "action.paper.moderate": "Return inventories, restrict paper participation and decide appeals",
   "title": "Organization permissions",
   "organization": "NyxID organization ID",

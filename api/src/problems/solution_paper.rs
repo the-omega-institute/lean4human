@@ -149,7 +149,7 @@ struct PublishedPaper {
 }
 
 impl PublishedPaper {
-    // verus-boundary 9da9f43e936026a985f7a85a40f435c0a919201fde24a79ab56a57133efebf52 Check the saved receipt coordinates via paper_binding and format URLs from the registered repository and verified SHA.
+    // verus-boundary 48c20ee3342b983a8fac1c532d73f22220c2a76fd1ae7fb1ba4f7008b66c846e Check the saved receipt coordinates via paper_binding and format URLs from the registered repository and verified SHA.
     fn metadata(self, topic: &Topic) -> Result<PaperMetadata> {
         if !policy::paper_binding(
             self.repo == topic.id.to_string()
@@ -183,6 +183,7 @@ impl PublishedPaper {
             concept_doi: None,
             record_origin: None,
             bibliography: None,
+            review_status: None,
         })
     }
 }
@@ -208,6 +209,8 @@ pub(crate) struct PaperMetadata {
     record_origin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bibliography: Option<Bibliography>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_status: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -905,8 +908,18 @@ pub(crate) async fn current(app: &App, work: &Value, account: &str) -> Result<()
     Ok(())
 }
 
-// verus-boundary cc75383cc488e5607749e2647e420ab821372bc9611853e507c1b4846ac09e30 Compare the complete approved provenance and both descriptors to the scoped GitHub Release, then return the verified bytes.
+// verus-boundary 7bc518ce971689db5d1b5e73e9a8a22d669e348af6f5e094968c9fa7c6da7e12 Compare the complete approved provenance and both descriptors to the scoped GitHub Release, then return the verified bytes.
 pub(crate) async fn originals(app: &App, work: &Value, account: &str) -> Result<(Bytes, Bytes)> {
+    let (pdf, source, _) = review_files(app, work, account).await?;
+    Ok((pdf, source))
+}
+
+// verus-boundary 45c5495a50b7b0e8cbf3862c6db3bf13b8009b47f5549f490597c441af92c087 Read verified GitHub assets via current, compare their coordinates and return the immutable bytes.
+pub(crate) async fn review_files(
+    app: &App,
+    work: &Value,
+    account: &str,
+) -> Result<(Bytes, Bytes, Bytes)> {
     current(app, work, account).await?;
     let problem = work["problem"].as_str().ok_or(MISSING)?;
     let (topic, paper) =
@@ -936,10 +949,10 @@ pub(crate) async fn originals(app: &App, work: &Value, account: &str) -> Result<
     {
         return Err(MISSING);
     }
-    Ok((paper.pdf, paper.source))
+    Ok((paper.pdf, paper.source, paper.tex))
 }
 
-// verus-boundary ef4f006b7753575db6054d8c928681b64ed36dce0d7a4376ca45ec2cc5f06da7 Verify the publication files and require their unique merged GitHub pull, independent of any website account.
+// verus-boundary ef56dd5200427b5c86ad89222affa30c76c05d090b5b1b2a39fd52cf9cccdc98 Verify the publication files and require their unique merged GitHub pull, independent of any website account.
 pub(crate) async fn github_paper(app: &App, version: Version) -> Result<(Value, Bytes)> {
     let topic = version.topic.clone();
     let problem = topic.problem.as_str();
@@ -1002,7 +1015,7 @@ pub(crate) async fn github_paper(app: &App, version: Version) -> Result<(Value, 
         serde_json::json!({"problem":problem,"repository":topic.repository,"repository_id":repo.to_string(),
       "target_sha256":topic.target,"proof_sha":topic.proof,"first_merge":topic.first,"first_github_id":first,
       "commit":commit,"tex_sha256":m.tex_sha256,"published_on":paper.published.ok_or(MISSING)?,
-      "github_pull":number,"github_submitter":author.to_string(),"work":origin.work().ok_or(MISSING)?,
+      "github_head":pull["head"]["sha"],"github_pull":number,"github_submitter":author.to_string(),"work":origin.work().ok_or(MISSING)?,
       "pdf":{"sha256":m.pdf_sha256,"bytes":paper.pdf.len()},"source":{"sha256":m.source_sha256,"bytes":paper.source.len()}}),
         paper.tex,
     ))
@@ -1033,7 +1046,7 @@ pub(crate) async fn announce(
     Ok(())
 }
 
-// verus-boundary 241ffd56f3c4fbf7d77e13f432c9a68daa5f3afcb83865bc9579e4518ab486ee Bind live GitHub metadata to the accepted solution and use a conditional MongoDB update to prevent stale completions from replacing a newer run.
+// verus-boundary 4636daff0ec64239867d3077b36cc211877275e13f9900adec73fbd904d6688e Bind live GitHub metadata to the accepted solution and use a conditional MongoDB update to prevent stale completions from replacing a newer run.
 pub(crate) async fn refresh_links(
     app: &App,
     problem: &str,
@@ -1100,6 +1113,7 @@ pub(crate) async fn refresh_links(
     if updated.matched_count == 0 {
         return Err(ApiError(StatusCode::CONFLICT, "solution_paper_changed"));
     }
+    zenodo::review::supersede(app, &metadata.repository, &metadata.commit, version.number).await?;
     Ok((metadata, version))
 }
 
@@ -1148,7 +1162,7 @@ enum PaperView {
         (status=200,description="Pinned GitHub assets for the latest published paper merge.",body=PaperMetadata),
         (status=400,description="Invalid publication view or linksOnly flag."),
         (status=404,description="No matching publication"),(status=503,description="Provider unavailable")))]
-// verus-boundary fcbeeaf74568e2a86d1847e14811ea41b756b36ef8067fec5c11f0cf10792d35 Serve the links, public ledger or archive lookup selected by the Axum query and omit unavailable enrichment.
+// verus-boundary c2854351383477a7b964d14f111894e5c60a8948a202015100164d0ea5ff5768 Serve the links, public ledger or archive lookup selected by the Axum query and omit unavailable enrichment.
 pub(super) async fn metadata(
     State(app): State<App>,
     Path(problem): Path<String>,
@@ -1170,6 +1184,18 @@ pub(super) async fn metadata(
                 paper.concept_doi = record.concept;
                 paper.record_origin = Some(record.service);
             }
+        }
+        if paper.doi.is_none() {
+            paper.review_status = zenodo::review::public_status(
+                &app,
+                &paper.repository,
+                &paper.commit,
+                &paper.pdf_sha256,
+                &paper.source_sha256,
+            )
+            .await
+            .ok()
+            .flatten();
         }
         return Ok(Json(paper));
     }
@@ -1204,3 +1230,75 @@ pub(super) async fn metadata(
 #[cfg(test)]
 #[path = "../../tests/solution_paper.rs"]
 mod tests;
+
+/// GitHub itself supplies the comment author, pull and merged head. A withdrawal is terminal.
+// verus-boundary 0fff8b17dff45fdf7861b744fc8235245b0c9d4431c4a53392fe953bfc97c854 Read bounded GitHub comments through the installation for the verified topic and merged pull.
+pub(crate) async fn instructions(app: &App, w: &Value) -> Result<Vec<Value>> {
+    let (topic, _) = Topic::read(app, w["problem"].as_str().ok_or(MISSING)?).await?;
+    if w["repository_id"].as_str() != Some(topic.id.to_string().as_str())
+        || w["repository"] != topic.repository
+    {
+        return Err(MISSING);
+    }
+    let access = app
+        .problem_provisioner
+        .proof_access(&topic.installation, topic.id)
+        .await
+        .map_err(provider_error)?;
+    let reader = Reader {
+        access: &access,
+        http: &app.http,
+        topic: &topic,
+    };
+    let pr = w["github_pull"].as_u64().ok_or(MISSING)?;
+    let mut result = Vec::new();
+    for page in 1..=10 {
+        let comments = reader
+            .json(&format!("/issues/{pr}/comments?per_page=100&page={page}"))
+            .await?;
+        let rows = comments.as_array().ok_or(UNAVAILABLE)?;
+        result.extend(
+            rows.iter()
+                .filter(|r| {
+                    r["body"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("/lean4human "))
+                })
+                .cloned(),
+        );
+        if rows.len() < 100 {
+            return Ok(result);
+        }
+    }
+    Err(UNAVAILABLE)
+}
+
+// verus-boundary 35f16980dceb1f560166a493dd38342523f8904c2f3a2448c4ff6002a4a67d5b Bind the verified release to the monotone GitHub workflow number from the topic or the current run.
+pub(crate) async fn review_run(app: &App, w: &Value) -> Result<i64> {
+    let (topic, stored) = Topic::read(app, w["problem"].as_str().ok_or(MISSING)?).await?;
+    if let Some(saved) = stored {
+        let paper: PublishedPaper = bson::deserialize_from_document(saved).map_err(|_| MISSING)?;
+        if w["commit"] != paper.commit
+            || w["repository"] != topic.repository
+            || w["pdf"]["sha256"] != paper.pdf
+            || w["source"]["sha256"] != paper.source
+        {
+            return Err(MISSING);
+        }
+        return Ok(paper.number);
+    }
+    // The signed release inbox may be behind an account's already verified, current release.
+    let access = app
+        .problem_provisioner
+        .proof_access(&topic.installation, topic.id)
+        .await
+        .map_err(provider_error)?;
+    Ok(Reader {
+        access: &access,
+        http: &app.http,
+        topic: &topic,
+    }
+    .version(Some(w["commit"].as_str().ok_or(MISSING)?))
+    .await?
+    .number)
+}
