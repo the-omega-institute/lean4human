@@ -398,6 +398,8 @@ pub(super) struct Cache {
     objects: Mutex<HashMap<String, Bytes>>,
     #[cfg(test)]
     mock: std::sync::OnceLock<()>,
+    #[cfg(test)]
+    lose_receipt: std::sync::atomic::AtomicBool,
 }
 
 impl Cache {
@@ -443,7 +445,7 @@ impl Cache {
             .await
     }
 
-    // verus-boundary 7a783b3283a4ddc1f3b88184800c818719dcee8d81843b9ecf29f93a2dd8ccce Pass the validated anonymous file to the conditional CDN writer on a cache miss.
+    // verus-boundary 7f161ea15cd272d9a1210187f4e366c8fb18070b06b7a343dd38fa01c09e85b9 Pass the validated anonymous file to the conditional CDN writer on a cache miss.
     async fn store(&self, http: &reqwest::Client, staged: Staged, pdf: bool) -> Result<Original> {
         let Staged {
             item,
@@ -454,7 +456,7 @@ impl Cache {
         if !exists {
             #[cfg(test)]
             if self.storage.is_none() || self.mock.get().is_some() {
-                tests::store_mock(self, &item, file, &md5);
+                tests::store_mock(self, &item, file, &md5)?;
                 return Ok(item);
             }
             self.storage
@@ -1026,7 +1028,7 @@ impl Reader<'_> {
         Staged::receive(item, response, exists).await
     }
 
-    // verus-boundary d620cbbdce53e2359601addac045e407693c0b515fd02a8ac76a259158846684 Bind the GitHub manifest and both inspected files before sharing the CDN descriptors.
+    // verus-boundary 9b19e6b0fa122cd115c9318dc2ac44255f1ebecba63c3f48f759e16e56c03674 Bind the GitHub manifest and both inspected files before sharing the CDN descriptors.
     async fn load_version(&self, cache: &Cache, version: Version) -> Result<Paper> {
         if let Some((_, paper)) = cache
             .last
@@ -1072,16 +1074,16 @@ impl Reader<'_> {
         })
         .await
         .map_err(|_| UNAVAILABLE)??;
-        // Finish both conditional writes, even if one side fails.
-        let (pdf, source) = tokio::join!(
-            cache.store(self.http, pdf, true),
-            cache.store(self.http, source, false)
-        );
+        // Signing and reporting usage both update the same versioned bucket.
+        // Finish the PDF first. On failure the next intake reconciles existing
+        // objects before attempting a missing file.
+        let pdf = cache.store(self.http, pdf, true).await?;
+        let source = cache.store(self.http, source, false).await?;
         let paper = Paper {
             tex: tex.into(),
             published,
-            pdf: pdf?,
-            source: source?,
+            pdf,
+            source,
             metadata: m,
             manifest_sha256,
         };
