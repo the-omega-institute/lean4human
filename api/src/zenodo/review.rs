@@ -135,29 +135,43 @@ impl Review {
         Ok((r, enabled))
     }
 
-    // verus-boundary 72495366ad1be515026eb5ec942f522c57b225d0c48c313dca832a591a9c0723 Project immutable materials, GitHub links, authority and history to the administrator response.
+    // verus-boundary f905f345a646fa88cdd827afe09ffb5782f01d1b4488c53da8a9f51df32a3e9c Project immutable materials, GitHub links, authority and history to the administrator response.
     async fn detail(&self, app: &App, actor: &str) -> Result<Json<Value>> {
         let (r, enabled) = self.material(app).await?;
         let w = &r.approval.work;
         let github = w.get("github_pull").is_some();
-        let mut output = self.summary(actor);
-        let rights = if enabled
-            && !matches!(
-                self.status.as_str(),
-                "rejected" | "returned" | "superseded" | "verified" | "revoked"
-            ) {
+        let active = !matches!(
+            self.status.as_str(),
+            "rejected" | "returned" | "superseded" | "verified" | "revoked"
+        );
+        let rights = if active && enabled {
             right(app, &self.edition, &r).await.ok()
         } else {
             None
         };
-        let url = format!("https://github.com/{}", self.repository);
+        // The GitHub check can durably revoke this very review. Return the saved
+        // revision without looking up the comment twice or mixing two mandates.
+        let current;
+        let row = if active && (!enabled || (github && rights.is_none())) {
+            current = load(app, &self.id).await?;
+            if current.edition != self.edition
+                || current.batch != self.batch
+                || current.account != self.account
+            {
+                return Err(CHANGED);
+            }
+            &current
+        } else {
+            self
+        };
+        let mut output = row.summary(actor);
+        let url = format!("https://github.com/{}", row.repository);
         let release = format!("{url}/releases/download/solution-paper-{}", self.commit);
         output["work"] = w.clone();
         output["pdfUrl"] = json!(format!("{release}/paper.pdf"));
         output["sourceUrl"] = json!(format!("{release}/source.zip"));
         output["texUrl"] = json!(format!("{url}/blob/{}/paper/note.tex", self.commit));
-        output["history"] = json!(self.history);
-        output["previous"] = json!(self.previous);
+        output["history"] = json!(row.history);
         output["rightsReady"] = json!(rights.is_some());
         output["rightsSource"] = json!(if github {
             "github"
@@ -167,9 +181,9 @@ impl Review {
             "edition"
         });
         output["consentRevision"] = json!(r.consent_revision);
-        output["evidence"] = json!(rights.or_else(|| self.rights.clone()));
+        output["evidence"] = json!(rights.or_else(|| row.rights.clone()));
         if !github {
-            output["submitterRef"] = json!(self.account.get(..12));
+            output["submitterRef"] = json!(row.account.get(..12));
         }
         output["uploader"] = json!(r.approval.uploader);
         Ok(Json(output))
