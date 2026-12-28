@@ -7,7 +7,7 @@ use summer::tracing::Instrument as _;
 use tokio::runtime::Handle;
 
 const JOBS: &str = "zenodoDeposits";
-// verus-boundary a4f6b287cebf8208337c8e8833e1226c4b6c081881607991d7c393a459d63b72 Use only the latest locally verified publication of this repository for the RDM versions endpoint.
+// verus-boundary 50b48c9d1a62a72a857a105aeabc9a62a5ce50430643d96af5eac7e27505e136 Use only the latest locally verified publication of this repository for the RDM versions endpoint.
 pub(super) async fn lineage(app: &App, work: &Value) -> Result<Value> {
     let service = &app.zenodo.as_ref().ok_or(UNAVAILABLE)?.origin;
     let mut filter = doc! {"origin":site(app)?,"repository":work["repository"].as_str().ok_or(INVALID)?,
@@ -24,14 +24,33 @@ pub(super) async fn lineage(app: &App, work: &Value) -> Result<Value> {
         .map_err(|_| CONFLICT);
     }
     filter.remove("commit");
-    let Some(last) = jobs.find_one(filter).sort(doc! {"version":-1}).await? else {
+    filter.insert("version", doc! {"$exists":true});
+    let Some(last) = jobs
+        .find_one(filter.clone())
+        .sort(doc! {"version":-1})
+        .await?
+    else {
         return Ok(json!({"version":1}));
     };
     if last.get_str("service").ok() != Some(service.as_str()) {
         return Err(CONFLICT);
     }
-    let (_, previous) =
-        rdm::record(last.get_str("verified").map_err(|_| CONFLICT)?).ok_or(CONFLICT)?;
+    let last = if !last.contains_key("verified") && retire_draft(app, &last).await? {
+        let Some(verified) = jobs.find_one(filter).sort(doc! {"version":-1}).await? else {
+            return Ok(json!({"version":1}));
+        };
+        if verified.get_str("service").ok() != Some(service.as_str()) {
+            return Err(CONFLICT);
+        }
+        verified
+    } else {
+        last
+    };
+    let (_, previous) = rdm::record(
+        last.get_str("verified")
+            .map_err(|_| ApiError(StatusCode::CONFLICT, "zenodo_previous_unresolved"))?,
+    )
+    .ok_or(CONFLICT)?;
     let parent = last.get_str("parent").map_err(|_| CONFLICT)?;
     let version = last
         .get_i64("version")
@@ -244,7 +263,7 @@ fn binding(origin: &proofs::PaperOrigin<'_>, first: &str, pdf: &str, source: &st
     }
 }
 
-// verus-boundary c480f18e7c5ee42b2cd5cc4c1dae0f853d3013e1f71be6107f45dc532ec08b81 Query the two supported archive journal keys and pass the matching BSON document to verified.
+// verus-boundary bcb19f38644377bba59688c5905e96067966cf6838c961b922bc0d6dcdf3b681 Use the same scoped, registry-checked journal projection as the public problem listing.
 pub(crate) async fn readback(
     app: &App,
     origin: &proofs::PaperOrigin<'_>,
@@ -252,18 +271,16 @@ pub(crate) async fn readback(
     pdf: &str,
     source: &str,
 ) -> Result<Option<(String, Option<String>, Option<String>)>> {
-    let Some(work) = origin.work() else {
-        return Ok(None);
+    let lookup = PaperLookup {
+        origin: proofs::PaperOrigin { ..*origin },
+        first,
+        pdf,
+        source,
     };
-    let Ok(site) = site(app) else { return Ok(None) };
-    let mut filter = binding(origin, first, pdf, source);
-    filter.extend(doc!{
-        "_id":{"$in":[format!("{work}:{}",origin.commit),work]},"origin":site,"verified":{"$exists":true}
-    });
-    let Some(row) = app.store.durable_collection(JOBS).find_one(filter).await? else {
-        return Ok(None);
-    };
-    verified(&row, origin, pdf, source).map(Some)
+    Ok(publications(app, [lookup])
+        .await?
+        .remove(origin.problem)
+        .map(|record| (record.doi, record.concept, Some(record.service))))
 }
 
 // verus-boundary f48b8b3eb9019223d17c3d85d0ffeaccf8ddcd1a531c40535fb0ad0aefc15eba Parse the stored job and numeric Zenodo record, apply paper_deposit to the publication and manifest, then format the optional distinct series DOI.
@@ -427,7 +444,7 @@ impl Publication {
     }
 }
 
-// verus-boundary c6c3d8174abba8dd446f94a23184ca11d6084db77e4eb69cbc9c1734bfedc1f0 Re-read the original receipt, submission scope, accepted proof and live client grant before each remote mutation.
+// verus-boundary fd93f88ad90e3565fe19bf6e42177396771d1b4508021d749ffa54b4c975a8e9 Re-read the original receipt, submission scope, accepted proof and live client grant before each remote mutation.
 async fn active(app: &App, b: &Submission, id: &str, token: &str, _publishing: bool) -> Result<()> {
     let (r, enabled) = receipt(app, id, &b.account).await?;
     r.validate(app)?;
@@ -448,6 +465,7 @@ async fn active(app: &App, b: &Submission, id: &str, token: &str, _publishing: b
     if !grant::current(app, &b.uploader, token).await {
         return Err(DENIED);
     }
+    resume_upload(app, b, id).await?;
     review::authorize(app, b, &r).await
 }
 
@@ -589,7 +607,7 @@ async fn state(
     Ok(updated.matched_count == 1)
 }
 
-// verus-boundary e71cc1a02cdafcaf90abc2e019b24f7272cf81b79aab1ffe9a8ccd15d7fd0704 Consume a durable submission once, preserving untouched items on platform failure and the original handle on restart.
+// verus-boundary 54b0220aef4af68b9fbab23a8bad361d879418aec3b0083a194712b218543bd0 Consume a durable submission once, preserving untouched items on platform failure and the original handle on restart.
 async fn process(app: &App, b: Submission) -> Result<()> {
     if !b.valid() || b.origin != site(app)? {
         return Err(CONFLICT);
@@ -600,6 +618,11 @@ async fn process(app: &App, b: Submission) -> Result<()> {
     for id in &b.editions {
         let status = statuses.get(id).and_then(|s| s.get_str("status").ok());
         if status == Some("verified") {
+            let doi = statuses
+                .get(id)
+                .and_then(|s| s.get_str("doi").ok())
+                .ok_or(CONFLICT)?;
+            state(app, &b, id, "verified", Some(doi)).await?;
             continue;
         }
         if matches!(
@@ -609,16 +632,40 @@ async fn process(app: &App, b: Submission) -> Result<()> {
             complete = false;
             continue;
         }
-        if !matches!(status, Some("approved" | "publishing")) {
+        if status == Some("uncertain") {
+            resume_upload(app, &b, id).await?;
+        }
+        let status = if status == Some("uncertain") {
+            review::statuses(app, &b)
+                .await?
+                .get(id)
+                .and_then(|s| s.get_str("status").ok())
+                .map(str::to_owned)
+        } else {
+            status.map(str::to_owned)
+        };
+        if !matches!(status.as_deref(), Some("approved" | "publishing")) {
             if let Ok(Some(doi)) = reconcile(app, &b, id).await {
                 state(app, &b, id, "verified", Some(&doi)).await?;
                 review::finish(app, id, "verified", Some(&doi)).await?;
                 continue;
             }
+            if status.as_deref() == Some("uncertain") {
+                // A missing public record is not proof of failure. Only release the
+                // exact recovery attempt, never undo a concurrent upload recovery.
+                if let Some(snapshot) = statuses.get(id) {
+                    app.store.durable_collection(review::REVIEWS).update_one(
+                        doc!{"_id":snapshot.get_str("_id").map_err(|_| CONFLICT)?, "batch":&b.id, "edition":id, "origin":&b.origin,
+                            "status":"uncertain","executionStatus":"reconciling","revision":snapshot.get_i64("revision").map_err(|_| CONFLICT)?},
+                        doc!{"$set":{"executionStatus":"uncertain","updatedAt":DateTime::now().timestamp_millis()},"$inc":{"revision":1i64}}
+                    ).await?;
+                }
+            }
             complete = false;
             continue;
         }
         if !state(app, &b, id, "publishing", None).await? {
+            project_verified(app, &b, id).await?;
             continue;
         }
         let outcome = if paused {
@@ -752,7 +799,7 @@ mod tests;
 
 /// Reconstruct an interrupted handoff only from this service's immutable, still-current editions.
 /// A pre-upgrade receipt without a registry binding can only be reconciled.
-// verus-boundary c4391a338c67ba29e57b342a7297c403a68c90ba506600bd60731df920ccf7f0 Recover interrupted MongoDB handoff after checking the pinned service and current GitHub files.
+// verus-boundary 273092f438ceb4e8886cae3429b6c3601922d59d10f4f26f89ca33c6b944b9dc Recover interrupted MongoDB handoff after checking the pinned service and current GitHub files.
 async fn recover_intake(app: &App, b: &Submission) -> Result<()> {
     let mut filter = b.filter();
     filter.insert("reviewIntake", true);
@@ -760,14 +807,28 @@ async fn recover_intake(app: &App, b: &Submission) -> Result<()> {
     if batches.find_one(filter.clone()).await?.is_none() {
         return Ok(());
     }
+    let mut failure = None;
+    let existing = review::statuses(app, b).await?;
     for id in &b.editions {
-        let (r, enabled) = receipt(app, id, &b.account).await?;
-        r.validate(app)?;
-        if r.registry.as_ref() != app.zenodo.as_ref().map(|o| &o.origin) || r.registry.is_none() {
-            return Err(DENIED);
+        if existing.contains_key(id) {
+            continue;
         }
-        solution_paper::originals(app, &r.approval.work, &b.account).await?;
-        review::admit(app, b, id, &r, enabled).await?;
+        let result = async {
+            let (r, enabled) = receipt(app, id, &b.account).await?;
+            r.validate(app)?;
+            review::current_submission(app, &r).await?;
+            if r.approval.work.get("github_pull").is_some() {
+                solution_paper::originals(app, &r.approval.work, &b.account).await?;
+            }
+            review::admit(app, b, id, &r, enabled).await
+        }
+        .await;
+        if let Err(e) = result {
+            failure = Some(e)
+        }
+    }
+    if let Some(error) = failure {
+        return Err(error);
     }
     batches
         .update_one(filter, doc! {"$unset":{"reviewIntake":""}})
@@ -864,6 +925,83 @@ async fn freeze_legacy(app: &App, origin: &str) -> Result<()> {
             }
             collection.update_one(doc!{"_id":&batch.id,"origin":origin,"platform":true,(&state):{"$ne":"verified"}},doc!{"$set":change}).await?;
         }
+    }
+    Ok(())
+}
+
+/// A terminal, unpublished draft is not a published version. Fence the old
+/// worker by its revision before letting the next paper take the vacant slot.
+// verus-boundary a48359d11b27ca9fbd685bc67d3d00add1db2380caa012b16c2deb5e5f11d2f2 Apply vacant_version to terminal review and journal fields, then fence the old worker with a versioned MongoDB write.
+async fn retire_draft(app: &App, row: &Document) -> Result<bool> {
+    let job: Value =
+        serde_json::from_str(row.get_str("job").map_err(|_| CONFLICT)?).map_err(|_| CONFLICT)?;
+    let Some(edition) = row.get_str("edition").ok() else {
+        return Ok(false);
+    };
+    let terminal=app.store.durable_collection(review::REVIEWS).find_one(doc!{"edition":edition,"origin":site(app)?,"status":{"$in":["superseded","revoked","rejected","returned"]}}).await?.is_some();
+    if !paper_policy::vacant_version(
+        terminal,
+        job["phase"] == "published",
+        !job["steps"]["publish"].is_null(),
+        row.contains_key("verified"),
+    ) {
+        return Ok(false);
+    }
+    let changed = app
+        .store
+        .durable_collection(JOBS)
+        .update_one(
+            doc! {"_id":row.get_str("_id").map_err(|_|CONFLICT)?,"edition":edition,
+            "revision":row.get_i64("revision").map_err(|_|CONFLICT)?,"verified":{"$exists":false}},
+            doc! {"$unset":{"version":""},"$set":{"retired":true},"$inc":{"revision":1i64}},
+        )
+        .await?;
+    Ok(changed.matched_count == 1)
+}
+
+// verus-boundary cd733fe6dfa5b70f2fe23f1d054e6390d80c71b925df5685e6a8766ec5052f29 Restore a missing review projection from the exact verified MongoDB publication checkpoint.
+async fn project_verified(app: &App, b: &Submission, id: &str) -> Result<()> {
+    let job = app
+        .store
+        .durable_collection(JOBS)
+        .find_one(doc! {"origin":&b.origin,"batch":&b.id,"edition":id,
+        "service":&app.zenodo.as_ref().ok_or(UNAVAILABLE)?.origin,"verified":{"$exists":true}})
+        .await?
+        .ok_or(CONFLICT)?;
+    let doi = job.get_str("verified").map_err(|_| CONFLICT)?;
+    let data: Value =
+        serde_json::from_str(job.get_str("job").map_err(|_| CONFLICT)?).map_err(|_| CONFLICT)?;
+    if data["phase"] != "published"
+        || data["doi"] != doi
+        || rdm::record(doi).is_none_or(|(_, n)| data["deposit_id"] != n)
+    {
+        return Err(CONFLICT);
+    }
+    review::finish(app, id, "verified", Some(doi)).await
+}
+
+// verus-boundary 8c2b2209e9a0ac1e71876dc0d2d8f423038617d24bbce94470c3b105515bcf86 Reopen only a matching RDM PUT acknowledgement for the existing engine’s read-only byte comparison.
+async fn resume_upload(app: &App, b: &Submission, id: &str) -> Result<()> {
+    let service = &app.zenodo.as_ref().ok_or(UNAVAILABLE)?.origin;
+    let Some(row) = app
+        .store
+        .durable_collection(JOBS)
+        .find_one(doc! {"origin":&b.origin,"edition":id,"batch":&b.id,"service":service})
+        .await?
+    else {
+        return Ok(());
+    };
+    let job: Value =
+        serde_json::from_str(row.get_str("job").map_err(|_| CONFLICT)?).map_err(|_| CONFLICT)?;
+    if matches!(job["phase"].as_str(), Some("prepared" | "retry_required"))
+        || job["phase"] == "uncertain"
+            && ["put_pdf", "put_source"].iter().any(|step| {
+                let entry = &job["steps"][*step];
+                entry["status"] == "uncertain" && entry["response_sha256"].is_string()
+            })
+    {
+        app.store.durable_collection(review::REVIEWS).update_one(doc!{"edition":id,"origin":&b.origin,"batch":&b.id,"service":service,"status":"uncertain","approval":{"$exists":true}},
+            doc!{"$set":{"status":"approved"},"$inc":{"revision":1i64}}).await?;
     }
     Ok(())
 }

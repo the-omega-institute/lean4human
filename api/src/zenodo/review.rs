@@ -60,13 +60,14 @@ fn identity(app: &App, w: &Value) -> Result<String> {
     ])))
 }
 
-// verus-boundary ff95060894a952d782a5a8910d8ede732192befb10d1353a4739b6525c234390 Reopen the scoped MongoDB mandate using archive_authorized and current_revision.
+// verus-boundary 855b4e17605c257d9f50e8c6f09ed8024a3a17592b2fdd4565e6c0858e50d82d Reopen the scoped MongoDB mandate using archive_authorized and current_revision.
 pub(super) async fn mandate(app: &App, r: &Receipt) -> Result<()> {
     if let Some(revision) = r.consent_revision {
         if !crate::research_consent::archive_authorized(app, &r.approval.account, revision).await? {
             return Err(DENIED);
         }
-    } else if r.approval.work.get("github_pull").is_none()
+    } else if r.single_edition != Some(true)
+        && r.approval.work.get("github_pull").is_none()
         && r.representative.is_none()
         && crate::research_consent::current_revision(app, &r.approval.account).await? > 0
     {
@@ -96,6 +97,7 @@ struct Review {
     title: String,
     version: i64,
     status: String,
+    execution_status: Option<String>,
     revision: i64,
     created_at: i64,
     updated_at: i64,
@@ -174,7 +176,7 @@ impl Review {
     }
 }
 
-// verus-boundary 8b5e2390aaa6f50d1c6b4e6403b6495702e2227d747c8f3d9a5a31bed44d0280 Upsert one receipt-bound MongoDB review and read back an exact concurrent insertion.
+// verus-boundary 6dafa8f8ba3db3aecae03614fd1ac6d476706972df68c787ed35918198f334f0 Upsert one receipt-bound MongoDB review and read back an exact concurrent insertion.
 pub(super) async fn admit(
     app: &App,
     b: &Submission,
@@ -189,13 +191,18 @@ pub(super) async fn admit(
     let repo = w["repository"].as_str().ok_or(INVALID)?;
     let commit = w["commit"].as_str().ok_or(INVALID)?;
     let reviews = app.store.durable_collection(REVIEWS);
+    let run_number = if app.zenodo.is_some() {
+        solution_paper::review_run(app, w).await?
+    } else {
+        0
+    };
     let mut earlier = scope(app)?;
     earlier.extend(doc! {"repository":repo,"commit":{"$ne":commit}});
     let previous=reviews.find_one(earlier).sort(doc!{"createdAt":-1}).projection(doc!{"_id":1,"commit":1}).await?
         .map(|d|doc!{"id":d.get_str("_id").unwrap_or_default(),"commit":d.get_str("commit").unwrap_or_default()});
     let mut selector = scope(app)?;
     selector.extend(doc! {"_id":&key,"edition":id,"batch":&b.id});
-    let row = doc! {"repository":repo,"commit":commit,"problem":w["problem"].as_str().ok_or(INVALID)?,
+    let row = doc! {"runNumber":run_number,"repository":repo,"commit":commit,"problem":w["problem"].as_str().ok_or(INVALID)?,
     "pull":w["github_pull"].as_i64(),"account":&b.account,"title":w["title"].as_str().ok_or(INVALID)?,"previous":previous,
     "pdf":w["pdf"]["sha256"].as_str().ok_or(INVALID)?,"source":w["source"]["sha256"].as_str().ok_or(INVALID)?,
     "version":w["current_version"].as_i64().ok_or(INVALID)?,"status":if enabled{"pending"}else{"revoked"},
@@ -207,7 +214,7 @@ pub(super) async fn admit(
     {
         Err(e) if store::duplicate_key(&e) => {
             if reviews.find_one(selector).await?.is_none() {
-                return Err(CHANGED);
+                return converge(app, b, id, r, &key).await;
             }
         }
         Err(e) => return Err(e.into()),
@@ -219,13 +226,13 @@ pub(super) async fn admit(
     Ok(())
 }
 
-// verus-boundary c8b8b2f0f375de2d2bf143aa2ccf311ec1b6268464666990508f75be18632ca7 Restrict invalidation to earlier GitHub paper commits in this service.
-pub(crate) async fn supersede(app: &App, repo: &str, commit: &str) -> Result<()> {
+// verus-boundary e552d39b095bab4c3e43030c65f275b7e6c66d81d0ba3b81a8c8310cc690096f Restrict invalidation to earlier GitHub paper commits in this service.
+pub(crate) async fn supersede(app: &App, repo: &str, commit: &str, run_number: i64) -> Result<()> {
     if app.zenodo.is_none() {
         return Ok(());
     }
     let mut filter = scope(app)?;
-    filter.extend(doc!{"repository":repo,"commit":{"$ne":commit},"status":{"$in":["pending","needs_evidence","claimed","approved","publishing"]}});
+    filter.extend(doc!{"repository":repo,"commit":{"$ne":commit},"runNumber":{"$lt":run_number},"status":{"$in":["pending","needs_evidence","claimed","approved","publishing"]}});
     stop(app, filter, "superseded").await
 }
 
@@ -273,10 +280,11 @@ enum Instruction {
     Missing,
 }
 
-// verus-boundary 6d12e4d33a04f93b8fc3d0cca473335f35211684e308cc69cc95e6a87c147795 Decode original GitHub instruction lines and apply github_delegation to authenticated author and head facts.
+// verus-boundary 428c0034c7dc1f8701175709df5212a18c1ccc263fcb9732925f8f3087e5e90e Decode original GitHub instruction lines and apply github_delegation to authenticated author and head facts.
 fn instruction(w: &Value, comments: &[Value]) -> Instruction {
     let mut approval = None;
     let mut withdrawn = false;
+    let mut conflict = false;
     for comment in comments {
         let author = comment["user"]["id"]
             .as_u64()
@@ -304,6 +312,9 @@ fn instruction(w: &Value, comments: &[Value]) -> Instruction {
             withdrawn = true;
             continue;
         }
+        if comment["created_at"] != comment["updated_at"] {
+            continue;
+        }
         let fields = first.split(' ').collect::<Vec<_>>();
         let ["/lean4human", "authorize-doi", head, digest] = fields.as_slice() else {
             continue;
@@ -317,13 +328,15 @@ fn instruction(w: &Value, comments: &[Value]) -> Instruction {
             withdrawn,
         ) {
             if approval.as_ref().is_some_and(|v| v != digest) {
-                return Instruction::Missing;
+                conflict = true;
             }
             approval = Some(digest.to_string());
         }
     }
     if withdrawn {
         Instruction::Withdrawn
+    } else if conflict {
+        Instruction::Missing
     } else if let Some(evidence) = approval {
         Instruction::Authorized(evidence)
     } else {
@@ -553,16 +566,18 @@ pub(crate) async fn tex(
 pub(crate) struct ReviewDecision {
     revision: i64,
     request_id: String,
-    /// claim, release, return, hold, reject, approve or cancel.
+    /// claim, release, return, hold, reject, approve, cancel or resume the original job.
     action: String,
     reason: Option<String>,
     evidence: Option<String>,
     rights_verified: Option<bool>,
+    /// Exact rights evidence digest read before this decision.
+    expected_rights_digest: Option<String>,
     pull_request: Option<String>,
 }
 
 impl ReviewDecision {
-    // verus-boundary 109b5f92354078d09bafc08c314bd96a1423d82a88f3fc25761f314b7950daaa Decode the request UUID, evidence and pull URL, and supply lease and action facts to review_transition.
+    // verus-boundary a5c4417b9bf9b84723ad13556079382a6edc8792ff575853a63b695ed4e6e9f6 Decode the request UUID, evidence and pull URL, and supply lease and action facts to review_transition.
     fn transition(&self, row: &Review, actor: &str, now: i64) -> Result<&'static str> {
         let action = self.action.as_str();
         if !uuid::Uuid::parse_str(&self.request_id)
@@ -573,7 +588,12 @@ impl ReviewDecision {
                 .any(|s| s.trim().is_empty() || s.chars().count() > 2000)
             || (matches!(action, "hold" | "reject" | "return" | "cancel") && self.reason.is_none())
             || (action == "approve"
-                && (self.evidence.is_none() || self.rights_verified != Some(true)))
+                && (self.evidence.is_none()
+                    || self.rights_verified != Some(true)
+                    || self
+                        .expected_rights_digest
+                        .as_deref()
+                        .is_none_or(|d| !proofs::evidence_id(proofs::EvidenceId::Digest, d))))
         {
             return Err(BAD_INPUT);
         }
@@ -588,6 +608,18 @@ impl ReviewDecision {
         }
         let claimed = row.status == "claimed";
         let live = claimed && row.lease_until.unwrap_or_default() > now;
+        if action == "resume"
+            && rules::retry_publication(
+                self.revision == row.revision,
+                matches!(row.status.as_str(), "publishing" | "approved" | "uncertain"),
+                matches!(
+                    row.execution_status.as_deref(),
+                    Some("blocked" | "duplicate" | "uncertain" | "checking")
+                ),
+            )
+        {
+            return Ok("resume");
+        }
         if !rules::review_transition(
             self.revision == row.revision,
             action == "claim",
@@ -625,7 +657,7 @@ async fn queue(app: &App, batch: &str, edition: &str) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary c04463b9e26a2ee1f4149ab298e981c3d1f123bdf8be07c4aa6749165ca9924a Validate original files and evidence and atomically persist review_transition with its idempotent action receipt.
+// verus-boundary 7b24c3a496a1d5a27056ffa1e47f98327654589244910cf8406a1b5c00663a8c Validate original files and evidence and atomically persist review_transition with its idempotent action receipt.
 async fn decide(
     app: &App,
     row: Review,
@@ -641,7 +673,9 @@ async fn decide(
         if previous["digest"] != digest {
             return Err(CHANGED);
         }
-        if command.action == "approve" && row.status == "approved" {
+        if (command.action == "approve" && row.status == "approved")
+            || (command.action == "resume" && previous["revision"] == row.revision)
+        {
             queue(app, &row.batch, &row.edition).await?;
         }
         let mut response = row.detail(app, &who.actor).await?;
@@ -651,6 +685,9 @@ async fn decide(
     let mut now = DateTime::now().timestamp_millis();
     let next = command.transition(&row, &who.actor, now)?;
     let mut set = doc! {"status":next,"owner":null,"leaseUntil":null,"reason":&command.reason,"pullRequest":&command.pull_request};
+    if next == "resume" {
+        set = doc! {"executionStatus":"reconciling"};
+    }
     if next == "approved" {
         let (r, enabled) = row.material(app).await?;
         if !enabled {
@@ -660,7 +697,16 @@ async fn decide(
         solution_paper::originals(app, w, &row.account)
             .await
             .map_err(|_| CHANGED)?;
-        let rights = right(app, &row.edition, &r).await?;
+        let rights = right(app, &row.edition, &r).await.map_err(|e| {
+            if e.0 == StatusCode::FORBIDDEN {
+                CHANGED
+            } else {
+                e
+            }
+        })?;
+        if command.expected_rights_digest.as_deref() != Some(&rights) {
+            return Err(CHANGED);
+        }
         if ledger::lineage(app, w).await?["version"] != row.version {
             return Err(CHANGED);
         }
@@ -679,7 +725,7 @@ async fn decide(
     set.insert("updatedAt", now);
     let event = doc! {"action":&command.action,"requestId":&command.request_id,"digest":&digest,"actor":&who.actor,
     "reason":&command.reason,"pullRequest":&command.pull_request,"at":now,"revision":row.revision+1,
-    "evidence":&command.evidence,"rightsVerified":command.rights_verified,"disclosure":&who.disclosure};
+    "evidence":&command.evidence,"rightsVerified":command.rights_verified,"expectedRightsDigest":&command.expected_rights_digest,"disclosure":&who.disclosure};
     let mut filter = scope(app)?;
     filter.extend(
         doc! {"_id":&row.id,"revision":row.revision,"edition":&row.edition,"status":&row.status},
@@ -710,7 +756,7 @@ async fn decide(
         }
         latest
     };
-    if result.status == "approved" {
+    if result.status == "approved" || next == "resume" {
         queue(app, &row.batch, &row.edition).await?;
     }
     let mut output = result.detail(app, &who.actor).await?;
@@ -738,16 +784,30 @@ pub(crate) async fn update(
 }
 
 /// The edition digest includes site, account, uploader, mandate, series, proof, both files and all metadata.
-// verus-boundary 2045eac117fa31af2f23f5d0ea4d11ad0b5db41198524e1a8f88677bd9fe8331 Revalidate the sealed review and mandate through deposit_permitted and conditionally acquire the exact MongoDB revision.
+// verus-boundary 528d7c2e5c6e55f1d3d905a425de6af783ff4797813f3ce32676f9f7e1e44a73 Revalidate the sealed review and mandate through deposit_permitted and conditionally acquire the exact MongoDB revision.
 pub(super) async fn authorize(app: &App, b: &Submission, r: &Receipt) -> Result<()> {
     let w = &r.approval.work;
     let row = load(app, &identity(app, w)?).await?;
+    if !matches!(
+        (site(app)?, r.registry.as_deref()),
+        (
+            "https://just-for-staging.lean4human.org",
+            Some("https://sandbox.zenodo.org")
+        ) | ("https://lean4human.org", Some("https://zenodo.org"))
+    ) {
+        return Err(DENIED);
+    }
     if r.registry.as_ref() != app.zenodo.as_ref().map(|o| &o.origin) || r.registry.is_none() {
         return Err(DENIED);
     }
     let id = r.id();
     let evidence = right(app, &id, r).await?;
-    let event = row.history.last().ok_or(DENIED)?;
+    let event = row
+        .history
+        .iter()
+        .rev()
+        .find(|h| h["action"] == "approve")
+        .ok_or(DENIED)?;
     let seal = rdm::digest(&json!([row.id, id, b.id, evidence, event["digest"]]));
     let mut filter = scope(app)?;
     filter.extend(doc!{"_id":&row.id,"edition":&id,"batch":&b.id,"account":&b.account,"revision":row.revision,
@@ -760,6 +820,7 @@ pub(super) async fn authorize(app: &App, b: &Submission, r: &Receipt) -> Result<
         row.rights.as_deref() == Some(&evidence),
         event["action"] == "approve"
             && event["rightsVerified"] == true
+            && event["expectedRightsDigest"] == evidence
             && event["evidence"].is_string(),
         matches!(row.status.as_str(), "approved" | "publishing"),
     ) {
@@ -773,19 +834,34 @@ pub(super) async fn authorize(app: &App, b: &Submission, r: &Receipt) -> Result<
     if changed.matched_count != 1 {
         return Err(CHANGED);
     }
+    let admitted = app
+        .store
+        .durable_collection(EDITIONS)
+        .update_one(
+            doc! {"_id":&id,"revoked":{"$ne":true}},
+            doc! {"$set":{"lastReviewAdmission":seal}},
+        )
+        .await?;
+    if admitted.matched_count != 1 {
+        return Err(DENIED);
+    }
+    if let Some(revision) = r.consent_revision {
+        crate::research_consent::archive_admit(app, &b.account, revision, &id).await?;
+    }
     Ok(())
 }
 
-// verus-boundary f16b78c7c07d80e50fed28cae1d3d7910671de12e0901db338ffce70220f7fa3 Project the durable publication result onto the matching review without undoing withdrawals.
+// verus-boundary cac901e5aa37f53eab1388bc7d887788ffb55b85a41d9233543a26d757403be2 Project the durable publication result onto the matching review without undoing withdrawals.
 pub(super) async fn finish(app: &App, id: &str, status: &str, doi: Option<&str>) -> Result<()> {
     let mut filter = scope(app)?;
     filter.insert("edition", id);
-    let mut updates = doc! {"updatedAt":DateTime::now().timestamp_millis()};
+    let mut updates =
+        doc! {"updatedAt":DateTime::now().timestamp_millis(),"executionStatus":status};
     if let Some(doi) = doi {
         updates.extend(doc! {"status":"verified","doi":doi});
         filter.insert("status", doc! {"$ne":"verified"});
     } else {
-        filter.insert("status", "publishing");
+        filter.insert("status", doc! {"$in":["approved","publishing","uncertain"]});
         updates.insert(
             "status",
             if status == "uncertain" || status == "checking" {
@@ -806,7 +882,7 @@ pub(super) async fn finish(app: &App, id: &str, status: &str, doi: Option<&str>)
 #[path = "../../tests/publication_review.rs"]
 mod tests;
 
-// verus-boundary 712cce86b501c331bbac94ec2b316702508323da703afbb4dfb7300e008ffb09 Read only account-scoped review status and public coordinates for a single batch.
+// verus-boundary 12febc169dc7ab9746aaa9aeed77be1f8e80979dcaf6399d85fdb1c030983f3e Read only account-scoped review status and public coordinates for a single batch.
 pub(super) async fn statuses(app: &App, b: &Submission) -> Result<HashMap<String, Document>> {
     let mut filter = scope(app)?;
     filter.extend(doc! {"batch":&b.id,"account":&b.account});
@@ -814,7 +890,7 @@ pub(super) async fn statuses(app: &App, b: &Submission) -> Result<HashMap<String
         .store
         .durable_collection(REVIEWS)
         .find(filter)
-        .projection(doc! {"edition":1,"status":1,"doi":1,"pull":1,"repository":1,"service":1})
+        .projection(doc! {"edition":1,"status":1,"executionStatus":1,"revision":1,"doi":1,"pull":1,"repository":1,"service":1})
         .await?;
     let mut result = HashMap::new();
     while let Some(row) = cursor.try_next().await? {
@@ -824,4 +900,129 @@ pub(super) async fn statuses(app: &App, b: &Submission) -> Result<HashMap<String
         );
     }
     Ok(result)
+}
+
+/// Never turn a previously registered but now stale receipt into a new actionable inbox entry.
+// verus-boundary a939c04661574d01f1fb727fe149d37751c7f3666362e500d7c8bd30c18ed9db Recheck the configured registry, consent and verified release before account handoff.
+pub(super) async fn current_submission(app: &App, r: &Receipt) -> Result<()> {
+    if r.registry.as_ref() != app.zenodo.as_ref().map(|o| &o.origin) || r.registry.is_none() {
+        return Err(DENIED);
+    }
+    let w = &r.approval.work;
+    if w.get("github_pull").is_none() {
+        mandate(app, r).await?;
+        solution_paper::originals(app, w, &r.approval.account).await?;
+    }
+    Ok(())
+}
+
+/// Compare the common, frozen manuscript independently from either channel's delegation.
+// verus-boundary b3640512a2119f61da34601bc861212c9cfef199faa4bc2d1b69e616ff70b15d Project the shared immutable manuscript for comparison independently of channel-specific authorization fields.
+fn common_material(w: &Value) -> Value {
+    let mut fields = w.clone();
+    if let Some(obj) = fields.as_object_mut() {
+        for name in [
+            "github_pull",
+            "github_submitter",
+            "github_head",
+            "authorize_zenodo",
+            "authorize_publication",
+            "prior_publication_checked",
+        ] {
+            obj.remove(name);
+        }
+    }
+    if let Some(auth) = fields["authorship"].as_object_mut() {
+        auth.remove("authors_approved");
+    }
+    fields
+}
+
+/// Reject a material conflict before inserting a batch. Repeated submissions never replace an active decision.
+// verus-boundary 68aa48d0d0bd2baa21cae7dea0f256c81828ec0e4488b4f55f3d6fe66583759b Read the original review and compare frozen materials before a MongoDB batch insertion.
+pub(super) async fn compatible(app: &App, id: &str, r: &Receipt) -> Result<()> {
+    let key = identity(app, &r.approval.work)?;
+    let prior = match load(app, &key).await {
+        Ok(row) => row,
+        Err(e) if e.0 == StatusCode::NOT_FOUND => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if prior.edition == id {
+        return Ok(());
+    }
+    let (old, _) = prior.material(app).await?;
+    if common_material(&old.approval.work) != common_material(&r.approval.work)
+        || old.approval.uploader != r.approval.uploader
+    {
+        return Err(CHANGED);
+    }
+    let old_github = old.approval.work.get("github_pull").is_some();
+    let github = r.approval.work.get("github_pull").is_some();
+    if old_github != github
+        || (prior.account == r.approval.account
+            && prior.status == "revoked"
+            && r.single_edition == Some(true))
+    {
+        return Ok(());
+    }
+    Err(CHANGED)
+}
+
+/// Two channels may present the same paper. Never copy an approval onto different rights.
+/// Only an unclaimed GitHub request without an instruction can yield to independent account evidence.
+// verus-boundary be0ae79f9992cf9f3544b2a8a78468f8193764d43c86a7929cb508ffde8ddcef Join a duplicate GitHub notification or atomically replace a pending, unapproved mandate with a new edition receipt.
+async fn converge(app: &App, b: &Submission, id: &str, r: &Receipt, key: &str) -> Result<()> {
+    compatible(app, id, r).await?;
+    let prior = load(app, key).await?;
+    if prior.edition == id {
+        return Ok(());
+    }
+    let (old, _) = prior.material(app).await?;
+    if r.approval.work.get("github_pull").is_some() {
+        // The account channel already owns this exact material. The duplicate release has no publisher.
+        app.store
+            .durable_collection(BATCHES)
+            .update_one(
+                b.filter(),
+                doc! {"$set":{"duplicateOf":key,"done":true,"queued":false}},
+            )
+            .await?;
+        return Ok(());
+    }
+    if prior.status != "revoked" {
+        if !matches!(prior.status.as_str(), "pending" | "needs_evidence")
+            || old.approval.work.get("github_pull").is_none()
+        {
+            return Err(CHANGED);
+        }
+        let comments = solution_paper::instructions(app, &old.approval.work).await?;
+        if instruction(&old.approval.work, &comments) != Instruction::Missing {
+            return Err(CHANGED);
+        }
+    }
+    if app
+        .store
+        .durable_collection("zenodoDeposits")
+        .find_one(doc! {"edition":&prior.edition})
+        .await?
+        .is_some()
+    {
+        return Err(CHANGED);
+    }
+    let now = DateTime::now().timestamp_millis();
+    let result=app.store.durable_collection(REVIEWS).update_one(doc!{"_id":key,"edition":&prior.edition,"revision":prior.revision,"status":&prior.status},
+      doc!{"$set":{"account":&b.account,"batch":&b.id,"edition":id,"status":"pending","updatedAt":now},
+      "$unset":{"approval":"","owner":"","leaseUntil":"","rights":"","pull":"","reason":"","pullRequest":""},
+      "$inc":{"revision":1i64},"$push":{"history":{"action":"resubmit","at":now,"revision":prior.revision+1,"previousEdition":&prior.edition,"previousBatch":&prior.batch}}}).await?;
+    if result.matched_count != 1 {
+        return Err(CHANGED);
+    }
+    app.store
+        .durable_collection(BATCHES)
+        .update_one(
+            doc! {"_id":&prior.batch},
+            doc! {"$set":{(format!("items.{}.state",prior.edition)):"superseded"}},
+        )
+        .await?;
+    Ok(())
 }

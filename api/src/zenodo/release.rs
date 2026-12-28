@@ -228,7 +228,7 @@ pub(super) async fn observed_claim(
     )
 }
 
-// verus-boundary 810c1cc417873306db977195443de26b058225c6ba28d3ba6d365ec79ee00cf3 Use the signed release and manifest for intake. Only actual GitHub deliveries can supply evidence to the legacy grant migration.
+// verus-boundary 7669a704ecf7a23b9b8ca5ecb08d6408d55e19c61575e51ec6b22c5b4d7b46c2 Use the signed release and manifest for intake. Only actual GitHub deliveries can supply evidence to the legacy grant migration.
 async fn intake(app: &App, row: &mut Document) -> Result<Option<String>> {
     let field = |k: &str| row.get_str(k).map_err(|_| INVALID);
     let problem = field("problem")?;
@@ -250,6 +250,8 @@ async fn intake(app: &App, row: &mut Document) -> Result<Option<String>> {
     if !byline(&mut work, &tex)? {
         return Ok(None);
     }
+    let origin = field("origin")?.to_owned();
+    row.insert("retryManifest", paper.manifest_sha256);
     let owner = source_key(&work);
     let series = ledger::lineage(app, &work).await?;
     work["current_version"] = series["version"].clone();
@@ -257,7 +259,7 @@ async fn intake(app: &App, row: &mut Document) -> Result<Option<String>> {
         work["previous_record"] = series["previous"].clone();
         work["parent_record"] = series["parent"].clone();
     }
-    let evidence = rdm::digest(&json!([field("origin")?, &work]));
+    let evidence = rdm::digest(&json!([origin, &work]));
     let receipt = Receipt::agent(
         site(app)?,
         owner.clone(),
@@ -265,16 +267,16 @@ async fn intake(app: &App, row: &mut Document) -> Result<Option<String>> {
             work,
             evidence,
             consent_revision: None,
+            single_edition: None,
         },
     )?;
-    row.insert("retryManifest", paper.manifest_sha256);
     // Timers are never evidence of a signed redelivery for legacy grant takeover.
     let signed = (row.get_bool("queued").ok() == Some(true)).then_some(&*row);
     let id = super::save_edition(app, receipt, signed).await?;
     accept(app, owner, vec![id]).await.map(Some)
 }
 
-// verus-boundary c7a7449152e77bdf20a2e187faea555bcff4eb670e22508a8cfec7cd68985e64 Apply zenodo_intake_delay and save the batch or manifest-bound retry in the same conditional MongoDB update.
+// verus-boundary 7e3675a790c04751198194a5e6e4a3e07ecc7733c040c0a9b24d52b6ec0f1342 Apply zenodo_intake_delay and save the batch or manifest-bound retry in the same conditional MongoDB update.
 pub(super) async fn finish(
     app: &App,
     row: &Document,
@@ -329,6 +331,7 @@ pub(super) async fn finish(
                     let pin = row.get_str("retryManifest").ok().zip(app.zenodo.as_ref());
                     delay = policy::zenodo_intake_delay(
                         e.1 == UNAVAILABLE.1
+                            || e.1 == "zenodo_previous_unresolved"
                             || (automatic
                                 && matches!(
                                     e.1,
@@ -486,7 +489,7 @@ pub(super) async fn seed_legacy(app: &App) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary b0c34605850137eca368afaf79cb43820c99a971d2639ea616187b3c560fc23f Atomically defer the oldest due release for crash recovery. This timestamp fences inbox work only, never grants or publication journal writes.
+// verus-boundary e560a722eeeada6d7ec9a40979174cef8e2ec4e05e021e6893d3077a4966b67a Atomically defer the oldest due release for crash recovery. This timestamp fences inbox work only, never grants or publication journal writes.
 pub(super) async fn claim_due(app: &App) -> Result<Option<Document>> {
     let Some(oauth) = &app.zenodo else {
         return Ok(None);
@@ -498,7 +501,7 @@ pub(super) async fn claim_due(app: &App) -> Result<Option<Document>> {
         "$expr":{"$lte":["$retryAt","$$NOW"]},
         "retryCount":{"$gte":0i64,"$lt":12i64,"$type":"long"},
         "retryManifest":{"$regex":"^[a-f0-9]{64}$"},
-        "failureCode":{"$in":[UNAVAILABLE.1,"solution_paper_unavailable","database_unavailable"]},
+        "failureCode":{"$in":[UNAVAILABLE.1,"solution_paper_unavailable","database_unavailable","zenodo_previous_unresolved"]},
     }, vec![doc!{"$set":{"retryAt":{"$add":["$$NOW",300_000]}}}])
         .sort(doc!{"retryAt":1})
         .max_time(std::time::Duration::from_secs(3))

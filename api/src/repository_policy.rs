@@ -2138,3 +2138,18 @@ pub fn github_delegation(
 ) -> bool {
     same_repository && same_pr && same_author && same_head && valid_evidence && !withdrawn
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (terminal && !published && !publication_sent && !verified)))]
+pub fn vacant_version(
+    terminal: bool,
+    published: bool,
+    publication_sent: bool,
+    verified: bool,
+) -> bool {
+    terminal && !published && !publication_sent && !verified
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_revision && reviewed && stopped)))]
+pub fn retry_publication(same_revision: bool, reviewed: bool, stopped: bool) -> bool {
+    same_revision && reviewed && stopped
+}

@@ -70,6 +70,9 @@ pub(crate) fn routes() -> Router<App> {
 #[derive(Deserialize, Serialize, ToSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Approval {
+    /// An independent grant for this edition only. Do not infer it from a revoked mandate.
+    #[serde(rename = "singleEdition", skip_serializing_if = "Option::is_none")]
+    single_edition: Option<bool>,
     /// Optional standing mandate. Its exact revision must still permit joint publication.
     #[serde(rename = "consentRevision", skip_serializing_if = "Option::is_none")]
     consent_revision: Option<i64>,
@@ -105,6 +108,8 @@ pub(crate) struct Batch {
 #[derive(Serialize, Deserialize, Clone)]
 struct Receipt {
     #[serde(skip_serializing_if = "Option::is_none")]
+    single_edition: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     registry: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     consent_revision: Option<i64>,
@@ -116,13 +121,18 @@ struct Receipt {
 }
 
 impl Receipt {
-    // verus-boundary 5da92d973b8a93e6b4bda146dc57754411dc9da7bb5e6e87104c8d748ff3cf82 Freeze the authenticated participant and insert only the site's joint policy into the supplied authorship object.
+    // verus-boundary e05c7e40a45f39803af25ac4886e47b05a69ab1522fbb1ee144ebfe842077603 Freeze the authenticated participant and insert only the site's joint policy into the supplied authorship object.
     fn agent(origin: &str, account: String, input: Approval) -> Result<Self> {
         let Approval {
+            single_edition,
             evidence,
             mut work,
             consent_revision,
         } = input;
+        if single_edition.is_some() && (consent_revision.is_some() || single_edition != Some(true))
+        {
+            return Err(INVALID);
+        }
         let byline = work
             .get_mut("authorship")
             .and_then(Value::as_object_mut)
@@ -151,6 +161,7 @@ impl Receipt {
         }
         byline.insert("joint_policy".into(), json!(JOINT_POLICY));
         Ok(Self {
+            single_edition,
             registry: None,
             origin: origin.into(),
             consent_revision,
@@ -330,7 +341,7 @@ pub(crate) async fn approve(
     Ok(Json(json!({"edition":id})))
 }
 
-// verus-boundary 7894b126bba671400a18c255f8c9753d3c61f865a9fe8a9146e3750d848127d6 Match the authorized submission to its verified Release and persist the immutable receipt before queueing.
+// verus-boundary dcdd0a69653711f91c88abdd4279bf4d6ba750a7ca82a41565f119fd5bc7e625 Match the authorized submission to its verified Release and persist the immutable receipt before queueing.
 async fn register(app: &App, account: String, approval: Approval) -> Result<String> {
     let mut receipt = Receipt::agent(site(app)?, account, approval)?;
     if receipt.approval.work.get("github_head").is_some()
@@ -355,6 +366,10 @@ async fn register(app: &App, account: String, approval: Approval) -> Result<Stri
     }
     receipt.validate_material(app)?;
     review::mandate(app, &receipt).await?;
+    // After verifying the explicit per-edition request, keep its lifetime separate from future standing choices.
+    if receipt.consent_revision.is_none() {
+        receipt.single_edition = Some(true);
+    }
     solution_paper::originals(app, &receipt.approval.work, &receipt.approval.account).await?;
     save_edition(app, receipt, None).await
 }
@@ -442,7 +457,7 @@ pub(crate) async fn submit(
     Ok(Json(json!({"batch":batch})))
 }
 
-// verus-boundary 8aa88d84e2117951c3cc2bab890137caeaedaa49096e0305b1cb37952771ce1c Bind all receipt IDs to the same caller and uploader, then use the unique batch and multikey indexes to reject overlap.
+// verus-boundary 767088c25d7c53a303b24934c0b505617b20a4afd61d6da009c532cc584fc188 Bind all receipt IDs to the same caller and uploader, then use the unique batch and multikey indexes to reject overlap.
 async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<String> {
     let origin = site(app)?.to_owned();
     if editions.is_empty() || editions.len() > 100 {
@@ -498,6 +513,24 @@ async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<Str
     }
     let collection = app.store.durable_collection(BATCHES);
     ledger::prepare(app).await?;
+    if collection
+        .find_one(batch.filter())
+        .projection(doc! {"reviewIntake":1})
+        .await?
+        .is_some_and(|row| !row.contains_key("reviewIntake"))
+    {
+        return Ok(batch.id);
+    }
+    for (id, (r, active)) in batch.editions.iter().zip(&received) {
+        if !active {
+            return Err(CONFLICT);
+        }
+        if app.zenodo.is_some() {
+            r.validate(app)?;
+            review::current_submission(app, r).await?;
+        }
+        review::compatible(app, id, r).await?;
+    }
     let inserted = collection
         .update_one(
             batch.filter(),
@@ -515,8 +548,14 @@ async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<Str
         Err(e) => return Err(e.into()),
         _ => {}
     }
+    let mut failure = None;
     for (id, (r, active)) in batch.editions.iter().zip(received) {
-        review::admit(app, &batch, id, &r, active).await?;
+        if let Err(e) = review::admit(app, &batch, id, &r, active).await {
+            failure = Some(e)
+        }
+    }
+    if let Some(e) = failure {
+        return Err(e);
     }
     collection
         .update_one(batch.filter(), doc! {"$unset":{"reviewIntake":""}})
@@ -555,7 +594,7 @@ pub(crate) async fn resume(
 #[utoipa::path(get,path="/api/v1/account/zenodo-submissions",operation_id="getZenodoSubmissions",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),
     responses((status=200,description="Account batches in submission order")))]
-// verus-boundary 154f00f16218233cd96ace25cdf1e197425e725f0002ea005e2d7347244d712c Restrict the MongoDB projection to the original account and expose ordered task status without grants or private approvals.
+// verus-boundary 3e3883d9255f0925b0e780f3ee6e6122d197afc2d22812abdb6e542ec3e3f954 Restrict the MongoDB projection to the original account and expose ordered task status without grants or private approvals.
 pub(crate) async fn progress(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let (issuer, subject, _) = auth::paper_principal(&app, &h, &Method::GET, false).await?;
     let mut rows = app
@@ -587,6 +626,7 @@ pub(crate) async fn progress(State(app): State<App>, h: HeaderMap) -> Result<Jso
             let mut public = json!({"problem":item.get_str("problem").map_err(|_|CONFLICT)?,
                 "commit":item.get_str("commit").map_err(|_|CONFLICT)?,
                 "title":item.get_str("title").map_err(|_|CONFLICT)?,"state":state});
+            public["executionStatus"] = json!(info.and_then(|v| v.get_str("executionStatus").ok()));
             public["repository"] = json!(info.and_then(|v| v.get_str("repository").ok()));
             public["recordOrigin"] = json!(info
                 .and_then(|v| v.get_str("service").ok())

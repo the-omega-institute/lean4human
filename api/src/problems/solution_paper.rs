@@ -1046,7 +1046,7 @@ pub(crate) async fn announce(
     Ok(())
 }
 
-// verus-boundary eaddc4fac8b1400121387f5530d3da40c7a43af98a80e3a051a450ee5ac8055e Bind live GitHub metadata to the accepted solution and use a conditional MongoDB update to prevent stale completions from replacing a newer run.
+// verus-boundary 4636daff0ec64239867d3077b36cc211877275e13f9900adec73fbd904d6688e Bind live GitHub metadata to the accepted solution and use a conditional MongoDB update to prevent stale completions from replacing a newer run.
 pub(crate) async fn refresh_links(
     app: &App,
     problem: &str,
@@ -1113,7 +1113,7 @@ pub(crate) async fn refresh_links(
     if updated.matched_count == 0 {
         return Err(ApiError(StatusCode::CONFLICT, "solution_paper_changed"));
     }
-    zenodo::review::supersede(app, &metadata.repository, &metadata.commit).await?;
+    zenodo::review::supersede(app, &metadata.repository, &metadata.commit, version.number).await?;
     Ok((metadata, version))
 }
 
@@ -1269,4 +1269,34 @@ pub(crate) async fn instructions(app: &App, w: &Value) -> Result<Vec<Value>> {
         }
     }
     Err(UNAVAILABLE)
+}
+
+// verus-boundary 35f16980dceb1f560166a493dd38342523f8904c2f3a2448c4ff6002a4a67d5b Bind the verified release to the monotone GitHub workflow number from the topic or the current run.
+pub(crate) async fn review_run(app: &App, w: &Value) -> Result<i64> {
+    let (topic, stored) = Topic::read(app, w["problem"].as_str().ok_or(MISSING)?).await?;
+    if let Some(saved) = stored {
+        let paper: PublishedPaper = bson::deserialize_from_document(saved).map_err(|_| MISSING)?;
+        if w["commit"] != paper.commit
+            || w["repository"] != topic.repository
+            || w["pdf"]["sha256"] != paper.pdf
+            || w["source"]["sha256"] != paper.source
+        {
+            return Err(MISSING);
+        }
+        return Ok(paper.number);
+    }
+    // The signed release inbox may be behind an account's already verified, current release.
+    let access = app
+        .problem_provisioner
+        .proof_access(&topic.installation, topic.id)
+        .await
+        .map_err(provider_error)?;
+    Ok(Reader {
+        access: &access,
+        http: &app.http,
+        topic: &topic,
+    }
+    .version(Some(w["commit"].as_str().ok_or(MISSING)?))
+    .await?
+    .number)
 }

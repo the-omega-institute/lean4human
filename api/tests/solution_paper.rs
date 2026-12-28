@@ -1551,10 +1551,41 @@ async fn exercise_review(app: &App, github: bool) {
     expect(app, Method::POST, &url, &admin, approve.clone(), 400).await;
     approve["rightsVerified"] = json!(true);
     approve["evidence"] = json!("Synthetic fixture, p.1. Author evidence and CC BY checked.");
+    approve["expectedRightsDigest"] = json!("f".repeat(64));
+    expect(app, Method::POST, &url, &admin, approve.clone(), 409).await;
+    approve["expectedRightsDigest"] = detail["evidence"].clone();
     let approved = expect(app, Method::POST, &url, &admin, approve, 200).await;
     assert_eq!(approved["status"], "approved");
     assert!(approved["doi"].is_null());
-    let mut cancel = command("cancel", 3);
+    let reviews = app.store.durable_collection("publicationReviews");
+    let stored = reviews.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    let run = stored.get_i64("runNumber").unwrap();
+    zenodo::review::supersede(
+        app,
+        stored.get_str("repository").unwrap(),
+        &"f".repeat(40),
+        run - 1,
+    )
+    .await
+    .unwrap();
+    expect(app, Method::POST, &url, &admin, command("resume", 3), 409).await;
+    reviews
+        .update_one(
+            doc! {"_id":id,"status":"approved","revision":3i64},
+            doc! {"$set":{"executionStatus":"blocked"}},
+        )
+        .await
+        .unwrap();
+    let retry = command("resume", 3);
+    let resumed = expect(app, Method::POST, &url, &admin, retry.clone(), 200).await;
+    assert_eq!(resumed["executionStatus"], "reconciling");
+    assert_eq!(resumed["status"], "approved");
+    assert_eq!(
+        expect(app, Method::POST, &url, &admin, retry, 200).await["receipt"],
+        resumed["receipt"]
+    );
+    expect(app, Method::POST, &url, &admin, command("resume", 4), 409).await;
+    let mut cancel = command("cancel", 4);
     cancel["reason"] = json!("Synthetic correction needed");
     assert_eq!(
         expect(app, Method::POST, &url, &admin, cancel, 200).await["status"],

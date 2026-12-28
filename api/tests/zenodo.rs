@@ -134,6 +134,7 @@ pub(super) fn approved(seed: u8) -> Receipt {
     Receipt {
         registry: None,
         consent_revision: None,
+        single_edition: None,
         origin: ORIGIN.to_owned(),
         representative: Some(auth::account_key("https://issuer.test", "representative")),
         approval: BoundApproval {
@@ -368,6 +369,7 @@ pub(super) fn agent_edition(seed: u8) -> Receipt {
             evidence,
             work,
             consent_revision: None,
+            single_edition: None,
         },
     )
     .unwrap();
@@ -410,6 +412,7 @@ async fn standing_authority_is_server_bound_and_does_not_supply_rights() {
             r.approval.account.clone(),
             Approval {
                 consent_revision: None,
+                single_edition: None,
                 work,
                 evidence: r.approval.evidence.clone()
             }

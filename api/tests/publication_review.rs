@@ -12,6 +12,7 @@ fn command(revision: i64, action: &str) -> ReviewDecision {
         evidence: None,
         pull_request: None,
         rights_verified: None,
+        expected_rights_digest: None,
     }
 }
 
@@ -33,7 +34,19 @@ fn explicit_authority_not_identity_or_template() {
     );
     let grant = json!({"user":{"id":456},"body":body});
     let stop = json!({"user":{"id":456},"body":"/lean4human withdraw-doi"});
+    assert_eq!(
+        instruction(
+            &w,
+            &[
+                grant.clone(),
+                json!({"user":{"id":456},"body":body.replace('c',"d")}),
+                stop.clone()
+            ]
+        ),
+        Instruction::Withdrawn
+    );
     for rejected in [
+        json!({"user":{"id":456},"body":body,"created_at":"yesterday","updated_at":"today"}),
         json!({"user":{"id":99},"body":body}),
         json!({"user":{"id":456},"body":body.replace("bb","dd")}),
         json!({"user":{"id":456},"body":format!("{body}\nquoted")}),
