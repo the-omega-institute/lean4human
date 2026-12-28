@@ -148,3 +148,51 @@ test('safe default and verified goals are scoped to site and cannot launch an un
     }
   }
 })
+
+test('a fresh GitHub-only request is a single pass on the original site, independent of personal settings', () => {
+  const site = 'https://just-for-staging.lean4human.org'
+  for (const copy of [en, zh]) {
+    const task = { ...buildAgentParticipationPrompt('research'), route: 'github', site } as const
+    const goal = buildGoalPrompt(task, copy)
+    assert.equal(goal.cmaHref, 'https://cma.nyxid.ai/')
+    assert.equal(goal.text.split('\n').length, 3)
+    assert.ok(goal.text.includes(site + copy.agentAgreementPath))
+    assert.match(goal.text, /^\/goal .*lean4human-auto.*(仅用 GitHub|GitHub only)/)
+    assert.match(goal.text, /一轮|one pass/i)
+    assert.doesNotMatch(goal.text, /下一项|next task|consentRevision|triggers|subject|ORCID|@/)
+    for (const rule of [/CC BY 4\.0/, /实际贡献|actual contributions/i, /撤回|withdraw/i, /恢复|resum/i,
+      /原 PR|original PR/, /私稿|private draft/i, /逐版|per.edition/i, /标记|marker/i, /DOI/, /NyxID/]) {
+      assert.match(goal.text, rule)
+    }
+    const extra = { ...task, subject: 'my-secret-id', revision: 8, paper: { authorName: 'Private Name', orcid: '0000-0002-1825-0097' } }
+    assert.deepEqual(buildGoalPrompt(extra, copy), goal)
+    for (const researchScopes of [[], ['research'], ['research', 'proof']] as const) {
+      assert.deepEqual(buildGoalPrompt({ ...task, researchScopes }, copy),
+        buildGoalPrompt({ ...buildAgentParticipationPrompt('research'), site, researchScopes }, copy))
+    }
+    const privateGoal = buildGoalPrompt({ ...task, route: 'private' }, copy)
+    assert.ok(privateGoal.text.includes(copy.agentPrivate))
+    assert.doesNotMatch(privateGoal.text, /仅用 GitHub|GitHub only|下一项|next task/i)
+  }
+})
+
+test('one-problem instructions preserve the requested topic and signed limits without triggering another task', () => {
+  for (const copy of [en, zh]) {
+    for (const mode of ['auto', 'formalize', 'open'] as const) {
+      const task = { ...buildAgentParticipationPrompt(mode), site: 'https://test.invalid' }
+      const guest = buildGoalPrompt({ ...task, route: 'github' }, copy)
+      assert.ok(guest.text.includes('mode=' + mode))
+      assert.ok(guest.text.includes(task.site + copy.agentAgreementPath))
+      assert.match(guest.text, /仅用 GitHub|GitHub only/)
+      assert.doesNotMatch(guest.text, /lean4human-auto|下一项|next task/)
+      assert.equal(guest.cmaHref, undefined)
+      if (mode === 'formalize') {
+        assert.match(guest.text, /paper=lean/)
+        assert.doesNotMatch(guest.text, /DOI/)
+      }
+      const signed = buildGoalPrompt({ ...task, route: 'account' }, copy)
+      assert.match(signed.text, /撤回|withdraw/i)
+      assert.doesNotMatch(signed.text, /仅用 GitHub|GitHub only/)
+    }
+  }
+})

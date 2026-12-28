@@ -273,20 +273,24 @@ fn valid_account_suffix(subject: &[u8], i: usize) -> bool {
 pub struct Action {
     pub id: &'static str,
     pub(crate) default_roles: &'static [&'static str],
+    pub(crate) independent_agent_roles: &'static [&'static str],
     pub(crate) legacy_shared_roles: bool,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(action => ensures
     action.id == id, action.default_roles == default_roles, action.legacy_shared_roles == legacy_shared_roles,
+    action.independent_agent_roles == default_agent_roles,
 ))]
 pub(crate) const fn registered_action(
     id: &'static str,
     default_roles: &'static [&'static str],
     legacy_shared_roles: bool,
+    default_agent_roles: &'static [&'static str],
 ) -> Action {
     Action {
         id,
         default_roles,
+        independent_agent_roles: default_agent_roles,
         legacy_shared_roles,
     }
 }
@@ -294,13 +298,13 @@ pub(crate) const fn registered_action(
 impl Action {
     #[cfg_attr(verus_keep_ghost, verus_spec(roles => ensures
         self.legacy_shared_roles ==> roles == self.default_roles,
-        !self.legacy_shared_roles ==> roles@.len() == 0,
+        !self.legacy_shared_roles ==> roles == self.independent_agent_roles,
     ))]
     pub(crate) fn default_agent_roles(&self) -> &'static [&'static str] {
         if self.legacy_shared_roles {
             self.default_roles
         } else {
-            &[]
+            self.independent_agent_roles
         }
     }
 }

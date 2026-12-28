@@ -111,15 +111,17 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 
 ## 平台向 Zenodo 直发联署稿
 
+本人直接调用科研技能并要求执行时，即授权本次任务内的操作。选择仅用 GitHub 时，技能核实投稿身份、原站、原题仓和固定目标，沿用已有的限制和撤回，不读取或设置站内持续授权。公开前逐版核实贡献和各方权利。缺少逐版审核能力时不添加归档声明。
+
 在原题仓提交含证明与 `paper/note.tex` 的 GitHub PR。选题技能可选。补稿沿用原仓权限。只交文件时，发出 PR 就可离开。纯 GitHub 归档还需在同一个 PR 留下本版明确委托，无需注册本站、调用 NyxID、登录 Zenodo 或等待回调。
 
 联署稿在 TeX 末行写一行 `% Lean4Human-Zenodo-v1 ` 和一个 JSON 对象。字段为 `title`、`abstract`、按序的个人 `authors`、`project_contribution` 和 `ai_use`。个人写 `given`、`family`、`contribution`，可选 `orcid` 和 `affiliation`。姓名和 iD 为自报信息。这条声明提出[联署归档申请](../docs/solution-paper-authorship.zh.md)。个人稿和只交文件的稿件省略声明。
 
-**GitHub 委托。** 原 PR 投稿人取得全体作者对本版定稿、责任、公开字段、CC BY 4.0 和上传的有效许可后，在原 PR 单独评论一行 `/lean4human authorize-doi <PR head SHA> <私存依据 SHA-256>`。使用小写十六进制，可附标准工作事件。改稿后重新核对依据。保留原评论，编辑过的授权无效，互相矛盾的摘要会暂停归档。核对时读取原 PR 评论，最多十页各 100 条，超出范围时暂停。本人可在原 PR 单独评论 `/lean4human withdraw-doi`。平台在读取审核详情、审批与每次外发前核对原渠道，观测到撤回即持久停止，公开题页显示本版状态。已交给外部的操作只核对，已发表的工作通过题页联系入口处理更正。请勿在题仓或 DOI 元数据放入私人证件、签字或授权原文。
+**GitHub 委托。** 原 PR 投稿人取得全体作者对本版定稿、责任、公开字段、CC BY 4.0 和上传的有效许可后，在原 PR 单独评论一行 `/lean4human authorize-doi <PR head SHA> <私存依据 SHA-256>`。技能可用原投稿人身份在已授权范围内完成这一步，无需本人再操作。使用小写十六进制，可附标准工作事件。改稿后重新核对依据。保留原评论，编辑过的授权无效，互相矛盾的摘要会暂停归档。核对时读取原 PR 评论，最多十页各 100 条，超出范围时暂停。本人可在原 PR 单独评论 `/lean4human withdraw-doi`。平台在读取审核详情、审批与每次外发前核对原渠道，观测到撤回即持久停止，公开题页显示本版状态。已交给外部的操作只核对，已发表的工作通过题页联系入口处理更正。请勿在题仓或 DOI 元数据放入私人证件、签字或授权原文。
 
 **账号委托。** 首解账号待 Release 就绪，按顺序提交 `POST /api/v1/account/zenodo-editions` 与 `POST /api/v1/account/zenodo-submissions`。前一项含 `work`、`evidence` 和持续授权版本 `consentRevision`，返回 `edition`。独立单篇授权用 `singleEdition:true`，不与持续版本并用，不可由持续授权失败自动改来。后一项传入最多 100 项 `editions`，返回 `batch`。通过同路径 GET 查看状态，`zenodo-editions/withdraw` 用原 edition 撤回，仍保留公开历史。任何旧客户端都必须经过逐版审核。
 
-**审核。** 管理员从论文工作台进入。签名 Agent 另需当前管理员本人委托及 `paper.publication-review` 动作。GET `/api/v1/admin/publication-reviews` 读取持久待办，`/{id}` 获取详情，`/{id}/pdf` 和 `/{id}/tex` 读取已核对的原件。POST 详情路径使用 `revision`、UUIDv4 `requestId`、`action`。领取 `claim` 有效 30 分钟，`release` 释放。补证、退修、拒绝、撤销分别为 `hold`、`return`、`reject`、`cancel`，需填理由。退修可附同题仓 PR。通过 `approve` 要求已逐项验证原件和权利，传入 `rightsVerified:true`、详情中的 `expectedRightsDigest`（即已核对的 evidence 值）和具体核查记录 `evidence`。摘要仅供比对，不能替代真实同意。409 时回读原请求回执和当前版本。Agent 写操作附实际分工披露。修订通过原题仓的只改论文 PR 进行，重新构建并重审，保留原首解与积分。
+**审核。** 管理员从论文工作台进入。个人签名 Agent 和网页使用同一位当前管理员的身份。每次请求都核实个人身份与组织角色。签名请求需要原站 NyxID 连接及 `account:read` 委托，`paper.publication-review` 默认允许 `admin`。组织权限中显式设置 `agentRoles:[]` 禁用 Agent，`agentRoles:null` 恢复默认，省略则保持原值。已配置的签名条件仍须满足。组织 Key 和服务账号不能审核。GET `/api/v1/admin/publication-reviews` 读取持久待办，`/{id}` 获取详情，`/{id}/pdf` 和 `/{id}/tex` 读取已核对的原件。POST 详情路径使用 `revision`、UUIDv4 `requestId`、`action`。领取 `claim` 有效 30 分钟，`release` 释放。补证、退修、拒绝、撤销分别为 `hold`、`return`、`reject`、`cancel`，需填理由。退修可附同题仓 PR。通过 `approve` 要求已逐项验证原件和权利，传入 `rightsVerified:true`、详情中的 `expectedRightsDigest`（即已核对的 evidence 值）和具体核查记录 `evidence`。摘要仅供比对，不能替代真实同意。409 时回读原请求回执和当前版本。Agent 写操作附实际分工披露。修订通过原题仓的只改论文 PR 进行，重新构建并重审，保留原首解与积分。
 
 `executionStatus` 为 `blocked`、`duplicate`、`uncertain` 或 `checking` 且批准仍有效或结果未决时，可按当前版本发送 `resume` 核对原请求。`reconciling` 期间等本次处理结束。未能核实已发出的发布请求时保留未决状态，不能重新发号。
 

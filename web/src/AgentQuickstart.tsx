@@ -11,7 +11,10 @@ import { SkillInvocation } from './SkillInvocation'
 import { ResearchConsent } from './ResearchConsent'
 import { usePaperRefresh } from './usePaperRefresh'
 
-const modeCopy: Record<AgentPromptMode, readonly [string, string]> = {
+type Mode = AgentPromptMode | 'github' | 'private'
+const modeCopy: Record<Mode, readonly [string, string]> = {
+  github: ['agentModeGithub', 'agentModeGithubHint'],
+  private: ['agentModePrivate', 'agentModePrivateHint'],
   research: ['agentModeResearch', 'agentModeResearchHint'],
   auto: ['agentModeAuto', 'agentModeAutoHint'],
   formalize: ['agentModeFormalize', 'agentModeFormalizeHint'],
@@ -68,10 +71,18 @@ function ResearchSessions({ locale, copy }: { locale: Locale, copy: Record<strin
   </div>
 }
 
-export function AgentQuickstart({ locale, subject }: { locale: Locale; subject?: string }) {
+export function AgentQuickstart({ locale, subject, needsGuestChoice, startGuestTask }: {
+  locale: Locale; subject?: string | null; needsGuestChoice?: boolean; startGuestTask?: () => void
+}) {
   const copy = messages(locale, 'home')
-  const [mode, setMode] = useState<AgentPromptMode>(agentPromptModes[0])
-  const prompt = buildAgentParticipationPrompt(mode)
+  const [choice, setChoice] = useState<Mode>()
+  const guest = subject === null
+  const modes: Mode[] = subject === undefined ? ['private']
+    : [...agentPromptModes.filter(mode => !needsGuestChoice || mode !== 'research'), 'private']
+  if (guest) modes.unshift('github')
+  const mode = needsGuestChoice ? 'private' : choice && modes.includes(choice) ? choice : modes[0]
+  const prompt = buildAgentParticipationPrompt(mode === 'github' || mode === 'private' ? 'research' : mode)
+  const site = typeof window === 'undefined' ? undefined : window.location.origin
   const [label, hint] = modeCopy[mode]
 
   useLayoutEffect(() => {
@@ -89,14 +100,23 @@ export function AgentQuickstart({ locale, subject }: { locale: Locale; subject?:
     </header>
     <div className="agent-workspace">
       <div className="agent-modes" role="group" aria-label={copy.agentModeLabel}>
-        {agentPromptModes.map(option => <button key={option} type="button" aria-pressed={option === mode}
-          aria-describedby={option === mode ? 'agent-mode-hint' : undefined} onClick={() => setMode(option)}>
+        {modes.map(option => <button key={option} type="button" aria-pressed={option === mode}
+          aria-describedby={option === mode ? 'agent-mode-hint' : undefined} onClick={() => {
+            if (needsGuestChoice && option !== 'private') startGuestTask?.()
+            setChoice(option)
+          }}>
           {copy[modeCopy[option][0]]}
         </button>)}
       </div>
-      <p id="agent-mode-hint" className="agent-command-hint">{copy[hint]}</p>
-      {mode === 'research' ? <ResearchConsent key={subject ?? ''} home locale={locale} subject={subject} />
-        : <SkillInvocation key={mode} locale={locale} prompt={prompt} label={copy[label]} />}
+      <p id="agent-mode-hint" className="agent-command-hint">{needsGuestChoice ? copy.agentSignedOut : copy[hint]}</p>
+      {mode === 'research' ? <ResearchConsent key={subject ?? ''} home locale={locale} subject={subject ?? undefined} />
+        : <>
+          {guest && mode !== 'private' && <p className="agent-command-hint">
+            {copy.agentPublicHint}{' '}<a href={copy.agentAgreementPath}>{copy.agentTerms}</a>
+          </p>}
+          <SkillInvocation key={mode} locale={locale} label={copy[label]}
+            prompt={{ ...prompt, site, route: mode === 'private' ? 'private' : guest ? 'github' : 'account' }} />
+        </>}
     </div>
     <ResearchSessions locale={locale} copy={copy} />
   </section>

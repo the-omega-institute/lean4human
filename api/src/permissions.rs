@@ -16,9 +16,17 @@ pub(crate) mod decision;
 pub use decision::{Action, Principal};
 
 impl Action {
-    // verus-boundary dabb871ad1c5e2bd7e241d454ad875662e3be578f5241fecb1f9ab33ba29d4f6 Constructs the public action declaration using registered_action with empty roles and independent agent grants.
+    // verus-boundary 3d7498e41840ae2b89a308a3f2f7f2fa53c740ec78328f98e2d403b00f8cd79e Constructs the public action declaration using registered_action with empty roles and independent agent grants.
     pub const fn new(id: &'static str) -> Self {
-        decision::registered_action(id, &[], false)
+        decision::registered_action(id, &[], false, &[])
+    }
+
+    // verus-boundary 3e66abd7d9f8157af0bc0bee6c9cc36e477ea8b7031197fc14946746ba3a7efd Registers a signed-agent default without coupling it to legacy browser-role snapshots.
+    pub const fn with_default_agent_roles(
+        id: &'static str,
+        default_agent_roles: &'static [&'static str],
+    ) -> Self {
+        decision::registered_action(id, &[], false, default_agent_roles)
     }
 
     // verus-boundary 1e213485b23e68f47aaa07d25237642a6adc0dc9517aa3bc2cb73a331d8502e4 Packages the static role list and inheritance flag alongside the public constructor's action ID in the template action registry.
@@ -50,7 +58,10 @@ pub const PUBLISH_PROBLEMS: Action = Action::legacy("problem.publish", &["admin"
 pub const REVIEW_PROBLEMS: Action = Action::legacy("problem.review", &["admin"], true);
 pub const REVIEW_PROOFS: Action = Action::legacy("proof.review", &["admin"], true);
 pub const MODERATE_PAPERS: Action = Action::new("paper.moderate");
-pub const REVIEW_PUBLICATIONS: Action = Action::new("paper.publication-review");
+// Both clients verify the same current administrator. Keep explicit restrictions
+// on signed requests independent of the legacy browser-role snapshot mechanism.
+pub const REVIEW_PUBLICATIONS: Action =
+    Action::with_default_agent_roles("paper.publication-review", &["admin"]);
 pub const ACTIONS: &[&Action] = &[
     &MODERATE_COMMENTS,
     &CREATE_THREAD,
@@ -642,15 +653,25 @@ pub(super) async fn update_service_account_grant(
     }))
 }
 
-// verus-boundary ea5974980e7d838feed7415ac4df16709a86210f2eb47d8ee994bb6af8723711 Require live personal administrator membership through the signed service delegation or the pinned browser session.
+// verus-boundary 916f83000cc67865fb748da113b1278a54fefe6e4fe4b62e5fa115e53170907e Read the administrator subject from the common personal identity check for GET endpoints.
 pub(crate) async fn read_administrator(a: &App, h: &HeaderMap) -> Result<String> {
+    Ok(personal_administrator(a, h, &Method::GET).await?.0)
+}
+
+// verus-boundary 6e6f7b2e74f9439a9cf5e8721e8c4264a8ad5f78a343f329a889b3282318ef3e Check current membership through NyxID or the pinned browser session and reuse the verified assertion for optional action restrictions.
+pub(crate) async fn personal_administrator(
+    a: &App,
+    h: &HeaderMap,
+    method: &Method,
+) -> Result<(String, Option<Value>)> {
     if auth::proxy_request(h) {
         let org = a.organization_id.as_deref().ok_or(MISSING)?;
-        return auth::monitoring_administrator(a, h, org).await;
+        let (subject, assertion) = auth::delegated_administrator(a, h, org).await?;
+        return Ok((subject, Some(assertion)));
     }
-    let (_, actor) = administrator(a, h, &Method::GET).await?;
+    let (_, actor) = administrator(a, h, method).await?;
     auth::expected_subject(h, Some(&actor.user.subject), false, true)?;
-    Ok(actor.user.subject)
+    Ok((actor.user.subject, None))
 }
 
 // verus-boundary f7a717284f915993a8e3cbd8dc2d2216ef082e9b6de7070d5cb48937e8676ca7 Obtains an actor and its live organization role through NyxID, and maps browser_administrator to the HTTP authorization result.

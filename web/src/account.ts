@@ -27,16 +27,22 @@ export type BrowserSession = {
 type BrowserAccountState = {
   session: BrowserSession | null
   displayIdentity?: string
+  // A signed task stays on its route even if another tab signs the user out.
+  needsGuestChoice?: boolean
 }
 
 export function updateBrowserAccount(
-  previous: BrowserAccountState, result: BrowserSession | 'unavailable' | 'changed',
+  previous: BrowserAccountState, result: BrowserSession | 'unavailable' | 'changed' | 'new-github-task',
 ): BrowserAccountState {
+  if (result === 'new-github-task') {
+    return previous.session?.user === null ? { ...previous, needsGuestChoice: false } : previous
+  }
   if (result === 'unavailable') return { ...previous, session: null }
-  if (result === 'changed') return { session: null }
+  if (result === 'changed') return { session: null, needsGuestChoice: previous.needsGuestChoice }
   return {
     session: result,
     displayIdentity: result.user?.name?.trim() || result.user?.subject,
+    needsGuestChoice: !!result.user || previous.needsGuestChoice,
   }
 }
 

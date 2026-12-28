@@ -117,6 +117,22 @@ test('the session endpoint supplies the account when sign-in is enabled', async 
   }
 })
 
+test('sign-out cannot turn ongoing work into a GitHub task across refreshes or account errors', () => {
+  const initial = { session: null }
+  assert.ok(!updateBrowserAccount(initial, signedOut).needsGuestChoice)
+  const member = updateBrowserAccount(initial, signedIn)
+  assert.equal(updateBrowserAccount(member, 'new-github-task'), member)
+  for (const before of [member, updateBrowserAccount(member, 'changed'), updateBrowserAccount(member, 'unavailable')]) {
+    const guest = updateBrowserAccount(before, signedOut)
+    assert.ok(guest.needsGuestChoice)
+    assert.ok(updateBrowserAccount(guest, signedOut).needsGuestChoice)
+    const next = updateBrowserAccount(guest, 'new-github-task')
+    assert.equal(next.session, signedOut)
+    assert.ok(!next.needsGuestChoice)
+    assert.ok(updateBrowserAccount(updateBrowserAccount(next, signedIn), signedOut).needsGuestChoice)
+  }
+})
+
 test('logout posts to the same-origin API and checks that the session ended', async () => {
   const result = await requestSession('logout', undefined, async (url, init) => {
     assert.equal(url, '/api/auth/nyxid/logout')
@@ -1095,15 +1111,52 @@ test('home and agreement render a bilingual opt-in without a public identity or 
   const vite = await accountRenderer(t)
   const { ResearchConsent, ResearchAgreement } = await vite.ssrLoadModule('/src/ResearchConsent.tsx')
   for (const locale of ['zh', 'en']) {
-    const panel = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true }))
-    assert.equal(panel.match(/type="checkbox"/g)?.length, 10)
-    assert.doesNotMatch(panel, / checked|\/triggers\/|0000-000|researchConsentRevision/)
-    assert.ok(panel.includes('/' + locale + '/papers#contribution-terms'))
-    assert.match(panel, /private drafts|私稿/)
-    for (const literal of ['CC BY 4.0', 'GitHub', 'Zenodo', 'DOI', 'ORCID']) assert.ok(panel.includes(literal))
+    const guest = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true }))
+    assert.doesNotMatch(guest, /type="checkbox"|<dialog/)
+    assert.match(guest, /Sign in|登录/)
+    const panel = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true, subject: 'private-owner' }))
+    const dialog = panel.match(/<dialog\b[\s\S]*?<\/dialog>/)?.[0] ?? ''
+    const home = panel.replace(dialog, '')
+    assert.match(home, /aria-haspopup="dialog"/)
+    assert.doesNotMatch(home, /<fieldset|<summary|type="checkbox"|ORCID/)
+    for (const view of [guest, panel]) {
+      assert.doesNotMatch(view, / checked|\/triggers\/|0000-000|researchConsentRevision|private-owner/)
+      assert.match(view, /private drafts|私稿/)
+    }
+    assert.equal(dialog.match(/type="checkbox"/g)?.length, 1)
+    assert.doesNotMatch(dialog, /<dialog[^>]* open/)
+    assert.match(dialog, /aria-expanded="false"/)
+    assert.ok(dialog.includes('/' + locale + '/papers#contribution-terms'))
+    for (const literal of ['CC BY 4.0', 'GitHub', 'Zenodo', 'DOI', 'ORCID', 'The Omega Institute']) assert.ok(dialog.includes(literal))
+    const settings = renderToStaticMarkup(createElement(ResearchConsent, { locale, subject: 'private-owner' }))
+    assert.equal(settings.match(/type="checkbox"/g)?.length, 10)
+    assert.doesNotMatch(settings, / checked|<dialog/)
     const terms = renderToStaticMarkup(createElement(ResearchAgreement, { locale }))
     for (const literal of ['2026-12-28.1', 'ChronoAI Pte. Ltd.', 'The Omega Institute', 'CC0', 'contact@lean4human.org', 'authorize-doi']) {
       assert.ok(terms.includes(literal))
+    }
+  }
+})
+
+test('only confirmed visitors start on a one-off GitHub task, with separate private and ongoing choices', async t => {
+  const vite = await accountRenderer(t)
+  const { AgentQuickstart } = await vite.ssrLoadModule('/src/AgentQuickstart.tsx')
+  for (const locale of ['zh', 'en']) {
+    const render = (subject?: string | null) => renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject }))
+    const guest = render(null)
+    assert.match(guest, /aria-pressed="true"[^>]*>[^<]*GitHub/)
+    assert.match(guest, /仅用 GitHub|GitHub only/)
+    assert.match(guest, /只写私稿|Private draft/)
+    assert.match(guest, /持续科研|Ongoing research/)
+    assert.match(guest, /CC BY 4\.0/)
+    assert.ok(guest.includes('/' + locale + '/papers#contribution-terms'))
+    assert.doesNotMatch(guest, /type="checkbox"|\/api\/auth|\/triggers\/|researchConsentRevision/)
+    assert.match(render(), /private drafts|私稿/)
+    const signedOut = renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject: null, needsGuestChoice: true }))
+    assert.match(signedOut, /aria-pressed="true"[^>]*>(只写私稿|Private draft)/)
+    assert.doesNotMatch(signedOut, /\/goal .*GitHub/)
+    for (const panel of [render(), render('secret-account')]) {
+      assert.doesNotMatch(panel, /仅用 GitHub|GitHub only|secret-account|\/triggers\//)
     }
   }
 })

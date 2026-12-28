@@ -357,7 +357,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
     </main>
   }
   const problem = result.data
-  if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} />
+  if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} account={account} />
   const formula = problemFormula(problem, problemFormulas)
   const action = problemAction(problem.status !== 'unproved', problem.status === 'disproved')
   const disproof = action === 'disproofs'
@@ -612,9 +612,10 @@ function contributionTitle(problem: ProblemDetail, t: Record<string, string>) {
   return canWritePaper(problem, location.origin) ? t.updateSolutionOrPaper : t.updateSolution
 }
 
-function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
+function ProofContribution({ locale, problem, account }: { locale: Locale; problem: ProblemDetail; account: BrowserAccount }) {
   const t = messages(locale, 'problems')
   const supplement = supplementPrompt(problem, t, location.origin)
+  const route = account.researchSubject === null ? 'github' : 'account'
   const cloneCommands = [
     'git clone YOUR_FORK_URL lean4human-proof',
     'cd lean4human-proof',
@@ -647,13 +648,22 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
     <div className="contribution-grid">
       <section className="contribution-panel" aria-labelledby="agent-heading">
         <h2 id="agent-heading">{t.agentHeading}</h2>
-        <p>{t.agentDescription}</p>
-        <SkillInvocation locale={locale} label={t.agentHeading} prompt={contributionPrompt(problem, t)} />
-        {supplement && <details>
-          <summary>{t.writeOnly}</summary>
-          <p>{t.writeOnlyHint}</p>
-          <SkillInvocation locale={locale} label={t.writeOnly} prompt={supplement} />
-        </details>}
+        {account.researchSubject === undefined ? <p role="status">{t.agentIdentityPending}{' '}
+          {account.error && <button type="button" onClick={account.refresh}>{t.retry}</button>}
+        </p> : account.needsGuestChoice ? <p>
+          {t.agentSignedOut}{' '}<button type="button" onClick={account.startGuestTask}>{t.agentNewTask}</button>
+        </p> : <>
+          <p>{route === 'github' ? t.agentGuest : t.agentDescription}{' '}
+            <a className="catalog-text-link" href={contributionTermsHref(locale)}>{t.contributionTerms}</a>
+          </p>
+          <SkillInvocation locale={locale} label={t.agentHeading}
+            prompt={{ ...contributionPrompt(problem, t, location.origin), route }} />
+          {supplement && <details>
+            <summary>{t.writeOnly}</summary>
+            <p>{t.writeOnlyHint}</p>
+            <SkillInvocation locale={locale} label={t.writeOnly} prompt={{ ...supplement, route }} />
+          </details>}
+        </>}
       </section>
       <section className="contribution-panel" aria-labelledby="local-heading">
         <h2 id="local-heading">{t.localHeading}</h2>

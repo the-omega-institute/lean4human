@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Check, Square, SquareCheck } from 'lucide-react'
 import agreement from '../../api/src/research-agreement.json'
 import {
   readResearchConsent, saveResearchConsent, signInHref,
@@ -30,8 +31,13 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const copy = messages(locale, 'home')
   const t = terms(locale)
   const pending = useRef<AbortController | null>(null)
+  const writing = useRef(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const manage = useRef<HTMLAnchorElement>(null)
+  const retry = useRef<HTMLButtonElement>(null)
+  const [adjust, setAdjust] = useState(false)
   const [record, setRecord] = useState<ResearchDecision>()
-  const [draft, setDraft] = useState<ResearchScope[]>([])
+  const [draft, setDraft] = useState<ResearchScope[]>(home ? [...researchScopes] : [])
   const [confirmed, setConfirmed] = useState(false)
   const [status, setStatus] = useState<'reading' | 'ready' | 'saving' | 'unknown' | 'saved' | 'stopped'>('reading')
   const [attempt, setAttempt] = useState(0)
@@ -48,12 +54,17 @@ export function ResearchConsent({ locale, subject, home }: Props) {
         return
       }
       setRecord(value)
-      setDraft(value.scopes)
+      setDraft(home && !value.scopes.length ? [...researchScopes] : value.scopes)
       setConfirmed(false)
       setStatus('ready')
     }, () => { if (!controller.signal.aborted) setStatus('unknown') })
     return () => pending.current?.abort()
-  }, [subject, attempt])
+  }, [subject, attempt, home])
+
+  useEffect(() => {
+    if (home && status === 'saved') manage.current?.focus()
+    if (home && status === 'unknown' && record) retry.current?.focus()
+  }, [status, home, record])
 
   const busy = status === 'reading' || status === 'saving'
   const ready = !!record && !busy && status !== 'unknown'
@@ -68,7 +79,8 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const list = (scopes: ResearchScope[]) => scopes.map(scope => t[scope]).join(locale === 'zh' ? '、' : ' · ')
 
   async function change(stop: boolean) {
-    if (!subject || !record || !ready || (!stop && !(confirmed && valid && changed))) return
+    if (writing.current || !subject || !record || !ready || (!stop && !(confirmed && valid && changed))) return
+    writing.current = true
     pending.current?.abort()
     const controller = new AbortController()
     pending.current = controller
@@ -83,19 +95,88 @@ export function ResearchConsent({ locale, subject, home }: Props) {
     } catch {
       // A lost response may have committed. Re-read it before permitting any retry.
       if (!controller.signal.aborted) setStatus('unknown')
+    } finally {
+      writing.current = false
+      dialog.current?.close()
     }
   }
 
-  return <section className="research-consent" aria-label={copy.researchMandate}>
+  const choices = <fieldset disabled={!subject || !ready}>
+    <legend>{copy.researchBase}</legend>
+    {researchScopes.map(scope => <label key={scope}>
+      <input type="checkbox" checked={selected(scope)} onChange={event => {
+        const checked = event.currentTarget.checked
+        setDraft(researchScopes.filter(item => item === scope ? checked : selected(item)))
+        setConfirmed(false)
+        setStatus('ready')
+      }} />
+      <span>{t[scope]}</span>
+    </label>)}
+  </fieldset>
+  const consent = <label className="research-confirm">
+    <input type="checkbox" disabled={!subject || !ready || !valid} checked={confirmed}
+      onChange={event => setConfirmed(event.currentTarget.checked)} />
+    <span>{t.accept}</span>
+  </label>
+  const recover = <>{copy.researchUnknown}{' '}
+    <button ref={retry} type="button" onClick={() => setAttempt(n => n + 1)}>{copy.researchRead}</button></>
+
+  if (home) return <section className="research-consent research-home" aria-label={copy.researchMandate}>
+    <div className="research-entry">
+      {!subject ? <a href={signInHref(locale)}>{copy.researchSignin}</a>
+        : status === 'unknown' ? <span role="alert">{recover}</span>
+        : active ? <a ref={manage} href={pageHref(locale, 'account/settings') + '#research-consent'}>
+          <SquareCheck size={17} aria-hidden="true" />{copy.researchEnabled}</a>
+        : <button type="button" aria-haspopup="dialog" disabled={!ready} onClick={() => {
+          setDraft([...researchScopes])
+          setAdjust(false)
+          setConfirmed(false)
+          dialog.current?.showModal()
+        }}><Square size={17} aria-hidden="true" />{busy ? copy.researchChecking : copy.researchOpen}</button>}
+      {!active && <span>{copy.researchRestricted}</span>}
+    </div>
+    {subject && !active && <dialog ref={dialog} className="research-dialog" aria-labelledby="research-dialog-title"
+      onCancel={event => { if (writing.current) event.preventDefault() }}
+      onClose={() => setConfirmed(false)}>
+      <header>
+        <h2 id="research-dialog-title">{t.title}</h2>
+        <a href={termsHref(locale)} target="_blank" rel="noreferrer">{copy.researchTerms} · {agreement.version}</a>
+      </header>
+      <div className="research-body">
+        <div className="research-scope-bar">
+          <strong>{copy.researchScope} · {draft.length}/{researchScopes.length}</strong>
+          <button type="button" disabled={!ready} aria-expanded={adjust}
+            onClick={() => setAdjust(!adjust)}>{adjust ? copy.researchCollapse : copy.researchAdjust}</button>
+        </div>
+        {adjust ? choices : <ul>{draft.map(scope => <li key={scope}>
+          <Check size={15} aria-hidden="true" /><span>{t[scope]}</span>
+        </li>)}</ul>}
+        {!valid && !adjust && <p role="alert">{copy.researchBase}</p>}
+        <p>{t.summary}</p>
+        <p>{copy.researchReview}</p>
+        {consent}
+      </div>
+      <footer>
+        <button type="button" className="secondary-button" disabled={busy}
+          onClick={() => dialog.current?.close()}>{copy.researchCancel}</button>
+        <button type="button" className="primary-button" disabled={!ready || !confirmed || !valid}
+          onClick={() => void change(false)}>{status === 'saving' ? copy.researchSaving : copy.researchGrant}</button>
+      </footer>
+    </dialog>}
+    <SkillInvocation locale={locale} label={copy.agentModeResearch}
+      copyAfterSave={status === 'saved' ? record?.revision : undefined}
+      prompt={{ ...buildAgentParticipationPrompt('research'), researchScopes: current,
+        site: typeof window === 'undefined' ? undefined : window.location.origin }} />
+  </section>
+
+  return <section id="research-consent" className="research-consent" aria-label={copy.researchMandate}>
     <header><strong>{copy.researchMandate}</strong>
       <a href={termsHref(locale)} target="_blank" rel="noreferrer">{t.title} · {agreement.version}</a>
     </header>
     <p>{t.summary}</p>
-    {home && !current.length && <p>{copy.researchRestricted}</p>}
     {subject && <div role="status">
       {busy && copy.researchChecking}
-      {status === 'unknown' && <>{copy.researchUnknown}{' '}
-        <button type="button" onClick={() => setAttempt(n => n + 1)}>{copy.researchRead}</button></>}
+      {status === 'unknown' && recover}
       {status === 'saved' && copy.researchSaved}
       {status === 'stopped' && copy.researchStopped}
       {ready && (active
@@ -103,43 +184,23 @@ export function ResearchConsent({ locale, subject, home }: Props) {
         : status !== 'stopped' && <p>{record.history.at(-1)?.scopes.length ? copy.researchOutdated : copy.researchNone}</p>)}
     </div>}
     {!subject && <a href={signInHref(locale)}>{copy.researchSignin}</a>}
-    <details open={!home || undefined}>
+    <details open>
       <summary>{copy.researchChoose}</summary>
-      <fieldset disabled={!subject || !ready}>
-        <legend>{copy.researchBase}</legend>
-        {researchScopes.map(scope => <label key={scope}>
-          <input type="checkbox" checked={selected(scope)} onChange={event => {
-            const checked = event.currentTarget.checked
-            setDraft(researchScopes.filter(item => item === scope ? checked : selected(item)))
-            setConfirmed(false)
-            setStatus('ready')
-          }} />
-          <span>{t[scope]}</span>
-        </label>)}
-      </fieldset>
+      {choices}
     </details>
-    {(!active || changed) && <label className="research-confirm">
-      <input type="checkbox" disabled={!subject || !ready || !valid} checked={confirmed}
-        onChange={event => setConfirmed(event.currentTarget.checked)} />
-      <span>{t.accept}</span>
-    </label>}
+    {(!active || changed) && consent}
     <div className="research-actions">
       {subject && changed && draft.length > 0 && <button type="button" className="primary-button"
         disabled={!ready || !confirmed || !valid} onClick={() => void change(false)}>
-        {home ? copy.researchGrant : copy.researchSave}</button>}
+        {copy.researchSave}</button>}
       {active && <button type="button" className="secondary-button" onClick={() => void change(true)}>{copy.researchStop}</button>}
-      {home && subject && <a href={pageHref(locale, 'account/settings')}>{copy.researchManage}</a>}
     </div>
-    {!home && ready && !!record.history.length && <details>
+    {ready && !!record.history.length && <details>
       <summary>{copy.researchHistory}</summary>
       <ol>{record.history.map(event => <li key={event.revision}>
         {time(event.changedAt)} · {event.termsVersion} · {event.scopes.length ? list(event.scopes) : copy.researchWithdrawn}
       </li>)}</ol>
       <p>{copy.researchEffect}</p>
     </details>}
-    {home && <SkillInvocation locale={locale} label={copy.agentModeResearch}
-      copyAfterSave={status === 'saved' ? record?.revision : undefined}
-      prompt={{ ...buildAgentParticipationPrompt('research'), researchScopes: current,
-        site: typeof window === 'undefined' ? undefined : window.location.origin }} />}
   </section>
 }
