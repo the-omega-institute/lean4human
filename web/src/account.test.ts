@@ -1129,8 +1129,14 @@ test('home and agreement render a bilingual opt-in without a public identity or 
     assert.ok(dialog.includes('/' + locale + '/papers#contribution-terms'))
     for (const literal of ['CC BY 4.0', 'GitHub', 'Zenodo', 'DOI', 'ORCID', 'The Omega Institute']) assert.ok(dialog.includes(literal))
     const settings = renderToStaticMarkup(createElement(ResearchConsent, { locale, subject: 'private-owner' }))
-    assert.equal(settings.match(/type="checkbox"/g)?.length, 10)
-    assert.doesNotMatch(settings, / checked|<dialog/)
+    const settingsDialog = settings.match(/<dialog\b[\s\S]*?<\/dialog>/)?.[0] ?? ''
+    assert.equal(settingsDialog.match(/type="checkbox"/g)?.length, 1)
+    assert.doesNotMatch(settingsDialog, / checked|<dialog[^>]* open|<fieldset|Confirm and copy|复制目标/)
+    assert.match(settingsDialog, /Save authorization|保存授权/)
+    assert.match(settingsDialog, /Customize|自定义范围/)
+    assert.doesNotMatch(settings.replace(settingsDialog, ''), /type="checkbox"|<fieldset|<details open|private-owner/)
+    assert.match(settings, /id="research-consent"[^>]*aria-labelledby="research-consent-heading"/)
+    assert.match(settings, /<h2 id="research-consent-heading"/)
     const terms = renderToStaticMarkup(createElement(ResearchAgreement, { locale }))
     for (const literal of ['2026-12-28.1', 'ChronoAI Pte. Ltd.', 'The Omega Institute', 'CC0', 'contact@lean4human.org', 'authorize-doi']) {
       assert.ok(terms.includes(literal))
