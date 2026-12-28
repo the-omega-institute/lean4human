@@ -91,6 +91,7 @@ struct Fixture {
     outage: bool,
     missing_tag: bool,
     grant_comment: bool,
+    withdrawal_by: Option<u64>,
     requests: usize,
     file_requests: usize,
     bytes: usize,
@@ -124,6 +125,7 @@ impl Fixture {
             outage: false,
             missing_tag: false,
             grant_comment: true,
+            withdrawal_by: None,
             requests: 0,
             file_requests: 0,
             bytes: 0,
@@ -176,8 +178,16 @@ impl Fixture {
                 let runs = if self.run.is_null() { vec![] } else { vec![self.run.clone()] };
                 json!({"workflow_runs":runs}).to_string().into_bytes()
             }
-            "/issues/24/comments?per_page=100&page=1" if !self.grant_comment => b"[]".to_vec(),
-            "/issues/24/comments?per_page=100&page=1" => json!([{"user":{"id":456},"body":format!("/lean4human authorize-doi {LATER} {}","a".repeat(64))}]).to_string().into_bytes(),
+            "/issues/24/comments?per_page=100&page=1" => {
+                let mut comments = Vec::new();
+                if self.grant_comment {
+                    comments.push(json!({"user":{"id":456},"body":format!("/lean4human authorize-doi {LATER} {}","a".repeat(64))}));
+                }
+                if let Some(author) = self.withdrawal_by {
+                    comments.push(json!({"user":{"id":author},"body":"/lean4human withdraw-doi"}));
+                }
+                serde_json::to_vec(&comments).unwrap()
+            }
             "" => self.repo.to_string().into_bytes(),
             p if p==format!("/commits/{MERGE}/pulls") => json!([{"number":24,"user":{"id":456},"head":{"sha":LATER},"base":{"ref":"main","repo":{"id":42}},"merge_commit_sha":MERGE,"merged_at":"2026-12-25T12:00:00Z"}]).to_string().into_bytes(),
             "/branches/main" => json!({"name":"main","protected":true,"commit":{"sha":self.main}}).to_string().into_bytes(),
@@ -655,12 +665,29 @@ async fn signed_agent_reviews_release_and_replays_decision_until_revocation() {
     deliver_fixture(Some(true), true, Delivery::AgentReview).await;
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn same_material_has_one_decision_across_account_and_github_in_both_orders() {
+    for mode in [Delivery::AccountFirst, Delivery::GithubFirst] {
+        deliver_fixture(Some(false), true, mode).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn github_submitter_withdrawal_is_visible_on_first_recheck_and_survives_redelivery() {
+    deliver_fixture(Some(false), true, Delivery::Withdraw).await;
+}
+
 #[derive(PartialEq)]
 enum Delivery {
     Standard,
     Legacy,
     Recovery,
     AgentReview,
+    AccountFirst,
+    GithubFirst,
+    Withdraw,
 }
 
 const AGENT_ADMIN: &str = "c22978dc-3e07-4261-9f09-37de3752d92a";
@@ -917,6 +944,12 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, mode: Delivery) {
     assert_eq!(notice(wrong).await.unwrap().status(), 204);
     assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 0);
     let start = Instant::now();
+    if mode == Delivery::AccountFirst {
+        refresh_links(&app, NAME, None, None).await.unwrap();
+        submit_same_material(&app, &data).await;
+    } else if mode == Delivery::GithubFirst {
+        data.lock().unwrap().grant_comment = false;
+    }
     assert_eq!(notice(run.clone()).await.unwrap().status(), 202);
     assert_eq!(notice(run.clone()).await.unwrap().status(), 202);
     assert_eq!(
@@ -926,6 +959,94 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, mode: Delivery) {
     println!("two signed delivery receipts {:?}", start.elapsed());
     if let Some(early) = early {
         use crate::zenodo::release;
+        if matches!(
+            mode,
+            Delivery::AccountFirst | Delivery::GithubFirst | Delivery::Withdraw
+        ) {
+            release::drain(&app).await.unwrap();
+            assert_eq!(
+                inbox
+                    .count_documents(doc! {"state":"submitted"})
+                    .await
+                    .unwrap(),
+                1
+            );
+            if mode == Delivery::GithubFirst {
+                submit_same_material(&app, &data).await;
+            }
+            let (admin, url, approved) = approve_single_review(&app, &mode).await;
+            let reviews = app.store.durable_collection("publicationReviews");
+            let active = reviews.find_one(doc! {}).await.unwrap().unwrap();
+            let previous = if mode == Delivery::Withdraw {
+                use crate::test_http::expect;
+                data.lock().unwrap().withdrawal_by = Some(999);
+                let foreign = expect(&app, Method::GET, &url, &admin, Value::Null, 200).await;
+                assert_eq!(foreign["status"], "approved");
+                assert_eq!(foreign["rightsReady"], true);
+                assert_eq!(reviews.find_one(doc! {}).await.unwrap().unwrap(), active);
+                data.lock().unwrap().withdrawal_by = Some(456);
+                let stopped = expect(&app, Method::GET, &url, &admin, Value::Null, 200).await;
+                assert_eq!(stopped["rightsReady"], false);
+                let revoked = reviews.find_one(doc! {}).await.unwrap().unwrap();
+                assert_eq!(revoked.get_str("status").unwrap(), "revoked");
+                assert_eq!(revoked.get_i64("revision").unwrap(), 4);
+                assert_eq!(
+                    revoked.get_array("history").unwrap(),
+                    active.get_array("history").unwrap()
+                );
+                assert_eq!(
+                    app.store
+                        .durable_collection("zenodoEditions")
+                        .count_documents(
+                            doc! {"_id":active.get_str("edition").unwrap(),"revoked":true}
+                        )
+                        .await
+                        .unwrap(),
+                    1
+                );
+                data.lock().unwrap().withdrawal_by = None;
+                Some(stopped)
+            } else {
+                assert_conflicting_submission_preserves_review(&app, &data, &active).await;
+                None
+            };
+            // A late retry of the original signed delivery and a repeated approve
+            // command cannot publish another edition or restore revoked rights.
+            assert_eq!(notice(run).await.unwrap().status(), 202);
+            release::drain(&app).await.unwrap();
+            let replay =
+                crate::test_http::expect(&app, Method::POST, &url, &admin, approved, 200).await;
+            assert_eq!(reviews.count_documents(doc! {}).await.unwrap(), 1);
+            assert_eq!(
+                replay["history"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|h| h["action"] == "approve")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                app.store
+                    .durable_collection("zenodoDeposits")
+                    .count_documents(doc! {})
+                    .await
+                    .unwrap(),
+                0
+            );
+            if let Some(stopped) = previous {
+                assert_eq!(replay["status"], "revoked");
+                assert_eq!(replay["rightsReady"], false);
+                assert_eq!(replay["revision"], 4);
+                assert_eq!(stopped["status"], replay["status"]);
+                assert_eq!(stopped["revision"], replay["revision"]);
+            } else {
+                assert_eq!(replay["status"], "approved");
+                assert_eq!(reviews.find_one(doc! {}).await.unwrap().unwrap(), active);
+            }
+            db.drop().await.unwrap();
+            return;
+        }
         if recovery {
             let grants = db.collection::<Document>("zenodoClientGrants");
             let key = crate::auth::sha256("https://zenodo.org/mock-client");
@@ -1432,25 +1553,159 @@ fn source_contains_one_unambiguous_regular_utf8_note() {
     assert!(check_source(&duplicate, TEX).is_err());
 }
 
+fn signed_author(sub: &str) -> HeaderMap {
+    use crate::{auth::tests::signed_with_kid, identity::now};
+    use mongodb::bson::oid::ObjectId;
+    let mut h = HeaderMap::new();
+    let claims = json!({"iss":"https://issuer.test","aud":"portal","sub":sub,"sa":false,
+        "nyx_service_id":"service","iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()});
+    h.insert(
+        crate::auth::IDENTITY_HEADER,
+        signed_with_kid(&claims, "test").parse().unwrap(),
+    );
+    h.insert(crate::auth::DELEGATION_HEADER, sub.parse().unwrap());
+    h
+}
+
+fn same_material(data: &Arc<Mutex<Fixture>>) -> Value {
+    let f = data.lock().unwrap();
+    let affiliation = "A project of ChronoAI Pte. Ltd., Singapore";
+    json!({"evidence":"e".repeat(64),"work":{
+        "problem":NAME,"repository":REPO,"repository_id":"42","target_sha256":TARGET,"first_merge":MERGE,
+        "proof_sha":LATER,"commit":MERGE,"tex_sha256":hash(TEX),"first_github_id":"456",
+        "work":format!("lean4human-{}",hash(NAME.as_bytes())),"current_version":1,"doi":null,
+        "title":"Offline proof","published_on":"2026-12-25T12:15:00Z","abstract_text":"Synthetic exercise",
+        "license":"CC-BY-4.0","authorize_publication":true,"authorize_zenodo":true,
+        "pdf":{"sha256":hash(&f.pdf),"bytes":f.pdf.len()},"source":{"sha256":hash(&f.source),"bytes":f.source.len()},
+        "authors":[{"name":"Alice Example","affiliation":"Example University"},
+            {"name":"Sam Test","orcid":"0000-0002-1825-0097"},{"name":"The Omega Institute","affiliation":affiliation}],
+        "authorship":{"track":"joint","authors_approved":true,"ai_use":"Agent used to draft and test",
+            "corresponding_author":0,"contributions":["Proof","Writing","Research"]},
+        "creators":[{"person_or_org":{"type":"personal","family_name":"Example","given_name":"Alice"},
+            "affiliations":[{"name":"Example University"}]},
+            {"person_or_org":{"type":"personal","family_name":"Test","given_name":"Sam",
+                "identifiers":[{"scheme":"orcid","identifier":"0000-0002-1825-0097"}]}},
+            {"person_or_org":{"type":"organizational","name":"The Omega Institute"},"affiliations":[{"name":affiliation}]}]
+    }})
+}
+
+async fn submit_same_material(app: &App, data: &Arc<Mutex<Fixture>>) {
+    use crate::test_http::expect;
+    app.store
+        .durable_collection("githubIdentities")
+        .insert_one(doc! {"githubId":"456","issuer":"https://issuer.test","subject":"ada"})
+        .await
+        .unwrap();
+    let saved = expect(
+        app,
+        Method::POST,
+        "/api/v1/account/zenodo-editions",
+        &signed_author("ada"),
+        same_material(data),
+        200,
+    )
+    .await;
+    let submission = json!({"editions":[saved["edition"]]});
+    let submit = async || {
+        expect(
+            app,
+            Method::POST,
+            "/api/v1/account/zenodo-submissions",
+            &signed_author("ada"),
+            submission.clone(),
+            200,
+        )
+        .await
+    };
+    let batch = submit().await;
+    assert_eq!(batch, submit().await);
+    assert_eq!(app.store.durable_collection("publicationReviews")
+        .count_documents(doc! {"batch":batch["batch"].as_str().unwrap(),"edition":saved["edition"].as_str().unwrap()}).await.unwrap(),1);
+}
+
+async fn assert_conflicting_submission_preserves_review(
+    app: &App,
+    data: &Arc<Mutex<Fixture>>,
+    active: &mongodb::bson::Document,
+) {
+    use crate::test_http::expect;
+    let original = app.store.durable_collection("zenodoEditions");
+    let selector = doc! {"_id":active.get_str("edition").unwrap()};
+    let before = original.find_one(selector.clone()).await.unwrap().unwrap();
+    let mut conflict = same_material(data);
+    conflict["work"]["title"] = json!("Different paper with the same release coordinates");
+    let saved = expect(
+        app,
+        Method::POST,
+        "/api/v1/account/zenodo-editions",
+        &signed_author("ada"),
+        conflict,
+        200,
+    )
+    .await;
+    let problem = expect(
+        app,
+        Method::POST,
+        "/api/v1/account/zenodo-submissions",
+        &signed_author("ada"),
+        json!({"editions":[saved["edition"]]}),
+        409,
+    )
+    .await;
+    assert_eq!(problem["error"], "publication_review_changed");
+    assert_eq!(before, original.find_one(selector).await.unwrap().unwrap());
+}
+
+async fn approve_single_review(app: &App, mode: &Delivery) -> (HeaderMap, String, Value) {
+    use crate::{auth::tests::proof_reviewer, test_http::expect};
+    let mut admin = proof_reviewer(app).await;
+    admin.insert(
+        "x-chrono-expected-subject",
+        "receipt-reviewer".parse().unwrap(),
+    );
+    let inbox = "/api/v1/admin/publication-reviews";
+    let list = expect(app, Method::GET, inbox, &admin, Value::Null, 200).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    let url = format!("{inbox}/{}", list["items"][0]["id"].as_str().unwrap());
+    let detail = expect(app, Method::GET, &url, &admin, Value::Null, 200).await;
+    assert_eq!(detail["status"], "pending");
+    let revision = if *mode == Delivery::GithubFirst {
+        assert_eq!(detail["history"][0]["action"], "resubmit");
+        2
+    } else {
+        1
+    };
+    assert_eq!(detail["revision"], revision);
+    if *mode == Delivery::Withdraw {
+        assert_eq!(detail["rightsSource"], "github");
+        assert_eq!(detail["evidence"], "a".repeat(64));
+    } else {
+        assert_eq!(detail["rightsSource"], "edition");
+        assert_eq!(detail["evidence"], "e".repeat(64));
+        assert_eq!(
+            app.store
+                .durable_collection("zenodoEditions")
+                .count_documents(doc! {})
+                .await
+                .unwrap(),
+            2
+        );
+    }
+    let claim = json!({"action":"claim","revision":revision,"requestId":uuid::Uuid::new_v4()});
+    expect(app, Method::POST, &url, &admin, claim, 200).await;
+    let command = json!({"action":"approve","revision":revision+1,"requestId":uuid::Uuid::new_v4(),
+        "rightsVerified":true,"expectedRightsDigest":detail["evidence"],"evidence":"Synthetic p.1 and CC BY checked."});
+    let decided = expect(app, Method::POST, &url, &admin, command.clone(), 200).await;
+    assert_eq!(decided["status"], "approved");
+    assert_eq!(decided["revision"], revision + 2);
+    (admin, url, command)
+}
+
 // Exercise the real account API with isolated GitHub, NyxID and OAuth responders.
 async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Database) {
-    use crate::{
-        auth::tests::signed_with_kid,
-        identity::now,
-        test_http::{expect, raw_call},
-    };
-    use mongodb::bson::{oid::ObjectId, Document};
-    let user = |sub: &str| {
-        let mut h = HeaderMap::new();
-        let claims = json!({"iss":"https://issuer.test","aud":"portal","sub":sub,"sa":false,
-        "nyx_service_id":"service","iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()});
-        h.insert(
-            crate::auth::IDENTITY_HEADER,
-            signed_with_kid(&claims, "test").parse().unwrap(),
-        );
-        h.insert(crate::auth::DELEGATION_HEADER, sub.parse().unwrap());
-        h
-    };
+    use crate::test_http::{expect, raw_call};
+    use mongodb::bson::Document;
+    let user = signed_author;
     let request = {
         let f = data.lock().unwrap();
         json!({"evidence":"a".repeat(64),"work":{
