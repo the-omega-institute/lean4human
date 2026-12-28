@@ -18,6 +18,232 @@ import {
 
 const subject = 'user:管理'
 const signal = new AbortController().signal
+const publicationPath = '/api/v1/admin/publication-reviews'
+const topic = 'L4H-20990102-120000-A1B2-SyntheticAlpha'
+const repository = 'lean4human-staging/' + topic
+const root = 'https://github.com/' + repository
+const commit = 'a'.repeat(40)
+const paperPdf = '%PDF-1.5 sample'
+const paperTex = 'theorem'
+async function publication() {
+  const digest = async (text: string) => Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))).toString('hex')
+  const pdf = { sha256: await digest(paperPdf), bytes: paperPdf.length }
+  const download = root + '/releases/download/solution-paper-' + commit
+  return {
+    id: '1'.repeat(64), problem: topic, title: 'A proof', repository, commit, status: 'claimed', revision: 4, version: 2,
+    claimedByMe: true, leaseUntil: Date.now() + 1_800_000, reason: null, pullRequest: null,
+    createdAt: 1, updatedAt: 2, doi: null, history: [], rightsReady: true, rightsSource: 'consent',
+    pdfUrl: download + '/paper.pdf', sourceUrl: download + '/source.zip',
+    texUrl: root + '/blob/' + commit + '/paper/note.tex', evidence: 'receipt 42',
+    previous: { id: '0'.repeat(64), commit: 'e'.repeat(40) },
+    work: {
+      problem: topic, repository, commit, pdf, source: { sha256: 'b'.repeat(64), bytes: 1234 },
+      proof_sha: 'c'.repeat(40), first_merge: 'd'.repeat(40), target_sha256: 'b'.repeat(64),
+      tex_sha256: await digest(paperTex), first_github_id: '42', github_submitter: '44', github_pull: 7,
+      authors: [{ name: 'A. Writer' }], authorship: { contributions: ['proof'], ai_use: 'none' },
+      abstract_text: 'Summary', license: 'CC-BY-4.0',
+    },
+  }
+}
+
+test('publication filters, subject changes and refreshes use only same-origin reads', async () => {
+  const { publicationQueue, publicationDetail } = await import('./publicationReview.ts')
+  const item = await publication()
+  const filters = new URLSearchParams({ status: 'claimed', problem: topic, edition: 'revision', before: 'next', action: 'approve' })
+  const result = await publicationQueue(subject, filters, signal, async (url, init) => {
+    const request = new URL(String(url), 'https://site.example')
+    assert.equal(request.pathname, publicationPath)
+    assert.deepEqual(Object.fromEntries(request.searchParams), { status: 'claimed', edition: 'revision', problem: topic, before: 'next' })
+    assert.equal(init?.method ?? 'GET', 'GET')
+    assert.equal(init?.body, undefined)
+    assert.equal(init?.mode, 'same-origin')
+    assert.equal(init?.redirect, 'error')
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+    return Response.json({ subject, items: [item], nextCursor: null })
+  })
+  assert.equal(result.items[0].commit, item.commit)
+  assert.ok(!('work' in result.items[0]))
+  await assert.rejects(publicationQueue(subject, filters, signal, async () =>
+    Response.json({ subject: 'other', items: [item], nextCursor: null })), /accountChanged/)
+  for (const [status, error, actual] of [[401, '', 'signedOut'], [403, '', 'denied'], [409, 'account_changed', 'accountChanged'],
+    [409, 'publication_review_changed', 'stale'], [503, '', 'unavailable']] as const) {
+    await assert.rejects(publicationDetail(subject, item.id, signal, async () =>
+      Response.json({ error }, { status })), { message: actual })
+  }
+  for (const mismatch of [{ id: '2'.repeat(64) }, { repository: 'other/' + topic }, { work: { ...item.work, commit: '9'.repeat(40) } }]) {
+    await assert.rejects(publicationDetail(subject, item.id, signal, async () => Response.json({ ...item, ...mismatch })))
+  }
+})
+
+test('approval checks both pinned files, frozen target and first solution before sending one bound decision', async () => {
+  const { publicationDetail, publicationOriginals, mayApprove, decidePublication } = await import('./publicationReview.ts')
+  const sample = await publication()
+  const review = await publicationDetail(subject, sample.id, signal, async () => Response.json(sample))
+  const problem = {
+    problemId: topic, repository: { url: root }, status: 'proved', tags: [], references: [], statement: 'A', leanStatement: 'B',
+    target: { digest: sample.work.target_sha256 },
+    acceptedSolution: { githubId: '42', login: 'first', pullRequestNumber: '3', pullRequestUrl: root + '/pull/3',
+      mergeSha: sample.work.first_merge, mergeUrl: root + '/commit/' + sample.work.first_merge },
+  }
+  function read(pdf = paperPdf, tex = paperTex, data = problem) {
+    return publicationOriginals(subject, review, 'en', signal, async (url, init) => {
+      assert.equal(init?.method ?? 'GET', 'GET')
+      if (url === '/api/v1/problems/' + topic + '?locale=en') return Response.json(data)
+      assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+      if (url === publicationPath + '/' + sample.id + '/pdf') return new Response(pdf)
+      assert.equal(url, publicationPath + '/' + sample.id + '/tex')
+      return new Response(tex)
+    })
+  }
+  await assert.rejects(read('X' + paperPdf.slice(1)))
+  await assert.rejects(read(paperPdf, 'changed'))
+  await assert.rejects(read(paperPdf, paperTex, { ...problem, target: { digest: 'f'.repeat(64) } }))
+  await assert.rejects(read(paperPdf, paperTex, { ...problem, acceptedSolution: { ...problem.acceptedSolution, githubId: '99' } }))
+  const files = await read()
+  assert.equal(await files.pdf.text(), paperPdf)
+  assert.equal(files.tex, paperTex)
+  assert.ok(mayApprove(review, files, files.pdf))
+  assert.ok(!mayApprove(review, files, undefined))
+  for (const patch of [{ leaseUntil: Date.now() }, { rightsReady: false }, { claimedByMe: false },
+    { work: { ...review.work, authorship: undefined } }, { work: { ...review.work, license: undefined } },
+    { revision: 5 }, { commit: 'f'.repeat(40) }, { status: 'superseded' }]) {
+    assert.ok(!mayApprove({ ...review, ...patch }, files, files.pdf))
+  }
+  const decision = { action: 'approve', rightsVerified: true, evidence: 'p. 3 and proof verified' } as const
+  let sent = 0
+  const write: typeof fetch = async (url, init) => {
+    sent++
+    assert.equal(url, publicationPath + '/' + review.id)
+    assert.equal(init?.method, 'POST')
+    assert.equal(init?.redirect, 'error')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+    const { requestId, ...body } = JSON.parse(String(init?.body))
+    assert.match(requestId, /^[a-f0-9-]{36}$/)
+    assert.deepEqual(body, { revision: 4, ...decision })
+    return Response.json({ ...sample, revision: 5, status: 'approved', claimedByMe: false,
+      receipt: { ...decision, requestId, revision: 5, at: 3, actor: 'browser:' + subject } })
+  }
+  for (const invalid of [{ ...decision, rightsVerified: false }, { ...decision, evidence: ' ' }, { action: 'reject' },
+    { action: 'return', reason: 'repair', pullRequest: 'https://github.com/other/repo/pull/1' }] as const) {
+    await assert.rejects(decidePublication(subject, review, invalid, signal, files, files.pdf, write))
+  }
+  await assert.rejects(decidePublication(subject, review, decision, signal, undefined, undefined, write))
+  assert.equal(sent, 0)
+  const approved = await decidePublication(subject, review, decision, signal, files, files.pdf, write)
+  assert.equal(sent, 1)
+  assert.equal(approved.status, 'approved')
+  assert.equal(approved.doi, null)
+  assert.equal(approved.receipt.action, 'approve')
+  await assert.rejects(decidePublication(subject, review, decision, signal, files, files.pdf,
+    async () => Response.json({ ...sample, revision: 5, status: 'approved',
+      receipt: { ...decision, requestId: crypto.randomUUID(), revision: 5, at: 3, actor: 'browser:' + subject } })))
+  await assert.rejects(decidePublication(subject, review, decision, signal, files, files.pdf,
+    async () => Response.json({ ...sample, id: '2'.repeat(64), revision: 5, status: 'approved' })))
+})
+
+test('a full queue page needs one request with no manuscript downloads', async t => {
+  const { publicationQueue } = await import('./publicationReview.ts')
+  const item = await publication()
+  const items = Array.from({ length: 30 }, (_, i) => ({ ...item, id: String(i).padStart(64, '0'),
+    version: 1, work: undefined, history: undefined, evidence: undefined, rightsSource: undefined }))
+  const body = JSON.stringify({ subject, items, nextCursor: items[29].id })
+  let calls = 0
+  const times = []
+  for (let i = 0; i < 40; i++) {
+    const start = performance.now()
+    const queue = await publicationQueue(subject, new URLSearchParams(), signal, async url => {
+      assert.equal(url, publicationPath)
+      calls++
+      return new Response(body)
+    })
+    times.push(performance.now() - start)
+    assert.equal(queue.items.length, 30)
+    assert.equal(queue.nextCursor, items[29].id)
+    assert.deepEqual(queue.items[0].previous, item.previous)
+  }
+  assert.equal(calls, 40)
+  t.diagnostic('DOI review queue, mock fetch + parse, 30 rows × 40 reads, P95 ms ' + times.sort((a, b) => a - b)[37])
+})
+
+test('revision handoff can return with page references before editing, then link a PR in that repository', async () => {
+  const { decidePublication, publicationActions } = await import('./publicationReview.ts')
+  const sample = await publication()
+  const reason = 'PDF p. 3: missing hypothesis'
+  const pullRequest = root + '/pull/47'
+  for (const [action, status] of [['hold', 'needs_evidence'], ['return', 'returned'], ['reject', 'rejected']]) {
+    const result = await decidePublication(subject, sample, { action, reason }, signal, undefined, undefined, async (_url, init) => {
+      const body = JSON.parse(String(init?.body))
+      assert.equal(body.action, action)
+      assert.equal(body.reason, reason)
+      assert.equal(body.rightsVerified, undefined)
+      return Response.json({ ...sample, status, reason, revision: 5, claimedByMe: false,
+        receipt: { ...body, revision: 5, at: 3, actor: 'browser:' + subject } })
+    })
+    assert.equal(result.status, status)
+    assert.equal(publicationActions(result).includes('approve'), false)
+    if (action !== 'return') continue
+    const linked = await decidePublication(subject, result, { action, reason, pullRequest }, signal, undefined, undefined,
+      async (_url, init) => {
+        assert.equal(JSON.parse(String(init?.body)).pullRequest, pullRequest)
+        return Response.json({ ...result, revision: 6, pullRequest,
+          receipt: { ...JSON.parse(String(init?.body)), revision: 6, at: 4, actor: 'browser:' + subject } })
+      })
+    assert.equal(linked.pullRequest, pullRequest)
+    assert.deepEqual(publicationActions(linked), ['return'])
+  }
+  assert.deepEqual(publicationActions({ ...sample, status: 'approved' }), ['cancel'])
+  assert.deepEqual(publicationActions({ ...sample, status: 'verified' }), [])
+})
+
+test('claim, release and stop use the latest revision and require a receipt from this browser account', async () => {
+  const { decidePublication } = await import('./publicationReview.ts')
+  const sample = await publication()
+  for (const [status, action, next] of [['pending', 'claim', 'claimed'], ['claimed', 'release', 'pending'],
+    ['publishing', 'cancel', 'revoked']] as const) {
+    const current = { ...sample, status }
+    const send = (actor: string) => decidePublication(subject, current, { action, reason: 'Duplicate release' },
+      signal, undefined, undefined, async (_url, init) => {
+        const body = JSON.parse(String(init?.body))
+        assert.equal(body.revision, 4)
+        assert.equal(body.action, action)
+        assert.equal(body.reason, action === 'cancel' ? 'Duplicate release' : undefined)
+        return Response.json({ ...sample, revision: 5, status: next, receipt: { ...body, revision: 5, at: 3, actor } })
+      })
+    assert.equal((await send('browser:' + subject)).status, next)
+    await assert.rejects(send('browser:somebody-else'))
+  }
+})
+
+test('the review screen links immutable originals, previous edition and the source edit only after return', async t => {
+  const vite = await renderServer(t)
+  const { PublicationEdition } = await vite.ssrLoadModule('/src/PublicationDesk.tsx')
+  const row = await publication()
+  for (const locale of ['en', 'zh']) {
+    const render = (patch = {}) => renderToStaticMarkup(createElement(PublicationEdition, {
+      review: { ...row, ...patch }, locale, subject, query: new URLSearchParams(),
+    }))
+    const html = render()
+    for (const source of [row.pdfUrl, row.texUrl, row.sourceUrl, root + '/compare/' + row.previous.commit + '...' + row.commit,
+      root + '/pull/7', root + '/commit/' + row.work.proof_sha]) assert.ok(html.includes(source), source)
+    assert.match(html, /A\. Writer/)
+    assert.doesNotMatch(html, /\/edit\//)
+    const personal = render({ submitterRef: 'abcde1234567', work: { ...row.work, github_pull: undefined, github_submitter: undefined } })
+    assert.match(personal, /abcde1234567/)
+    assert.doesNotMatch(personal, /\/pull\/7/)
+    assert.match(html, /<button[^>]*disabled=""[^>]*>(Approve for archiving|批准归档)/)
+    const returned = render({ status: 'returned', reason: 'p. 3', pullRequest: 'https://unrelated.example/pull/1' })
+    assert.match(returned, /p\. 3/)
+    assert.ok(returned.includes(root + '/edit/main/paper/note.tex'))
+    assert.ok(returned.includes('https://github.com/lean4human/problems-problems/issues?q=' + topic))
+    assert.doesNotMatch(returned, /unrelated\.example/)
+    const approved = render({ status: 'approved', doi: '10.5281/zenodo.1' })
+    assert.match(approved, locale === 'zh' ? /待归档/ : /awaiting archiving/)
+    assert.doesNotMatch(approved, /zenodo\.1|\/edit\//)
+  }
+})
+
 const review = {
   id: 'review', defaultRoles: ['admin'], roles: [], overridden: true,
   defaultAgentRoles: [], agentRoles: [], agentRolesOverridden: false,

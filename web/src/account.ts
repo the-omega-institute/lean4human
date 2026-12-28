@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { pageHref, type Locale } from './locale.ts'
 import { paperHref } from './paperRoutes.ts'
 import { bylineOrcid } from './paperCitation.ts'
-import { problemHref, validProblemId } from './problems.ts'
+import { problemHref, reviewStates, validProblemId } from './problems.ts'
 import { decimalId, honorCategory, validFormFlag, proofProblemId, proofSha, proofTotals, proofVerdict, receiptTime, type HonorCategory } from './leaderboard.ts'
 
 import type { AgentService } from './config'
@@ -114,8 +114,11 @@ const zenodoItem = z.object({
   problem: proofProblemId,
   commit: z.string().regex(/^[0-9a-f]{40}$/),
   title: z.string(),
-  state: z.enum(['pending', 'publishing', 'blocked', 'duplicate', 'uncertain', 'checking', 'verified']),
-  doi: z.string().regex(/^10\.5281\/zenodo\.[1-9]\d{0,19}$/).optional().catch(undefined),
+  state: z.enum([...reviewStates, 'files_only', 'blocked', 'duplicate', 'checking']),
+  doi: z.string().regex(/^10\.(5281|5072)\/zenodo\.[1-9]\d{0,19}$/).optional().catch(undefined),
+  recordOrigin: z.string().nullish(),
+  repository: z.string().nullish(),
+  pull: z.int().positive().nullish(),
 })
 const zenodoBatch = z.object({
   batch: z.string().min(1),

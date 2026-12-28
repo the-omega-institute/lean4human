@@ -6,6 +6,7 @@ import {
   researchPresenceSchema, researchPresenceView, researchSchema, researchSessionKey, type ResearchFilters,
 } from './adminPapers'
 import { ResearchDispatch, SessionPages } from './ResearchDispatch'
+import { PublicationDesk } from './PublicationDesk'
 import { readAccountSample } from './account'
 import { taskCountdown } from './paperAssignmentModel'
 import { formatEventTime, navigateTo, pageHref, type Locale } from './locale'
@@ -302,7 +303,12 @@ function Dashboard({ locale, subject, refreshAccount }: { locale: Locale; subjec
   const query = new URLSearchParams(location.search)
   if (error) return <div className="permission-state"><p role="alert">{copy[error]}</p>
     <button type="button" className="secondary-button" onClick={refreshAccount}>{copy.checkAccount}</button></div>
+  if (query.get('view') === 'publication') return <PublicationDesk key={location.search + locale} locale={locale}
+    subject={subject} query={query} onAccessError={setError} />
   return <div className="admin-overview-grid">
+    <a className="publication-entry" href={pageHref(locale, 'admin/papers') + '?view=publication'}>
+      {copy.deskTitle} <ArrowRight size={16} aria-hidden="true" />
+    </a>
     <OnlineAgents locale={locale} subject={subject} onAccessError={setError} />
     <Research locale={locale} subject={subject} onAccessError={setError} />
     <Dispatch locale={locale} subject={subject} onAccessError={setError} />

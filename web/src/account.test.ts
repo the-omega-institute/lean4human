@@ -551,6 +551,27 @@ test('Zenodo progress shows only the topic and verified version links, in both l
   }
 })
 
+test('the owner can locate the right PR, revision, withdrawal and test archive without leaking review notes', async t => {
+  const vite = await accountRenderer(t)
+  const { ZenodoSubmissionList } = await vite.ssrLoadModule('/src/AccountPage.tsx')
+  const repository = 'lean4human-staging/' + edition.problem
+  const item = { ...edition, repository, pull: 63, doi: '10.5072/zenodo.277',
+    recordOrigin: 'https://sandbox.zenodo.org', reason: 'private-note' }
+  const items = [item, { ...item, state: 'returned', commit: 'b'.repeat(40) },
+    { ...item, state: 'approved', commit: 'c'.repeat(40) }]
+  const batches = await readZenodoSubmissions('a', new AbortController().signal, async () =>
+    Response.json({ batches: [{ ...submission, items }] }))
+  for (const locale of ['zh', 'en']) {
+    const html = renderToStaticMarkup(createElement(ZenodoSubmissionList, { locale, batches }))
+    assert.equal(html.match(/https:\/\/sandbox\.zenodo\.org\/records\/277/g)?.length, 1)
+    assert.ok(html.includes('https://github.com/' + repository + '/pull/63'))
+    assert.ok(html.includes('solution-paper-' + 'b'.repeat(40)))
+    assert.match(html, /\/lean4human withdraw-doi/)
+    assert.match(html, /#contact-email/)
+    assert.doesNotMatch(html, /doi\.org|private-note/)
+  }
+})
+
 async function accountRenderer(t: TestContext) {
   const vite = await createServer({
     root: dirname(import.meta.dirname), configFile: false, envDir: false,

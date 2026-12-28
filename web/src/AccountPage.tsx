@@ -11,7 +11,8 @@ import type { BrowserAccount } from './useBrowserAccount'
 
 import { messages, oauthSetupHref } from './messages'
 import { pageHref } from './locale'
-import { problemHref } from './problems'
+import { paperRecord, problemHref } from './problems'
+import { PublicationHelp } from './PublicationHelp'
 import type { AccountPage, Locale } from './locale'
 
 function ZenodoSubmissions({ subject, locale }: { subject: string; locale: Locale }) {
@@ -36,18 +37,30 @@ export function ZenodoSubmissionList({ locale, batches }: { locale: Locale; batc
       {batches.map(batch => <div key={batch.batch}>
         <p>{copy['zenodo-' + batch.phase]}</p>
         <ul className="account-contribution-list">
-          {batch.items.map(item => <li key={item.problem + ':' + item.commit}>
-            <a className="account-proof-link" href={problemHref(locale, item.problem)}>
-              <strong><bdi>{item.title}</bdi></strong>
-              <code>{item.problem}</code>
-            </a>
-            <div className="account-contribution-links">
-              <p>{copy['zenodo-' + item.state]}</p>
-              {item.state === 'verified' && item.doi && <a href={'https://doi.org/' + item.doi} rel="noreferrer">DOI {item.doi}</a>}
-            </div>
-          </li>)}
+          {batch.items.map(item => {
+            const root = ['lean4human/', 'lean4human-staging/'].some(owner => item.repository === owner + item.problem)
+              ? 'https://github.com/' + item.repository : undefined
+            const record = paperRecord(item.recordOrigin ?? 'https://zenodo.org', item.doi, item.state)
+            return <li key={item.problem + ':' + item.commit}>
+              <a className="account-proof-link" href={problemHref(locale, item.problem)}>
+                <strong><bdi>{item.title}</bdi></strong>
+                <code>{item.problem}</code>
+              </a>
+              <div className="account-contribution-links">
+                <p>{copy['zenodo-' + item.state]}</p>
+                {root && <a href={root + '/releases/tag/solution-paper-' + item.commit} rel="noreferrer">
+                  {copy.publicationRelease} <code>{item.commit.slice(0, 10)}</code>
+                </a>}
+                {root && item.pull && <a href={root + '/pull/' + item.pull} rel="noreferrer">PR #{item.pull}</a>}
+                {record && (!item.repository || item.repository === record.owner + '/' + item.problem) &&
+                  <a href={record.url} rel="noreferrer">{record.test ? copy.publicationTestDoi : 'DOI'} {record.doi}</a>}
+              </div>
+            </li>
+          })}
         </ul>
       </div>)}
+      <p>{copy.publicationScope}</p>
+      <PublicationHelp locale={locale} account />
     </div>
   </section>
 }
