@@ -194,7 +194,7 @@ export type ProofInscription = {
 
 export type ProblemSummary = {
   literature?: Literature
-  solutionPaper?: { doi?: string; recordOrigin?: string }
+  solutionPaper?: { doi?: string; recordOrigin?: string; reviewStatus?: unknown }
   publishedAt?: string | null
   inscription?: ProofInscription
   tags: ProblemTag[]
@@ -548,7 +548,7 @@ export function canWritePaper(problem: ProblemDetail, origin = canonicalSiteOrig
     && (!problem.acceptedSolution || problem.status !== 'unproved')
 }
 
-export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>): ResearchTask {
+export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>, site?: string): ResearchTask {
   const { problemId, repository, target } = problem
   const values: Record<string, string> = {
     problemId, repository: repository.url, targetId: target.id, baselineSha: target.baselineSha,
@@ -558,7 +558,8 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
   const accepted = problem.acceptedSolution
   const update = accepted && copy.updatePrompt.replace('{author}', '@' + accepted.login).replace('{mergeUrl}', accepted.mergeUrl)
   return {
-    skill: 'lean4human-prove', goal: accepted ? 'update' : 'target',
+    skill: 'lean4human-prove', goal: accepted ? 'update' : 'target', site,
+    proofOnly: site !== undefined && !canWritePaper(problem, site),
     argument: accepted ? 'mode=update' : 'mode=auto',
     details: [fields, update].filter(Boolean).join('\n\n'),
   }
@@ -567,7 +568,7 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
 export function supplementPrompt(problem: ProblemDetail, copy: Record<string, string>, origin: string): ResearchTask | undefined {
   if (!problem.acceptedSolution || !canWritePaper(problem, origin)) return
   return {
-    skill: 'lean4human-pr-paper', goal: 'writeup', argument: 'problem=' + problem.problemId,
+    skill: 'lean4human-pr-paper', goal: 'writeup', argument: 'problem=' + problem.problemId, site: origin,
     details: [
       contributionPrompt(problem, copy).details,
       copy.targetDigest.replace('{digest}', problem.target.digest),
@@ -609,7 +610,7 @@ export async function browseProblems(locale: Locale, filters: ProblemFilters & {
     const paper = problem.solutionPaper
     if (paper !== undefined) {
       if (!paper || typeof paper !== 'object' || Array.isArray(paper)) delete problem.solutionPaper
-      else problem.solutionPaper = paperRecord(paper.recordOrigin, paper.doi)
+      else problem.solutionPaper = paperRecord(paper.recordOrigin, paper.doi, paper.reviewStatus)
         ? { doi: paper.doi, recordOrigin: paper.recordOrigin } : {}
     }
   }
@@ -637,7 +638,20 @@ const paperRegistries = [
   { origin: 'https://sandbox.zenodo.org', prefix: '10.5072', owner: 'lean4human-staging', publisher: 'Zenodo Sandbox', test: true },
 ]
 
-export function paperRecord(origin: unknown, doi: unknown) {
+export const reviewStates = ['pending', 'claimed', 'needs_evidence', 'returned', 'rejected', 'approved',
+  'publishing', 'verified', 'revoked', 'superseded', 'uncertain'] as const
+const publicReviewState = z.enum(['files_only', ...reviewStates])
+
+// Report only known execution states of the original, still-active archive job.
+export function archiveProgress(state: string, executionStatus?: string | null) {
+  if (state !== 'approved' && state !== 'publishing' && state !== 'uncertain') return
+  if (executionStatus === 'blocked' || executionStatus === 'duplicate' ||
+      executionStatus === 'uncertain' || executionStatus === 'checking' || executionStatus === 'reconciling') return executionStatus
+}
+
+export function paperRecord(origin: unknown, doi: unknown, reviewStatus?: unknown) {
+  // Historical archive receipts can predate review. Never carry a DOI across an explicit new review.
+  if (reviewStatus != null && reviewStatus !== 'verified') return
   const parts = typeof doi === 'string' && /^(10\.\d+)\/zenodo\.([1-9]\d*)$/.exec(doi)
   if (!parts) return
   const registry = paperRegistries.find(r => r.origin === origin && r.prefix === parts[1])
@@ -661,6 +675,7 @@ const paperBibliography = z.object({
 })
 export type SolutionPaper = {
   pdfUrl: string
+  reviewStatus?: z.infer<typeof publicReviewState>
   recordOrigin?: string
   doi?: string
   conceptDoi?: string
@@ -669,7 +684,7 @@ export type SolutionPaper = {
 type PaperRelease = {
   repository: string; commit: string; tag: string; targetDigest: string
   pdfSha256: string; pdfUrl: string
-  recordOrigin?: unknown; doi?: unknown; conceptDoi?: unknown; bibliography?: unknown
+  recordOrigin?: unknown; doi?: unknown; conceptDoi?: unknown; bibliography?: unknown; reviewStatus?: unknown
 }
 
 export async function readSolutionPaper(
@@ -689,7 +704,8 @@ export async function readSolutionPaper(
     || ![paper.pdfSha256, digest].every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
     || paper.pdfUrl !== 'https://github.com/' + paper.repository + '/releases/download/' + paper.tag + '/paper.pdf') return null
   const result: SolutionPaper = { pdfUrl: paper.pdfUrl }
-  const record = paperRecord(paper.recordOrigin, paper.doi)
+  if (paper.reviewStatus != null) result.reviewStatus = publicReviewState.catch('uncertain').parse(paper.reviewStatus)
+  const record = paperRecord(paper.recordOrigin, paper.doi, result.reviewStatus)
   if (record && paper.repository === record.owner + '/' + id) {
     result.doi = record.doi
     result.recordOrigin = record.origin

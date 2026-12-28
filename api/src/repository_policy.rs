@@ -2099,3 +2099,77 @@ pub(crate) fn paper_registration(owner: bool, repository: bool, installation: bo
 pub(crate) fn paper_text(note: &[u8], merged: &[u8], valid_utf8_note: bool) -> bool {
     valid_utf8_note && matches!(compare_text(note, merged), std::cmp::Ordering::Equal)
 }
+
+/// Only a live administrator can read the queue. A delegated session also needs the distinct action.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (admin && (!agent || granted))))]
+pub fn publication_reviewer(admin: bool, agent: bool, granted: bool) -> bool {
+    admin && (!agent || granted)
+}
+
+/// No time-based transition can produce an approval. Only a live lease may decide.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    same_revision && ((claim && available) || (leased_action && owns_lease)
+    || (cancel && approved) || (attach && returned))
+)))]
+#[allow(clippy::too_many_arguments)]
+pub fn review_transition(
+    same_revision: bool,
+    claim: bool,
+    available: bool,
+    leased_action: bool,
+    owns_lease: bool,
+    cancel: bool,
+    approved: bool,
+    attach: bool,
+    returned: bool,
+) -> bool {
+    same_revision
+        && ((claim && available)
+            || (leased_action && owns_lease)
+            || (cancel && approved)
+            || (attach && returned))
+}
+
+/// Stop on missing or disputed rights and on every changed or expired edition.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    bound && current && active && authorized && checked && approved
+)))]
+pub fn deposit_permitted(
+    bound: bool,
+    current: bool,
+    active: bool,
+    authorized: bool,
+    checked: bool,
+    approved: bool,
+) -> bool {
+    bound && current && active && authorized && checked && approved
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    same_repository && same_pr && same_author && same_head && valid_evidence && !withdrawn
+)))]
+pub fn github_delegation(
+    same_repository: bool,
+    same_pr: bool,
+    same_author: bool,
+    same_head: bool,
+    valid_evidence: bool,
+    withdrawn: bool,
+) -> bool {
+    same_repository && same_pr && same_author && same_head && valid_evidence && !withdrawn
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (terminal && !published && !publication_sent && !verified)))]
+pub fn vacant_version(
+    terminal: bool,
+    published: bool,
+    publication_sent: bool,
+    verified: bool,
+) -> bool {
+    terminal && !published && !publication_sent && !verified
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_revision && reviewed && stopped)))]
+pub fn retry_publication(same_revision: bool, reviewed: bool, stopped: bool) -> bool {
+    same_revision && reviewed && stopped
+}

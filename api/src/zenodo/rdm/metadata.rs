@@ -8,15 +8,26 @@ fn escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
-// verus-boundary 84fcd9702dd694e32eb652be8660a26c18751c532c73b62e665fa76f8518678b Apply eligible to the frozen work and translate approved authors, affiliations, date and subjects to RDM JSON.
+// verus-boundary 5368313d6b435e36147ef8734ed0c053742e2da0fb7b34fdb771d4b7e11370f1 Apply eligible to the frozen work and translate approved authors, affiliations, date and subjects to RDM JSON.
 pub(crate) fn draft(w: &Value, key: &str) -> Result<Value> {
+    render(w, key, w["authorship"]["authors_approved"] == true)
+}
+
+// The submitted byline may be checked before the separate rights decision. A preview never reaches the transport.
+// verus-boundary 65f81906ad508028ab6c0f5d90608a52febb57ac6a46e2cba0e2c2b30ddd5ab9 Render the proposed metadata for schema checks without issuing any RDM operation.
+pub(crate) fn preview(w: &Value, key: &str) -> Result<Value> {
+    render(w, key, true)
+}
+
+// verus-boundary 45a1984944c923dc1fbeb99ed400b5610e0af3af5ffaabc64512651dc7bcdf01 Project creator and license fields to the RDM wire format using zenodo_eligible.
+fn render(w: &Value, key: &str, authorized: bool) -> Result<Value> {
     let a = &w["authorship"];
     ensure(
         policy::zenodo_eligible(
             w["license"] == "CC-BY-4.0",
             w.get("doi") == Some(&Value::Null),
             a["track"] == "joint",
-            a["authors_approved"] == true,
+            authorized,
             match (a.get("joint_policy"), a.get("company_approval")) {
                 (Some(rule), None) => rule == crate::zenodo::JOINT_POLICY,
                 (None, Some(id)) => hex(text(id), 40),

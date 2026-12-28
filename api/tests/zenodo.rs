@@ -14,6 +14,14 @@ async fn platform_only_no_browser_authorization() {
         assert!(paths.get("/api/auth/zenodo/callback").is_none());
         assert!(paths["/api/v1/account/zenodo-submissions"]["post"].is_object());
         assert!(paths["/api/v1/account/zenodo-submissions"]["get"].is_object());
+        assert_eq!(
+            paths["/api/v1/admin/publication-reviews"]["get"]["operationId"],
+            "listPublicationReviews"
+        );
+        assert_eq!(
+            paths["/api/v1/admin/publication-reviews/{id}"]["post"]["operationId"],
+            "updatePublicationReview"
+        );
     }
 }
 
@@ -124,6 +132,9 @@ pub(super) fn approved(seed: u8) -> Receipt {
     work["authorship"]["contributions"] =
         json!(["Developed the lemma", "Checked the construction"]);
     Receipt {
+        registry: None,
+        consent_revision: None,
+        single_edition: None,
         origin: ORIGIN.to_owned(),
         representative: Some(auth::account_key("https://issuer.test", "representative")),
         approval: BoundApproval {
@@ -135,7 +146,7 @@ pub(super) fn approved(seed: u8) -> Receipt {
     }
 }
 
-async fn seed_edition(app: &App, r: &Receipt) -> String {
+pub(super) async fn seed_edition(app: &App, r: &Receipt) -> String {
     let id = r.id();
     app.store
         .durable_collection(EDITIONS)
@@ -337,7 +348,7 @@ async fn agent_registers_own_edition_without_a_representative() {
     }
 }
 
-fn agent_edition(seed: u8) -> Receipt {
+pub(super) fn agent_edition(seed: u8) -> Receipt {
     let BoundApproval {
         account,
         uploader,
@@ -351,7 +362,17 @@ fn agent_edition(seed: u8) -> Receipt {
     work.as_object_mut()
         .unwrap()
         .remove("prior_publication_checked");
-    let mut receipt = Receipt::agent(ORIGIN, account, Approval { evidence, work }).unwrap();
+    let mut receipt = Receipt::agent(
+        ORIGIN,
+        account,
+        Approval {
+            evidence,
+            work,
+            consent_revision: None,
+            single_edition: None,
+        },
+    )
+    .unwrap();
     receipt.approval.uploader = uploader;
     receipt
 }
@@ -390,6 +411,8 @@ async fn standing_authority_is_server_bound_and_does_not_supply_rights() {
             ORIGIN,
             r.approval.account.clone(),
             Approval {
+                consent_revision: None,
+                single_edition: None,
                 work,
                 evidence: r.approval.evidence.clone()
             }
@@ -418,6 +441,11 @@ fn files_only_and_invalid_release_declarations_never_authorize_deposit() {
     let marker = "% Lean4Human-Zenodo-v1 ";
     let mut note = json!({"title":"Test","abstract":"Test","authors":[{"given":"Alex","family":"Example","contribution":"proof"}],"project_contribution":"research","ai_use":"none"});
     let row = format!("{marker}{note}");
+    let mut request = json!({});
+    assert!(release::byline(&mut request, row.as_bytes()).unwrap());
+    assert_ne!(request["authorship"]["authors_approved"], true);
+    assert_ne!(request["authorize_publication"], true);
+    assert_ne!(request["authorize_zenodo"], true);
     assert!(release::byline(&mut w, format!("{row}\n{row}").as_bytes()).is_err());
     note["authors"][0]["orcid"] = json!("0000-0002-1825-0098");
     assert!(release::byline(&mut w, format!("{marker}{note}").as_bytes()).is_err());
@@ -645,7 +673,7 @@ async fn retry_lookup_conflict_does_not_bypass_unique_publication_indexes() {
             release::RELEASES,
             doc! {"origin":1,"retryService":1,"retryAt":1},
         ),
-        (BATCHES, doc! {"editions":1}),
+        (BATCHES, doc! {"origin":1,"editions":1}),
     ] {
         db.collection::<Document>(collection)
             .create_index(mongodb::IndexModel::builder().keys(keys).build())
@@ -662,4 +690,91 @@ async fn retry_lookup_conflict_does_not_bypass_unique_publication_indexes() {
     assert_eq!(fields.as_object().unwrap().len(), 4);
     assert!(ledger::prepare(&app).await.is_err());
     assert!(!app.zenodo_indexes.initialized());
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn historical_batch_index_failure_cannot_stop_review_or_mix_account_history() {
+    let (mut env, db) = mongo_fixture().await;
+    env.insert("PUBLIC_BASE_URL".into(), ORIGIN.into());
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let b = Application::new(defaults(), &env).await.unwrap();
+    let history = db.collection::<Document>("zenodoSubmissions");
+    let one = agent_edition(1);
+    let owner = one.approval.account.clone();
+    let mut prior = Submission {
+        id: String::new(),
+        account: owner.clone(),
+        origin: ORIGIN.into(),
+        uploader: "77".into(),
+        editions: vec![agent_edition(3).id()],
+    };
+    prior.id = prior.identity();
+    let mut row = prior.filter();
+    let old = &prior.editions[0];
+    row.extend(doc!{"platform":true,"createdAt":DateTime::from_millis(1),"queued":false,"done":true,
+        "items":{(old):{"state":"verified","problem":"historical","commit":"e".repeat(40),"title":"Previous paper","doi":"10.5072/zenodo.42"}}});
+    history.insert_one(&row).await.unwrap();
+    // Model inability to install a new unique key on a populated legacy collection.
+    history
+        .create_index(
+            mongodb::IndexModel::builder()
+                .keys(doc! {"origin":1,"editions":1})
+                .build(),
+        )
+        .await
+        .unwrap();
+    let ids = vec![
+        seed_edition(&a, &one).await,
+        seed_edition(&a, &agent_edition(2)).await,
+    ];
+    let (x, y) = tokio::join!(
+        accept(&a, owner.clone(), ids.clone()),
+        accept(&b, owner.clone(), ids.clone())
+    );
+    let new_id = x.unwrap();
+    assert_eq!(y.unwrap(), new_id);
+    assert!(accept(&b, owner, vec![ids[0].clone()]).await.is_err());
+    assert_eq!(history.count_documents(doc! {}).await.unwrap(), 1);
+    assert_eq!(history.find_one(doc! {}).await.unwrap(), Some(row));
+    let data = expect(
+        &b,
+        Method::GET,
+        ACCOUNT_PATH,
+        &browser(&b, "ada", None),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(data["batches"].as_array().unwrap().len(), 2);
+    assert_eq!(data["batches"][0]["batch"], new_id);
+    assert_eq!(data["batches"][1]["batch"], prior.id);
+    assert_eq!(data["batches"][1]["items"][0]["doi"], "10.5072/zenodo.42");
+    assert_eq!(
+        expect(
+            &a,
+            Method::GET,
+            ACCOUNT_PATH,
+            &browser(&a, "eve", None),
+            Value::Null,
+            200
+        )
+        .await,
+        json!({"batches":[]})
+    );
+    assert_eq!(
+        db.collection::<Document>("publicationReviews")
+            .count_documents(doc! {"status":"pending"})
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.collection::<Document>("zenodoDeposits")
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+    db.drop().await.unwrap();
 }

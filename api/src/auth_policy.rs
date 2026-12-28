@@ -1082,3 +1082,63 @@ pub fn paper_completion(
 ) -> bool {
     completed && push && main && same_repository && valid_commit
 }
+
+pub(crate) struct ConsentScopes {
+    pub empty: bool,
+    pub duplicate: bool,
+    pub research: bool,
+    pub paper: bool,
+    pub joint: bool,
+    pub identity: bool,
+    pub transfer: bool,
+    pub github: bool,
+    pub zenodo: bool,
+}
+
+/// Reject impossible choices without silently adding permission.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!s.duplicate && (s.empty || s.research)
+        && (!s.joint || s.paper)
+        && (!s.github || (s.identity && s.transfer && s.paper))
+        && (!s.zenodo || (s.github && s.joint))),
+))]
+pub(crate) fn consent_scopes(s: ConsentScopes) -> bool {
+    !s.duplicate
+        && (s.empty || s.research)
+        && (!s.joint || s.paper)
+        && (!s.github || (s.identity && s.transfer && s.paper))
+        && (!s.zenodo || (s.github && s.joint))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (terms_match && in_scope && 0 < revision && current == revision),
+))]
+pub(crate) fn consent_authorizes(
+    current: i64,
+    revision: i64,
+    terms_match: bool,
+    in_scope: bool,
+) -> bool {
+    terms_match && in_scope && revision > 0 && current == revision
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (terms_match && current == proposed && choice_matches),
+))]
+pub(crate) fn consent_replay(
+    current: i64,
+    proposed: i64,
+    terms_match: bool,
+    choice_matches: bool,
+) -> bool {
+    current == proposed && terms_match && choice_matches
+}
+
+/// Only browser reads carry ambient cookie authority. Reject explicit foreign
+/// origins or fetch metadata even on navigations that omit Origin.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!browser || (origin_allowed && !foreign_fetch)),
+))]
+pub(crate) fn consent_read(browser: bool, origin_allowed: bool, foreign_fetch: bool) -> bool {
+    !browser || (origin_allowed && !foreign_fetch)
+}

@@ -325,6 +325,11 @@ button, a { touch-action: manipulation; }
 .account-proof-link code { color: var(--muted); font-size: .82rem; }
 .account-contribution-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; max-width: 100%; }
 .account-contribution-list .account-contribution-links { margin-top: 5px; }
+.publication-note { flex: 1 1 100%; padding-block: .45rem; font-size: .9rem; }
+.publication-note p, .publication-help p { margin: .25rem 0; color: var(--muted); }
+.publication-help { font-size: .875rem; overflow-wrap: anywhere; }
+.publication-help summary { cursor: pointer; color: var(--text-accent); width: fit-content; }
+.publication-help a { color: var(--text-accent); text-decoration: underline; }
 .account-contribution-links a { max-width: 100%; color: var(--text-accent); font-size: .8125rem; text-decoration: underline; text-underline-offset: .2em; }
 .problem-origin { margin-block: 4px; color: var(--fg); font: 500 .9375rem/1.5 var(--font); overflow-wrap: anywhere; }
 .problem-origin > p { margin: 0; }

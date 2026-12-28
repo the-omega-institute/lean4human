@@ -1463,8 +1463,18 @@ pub(crate) async fn grant_administrator<'a>(
     Ok((issuer, subject))
 }
 
-// verus-boundary 8fcd3de4468e7f21db747c98f3dfef2be119292499c6887f514b2426ad08c609 Authenticate a read-only account connection once, reusing its personal profile or checking a registered service delegation.
+// verus-boundary 356c31f317220748af4a7400f8186e052edf6498e60167f505ed4d949b8ed9ca Retain only the administrator subject for callers that do not evaluate additional signed claims.
 pub(crate) async fn monitoring_administrator(a: &App, h: &HeaderMap, org: &str) -> Result<String> {
+    let (subject, _) = delegated_administrator(a, h, org).await?;
+    Ok(subject)
+}
+
+// verus-boundary 23a230950aaf39138b041a474de4b57994707b67cae952d0a008ef9fac9dd1a9 Return the verified proxy assertion used for this account connection alongside the live administrator subject.
+pub(crate) async fn delegated_administrator(
+    a: &App,
+    h: &HeaderMap,
+    org: &str,
+) -> Result<(String, Value)> {
     if h.contains_key("authorization") {
         return Err(BAD);
     }
@@ -1477,10 +1487,10 @@ pub(crate) async fn monitoring_administrator(a: &App, h: &HeaderMap, org: &str) 
             .filter(|s| permissions::service_account_id(s))
             .ok_or(DENIED)?;
         current_administrator(a, org, subject, delegation, &profile, expires).await?;
-        return Ok(subject.to_owned());
+        return Ok((subject.to_owned(), assertion));
     }
     let (_, subject) = verified_grant_administrator(a, org, &assertion, delegation).await?;
-    Ok(subject)
+    Ok((subject, assertion))
 }
 
 // verus-boundary 4f8fab40389c83738fab93f2a3b9a8493a2c4386058e8e31ca6442eb1de6fefc Authenticate the delegated administrator and record the refresh disclosure under the verified NyxID issuer and subject.

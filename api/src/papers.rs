@@ -104,6 +104,9 @@ struct Inventory {
     #[schema(required = true, value_type = String, pattern = "^CC-BY-4[.]0$")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     content_license: Option<String>,
+    /// Current readResearchConsent revision for a standing inventory grant. Omit only for a separate one-off grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    research_consent_revision: Option<i64>,
     points: Vec<PaperPoint>,
 }
 
@@ -326,7 +329,7 @@ const SOURCE_HINT: &str =
     "Use an HTTPS URL without credentials or control characters, up to 2048 UTF-8 bytes.";
 
 impl Inventory {
-    // verus-boundary f5c7ba9197d00ab3d30b485f85783930b1d0a047adb7ead7132f85cba95b411a Maps the decoded inventory and its located entries to the verified plain-text validator with JSON pointers.
+    // verus-boundary bf117a88bbbd894daa8820234c1c753c0d3fd540c0db8a7648fca345a5c69ab9 Maps the decoded inventory and its located entries to the verified plain-text validator with JSON pointers.
     fn check_display(&self) -> std::result::Result<(), JsonError> {
         let Self {
             title,
@@ -337,6 +340,7 @@ impl Inventory {
             supersedes: _,
             addressed_comments: _,
             content_license: _,
+            research_consent_revision: _,
         } = self;
         publishing::display_plain(title, "/title")?;
         for (index, point) in points.iter().enumerate() {
@@ -1278,7 +1282,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state with the original contentLicense, null when no grant was recorded"),(status=400,description="Missing or invalid contentLicense confirmation, or an invalid inventory. For inventory field errors, use path (JSON Pointer) and diagnostic to correct the submitted field."),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary a47a7949771ca53ea49a79c6eff7708e2b275c997e2a31a3b478ca25755cea7f Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary 27a643d2f85ac1f3aa5a2fac67679d9a43f724f01665ee172dafbf44d0b0c0e3 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -1300,6 +1304,7 @@ async fn submit(
         };
     }
     // Preserve the content key across protocol versions. A replay reads the original grant.
+    let consent = input.research_consent_revision.take();
     let license = workflow::confirmed_content_license(input.content_license.take().as_deref())
         .ok_or(LICENSE_REQUIRED)?;
     let key = auth::sha256(&serde_json::to_string(&input).map_err(|_| BAD)?);
@@ -1411,6 +1416,7 @@ async fn submit(
     {
         return Err(ApiError(StatusCode::CONFLICT, "paper_version_exists"));
     }
+    crate::research_consent::inventory_basis(&a, &owner, consent, &mut row).await?;
     if insert_pending(c, &owner, limit, &mut row).await? {
         summer::tracing::info!(event = "paper_version_submitted", round_id = %id(&row)?,
             approval_threshold = community::threshold(&row)?, points = input.points.len());

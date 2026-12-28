@@ -1,8 +1,10 @@
+import { researchScopes, type ResearchScope } from './agentPrompt.ts'
+import agreement from '../../api/src/research-agreement.json' with { type: 'json' }
 import { z } from 'zod'
 import { pageHref, type Locale } from './locale.ts'
 import { paperHref } from './paperRoutes.ts'
 import { bylineOrcid } from './paperCitation.ts'
-import { problemHref, validProblemId } from './problems.ts'
+import { problemHref, reviewStates, validProblemId } from './problems.ts'
 import { decimalId, honorCategory, validFormFlag, proofProblemId, proofSha, proofTotals, proofVerdict, receiptTime, type HonorCategory } from './leaderboard.ts'
 
 import type { AgentService } from './config'
@@ -25,16 +27,22 @@ export type BrowserSession = {
 type BrowserAccountState = {
   session: BrowserSession | null
   displayIdentity?: string
+  // A signed task stays on its route even if another tab signs the user out.
+  needsGuestChoice?: boolean
 }
 
 export function updateBrowserAccount(
-  previous: BrowserAccountState, result: BrowserSession | 'unavailable' | 'changed',
+  previous: BrowserAccountState, result: BrowserSession | 'unavailable' | 'changed' | 'new-github-task',
 ): BrowserAccountState {
+  if (result === 'new-github-task') {
+    return previous.session?.user === null ? { ...previous, needsGuestChoice: false } : previous
+  }
   if (result === 'unavailable') return { ...previous, session: null }
-  if (result === 'changed') return { session: null }
+  if (result === 'changed') return { session: null, needsGuestChoice: previous.needsGuestChoice }
   return {
     session: result,
     displayIdentity: result.user?.name?.trim() || result.user?.subject,
+    needsGuestChoice: !!result.user || previous.needsGuestChoice,
   }
 }
 
@@ -114,8 +122,12 @@ const zenodoItem = z.object({
   problem: proofProblemId,
   commit: z.string().regex(/^[0-9a-f]{40}$/),
   title: z.string(),
-  state: z.enum(['pending', 'publishing', 'blocked', 'duplicate', 'uncertain', 'checking', 'verified']),
-  doi: z.string().regex(/^10\.5281\/zenodo\.[1-9]\d{0,19}$/).optional().catch(undefined),
+  state: z.enum([...reviewStates, 'files_only', 'blocked', 'duplicate', 'checking']),
+  executionStatus: z.string().nullish(),
+  doi: z.string().regex(/^10\.(5281|5072)\/zenodo\.[1-9]\d{0,19}$/).optional().catch(undefined),
+  recordOrigin: z.string().nullish(),
+  repository: z.string().nullish(),
+  pull: z.int().positive().nullish(),
 })
 const zenodoBatch = z.object({
   batch: z.string().min(1),
@@ -585,5 +597,54 @@ export async function readDisclosure(
   if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? String(response.status))
   const receipt = disclosureReceipt.parse(await response.json())
   if (receipt.id !== id) throw new Error('unexpected_receipt')
+  return receipt
+}
+
+
+const consentPath = '/api/v1/account/research-consent'
+const decision = z.strictObject({
+  revision: z.int().positive(),
+  termsVersion: z.string().min(1),
+  termsDigest: z.string().regex(/^[a-zA-Z0-9_-]{43}$/),
+  scopes: z.array(z.enum(researchScopes)).max(researchScopes.length),
+  changedAt: z.int().positive(),
+})
+const consent = decision.extend({
+  revision: z.int().nonnegative(),
+  termsVersion: z.literal(agreement.version),
+  changedAt: z.int().positive().nullable(),
+  history: z.array(decision),
+}).refine(value => {
+  const last = value.history.at(-1)
+  if (value.revision !== value.history.length) return false
+  if (!last) return value.changedAt === null && !value.scopes.length
+  if (last.revision !== value.revision || last.changedAt !== value.changedAt) return false
+  if (last.termsVersion !== value.termsVersion || last.termsDigest !== value.termsDigest) return !value.scopes.length
+  return JSON.stringify(value.scopes) === JSON.stringify(last.scopes)
+})
+export type ResearchDecision = z.infer<typeof consent>
+
+export async function readResearchConsent(
+  subject: string, signal: AbortSignal, request: typeof fetch = fetch,
+): Promise<ResearchDecision> {
+  const value = await readAccountSample(consentPath, consent, subject, signal, request)
+  signal.throwIfAborted()
+  return value
+}
+
+export async function saveResearchConsent(
+  subject: string, previous: ResearchDecision, scopes: ResearchScope[], signal: AbortSignal, request: typeof fetch = fetch,
+): Promise<ResearchDecision> {
+  const { revision, termsVersion, termsDigest } = previous
+  const response = await request(consentPath, {
+    method: 'PUT', credentials: 'same-origin', mode: 'same-origin', cache: 'no-store', signal,
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...expectedSubjectHeader(subject) },
+    body: JSON.stringify({ revision, termsVersion, termsDigest, scopes }),
+  })
+  if (!response.ok) throw new Error('unconfirmed')
+  const receipt = consent.parse(await response.json())
+  signal.throwIfAborted()
+  if (receipt.revision !== revision + 1 || receipt.termsDigest !== termsDigest || receipt.termsVersion !== termsVersion
+    || JSON.stringify(receipt.scopes) !== JSON.stringify(scopes)) throw new Error('unconfirmed')
   return receipt
 }

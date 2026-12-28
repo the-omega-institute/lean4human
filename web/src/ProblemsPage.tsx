@@ -6,6 +6,7 @@ import {
   Award, BadgeCheck, Code2, Copy, FileSearch, FileText, GitCommitHorizontal, ListFilter, Orbit, Search, SlidersHorizontal, X,
 } from 'lucide-react'
 import { referenceText } from './paperCitation'
+import { PublicationHelp } from './PublicationHelp'
 import { contributionTermsHref, paperHref } from './paperRoutes'
 import { MathText } from './MathText'
 import { LeanCode } from './LeanCode'
@@ -273,7 +274,7 @@ export function CatalogRow({ problem, locale, filters }: {
             <a className="solution-paper catalog-paper-tag" href={solutionPaperHref(locale, filters, 'available')}>
               <FileText size={14} aria-hidden="true" />{t.hasSolutionPaper}
             </a>
-            <DoiLink record={paperRecord(problem.solutionPaper.recordOrigin, problem.solutionPaper.doi)} locale={locale} />
+            <DoiLink record={paperRecord(problem.solutionPaper.recordOrigin, problem.solutionPaper.doi, problem.solutionPaper.reviewStatus)} locale={locale} />
           </>}
         </div>
         <div className="catalog-row-record">
@@ -356,7 +357,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
     </main>
   }
   const problem = result.data
-  if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} />
+  if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} account={account} />
   const formula = problemFormula(problem, problemFormulas)
   const action = problemAction(problem.status !== 'unproved', problem.status === 'disproved')
   const disproof = action === 'disproofs'
@@ -497,7 +498,10 @@ export function SolutionPaperRecord({ locale, paper, children }: {
 }) {
   const t = messages(locale, 'problems')
   const { pdfUrl, recordOrigin, doi, conceptDoi, bibliography } = paper
-  const record = paperRecord(recordOrigin, doi)
+  const copy = messages(locale, 'account')
+  const record = paperRecord(recordOrigin, doi, paper.reviewStatus)
+  const status = record ? 'verified' : paper.reviewStatus === 'verified' ? 'uncertain' : paper.reviewStatus ?? 'files_only'
+  const release = pdfUrl.match(/\/releases\/download\/(solution-paper-([0-9a-f]{40}))\/paper\.pdf$/)
   const day = bibliography?.publishedOn.slice(0, 10)
   const citation = bibliography && record ? referenceText({
     title: bibliography.title, authors: bibliography.authors, version: bibliography.version,
@@ -508,6 +512,13 @@ export function SolutionPaperRecord({ locale, paper, children }: {
       <FileText size={18} aria-hidden="true" />{t.solutionPaper} PDF<ArrowUpRight size={15} aria-hidden="true" />
     </a>
     {children}
+    <div className="publication-note">
+      <strong>{copy.publicationRelease} · {copy['zenodo-' + status]}</strong>
+      {release && <> · <a className="catalog-text-link" href={pdfUrl.replace(release[0], '/releases/tag/' + release[1])}
+        rel="noreferrer"><code>{release[2].slice(0, 10)}</code></a></>}
+      <p>{copy.publicationScope}</p>
+      <PublicationHelp locale={locale} />
+    </div>
     {record && <section className="solution-record" aria-label={t.solutionPaper}>
       <div className="solution-edition">
         <DoiLink record={record} locale={locale} />
@@ -601,9 +612,10 @@ function contributionTitle(problem: ProblemDetail, t: Record<string, string>) {
   return canWritePaper(problem, location.origin) ? t.updateSolutionOrPaper : t.updateSolution
 }
 
-function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
+function ProofContribution({ locale, problem, account }: { locale: Locale; problem: ProblemDetail; account: BrowserAccount }) {
   const t = messages(locale, 'problems')
   const supplement = supplementPrompt(problem, t, location.origin)
+  const route = account.researchSubject === null ? 'github' : 'account'
   const cloneCommands = [
     'git clone YOUR_FORK_URL lean4human-proof',
     'cd lean4human-proof',
@@ -636,13 +648,22 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
     <div className="contribution-grid">
       <section className="contribution-panel" aria-labelledby="agent-heading">
         <h2 id="agent-heading">{t.agentHeading}</h2>
-        <p>{t.agentDescription}</p>
-        <SkillInvocation locale={locale} label={t.agentHeading} prompt={contributionPrompt(problem, t)} />
-        {supplement && <details>
-          <summary>{t.writeOnly}</summary>
-          <p>{t.writeOnlyHint}</p>
-          <SkillInvocation locale={locale} label={t.writeOnly} prompt={supplement} />
-        </details>}
+        {account.researchSubject === undefined ? <p role="status">{t.agentIdentityPending}{' '}
+          {account.error && <button type="button" onClick={account.refresh}>{t.retry}</button>}
+        </p> : account.needsGuestChoice ? <p>
+          {t.agentSignedOut}{' '}<button type="button" onClick={account.startGuestTask}>{t.agentNewTask}</button>
+        </p> : <>
+          <p>{route === 'github' ? t.agentGuest : t.agentDescription}{' '}
+            <a className="catalog-text-link" href={contributionTermsHref(locale)}>{t.contributionTerms}</a>
+          </p>
+          <SkillInvocation locale={locale} label={t.agentHeading}
+            prompt={{ ...contributionPrompt(problem, t, location.origin), route }} />
+          {supplement && <details>
+            <summary>{t.writeOnly}</summary>
+            <p>{t.writeOnlyHint}</p>
+            <SkillInvocation locale={locale} label={t.writeOnly} prompt={{ ...supplement, route }} />
+          </details>}
+        </>}
       </section>
       <section className="contribution-panel" aria-labelledby="local-heading">
         <h2 id="local-heading">{t.localHeading}</h2>

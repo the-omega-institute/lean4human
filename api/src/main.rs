@@ -36,6 +36,7 @@ mod publication_policy;
 mod publishing;
 mod replay;
 mod repository_policy;
+mod research_consent;
 mod research_org;
 mod runtime_policy;
 mod snapshots;
@@ -369,7 +370,7 @@ impl Application {
         Ok(app)
     }
 }
-// verus-boundary 668381cff8205f7a0a8e85832bb7d7fc87d11c5ae755137833f21bd1970a349a Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 2a10c25689ea01b6d65751859c297c454095bf978a5ce5f718b7427c835a0ad7 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = Router::new()
         .route("/api/auth/nyxid/session", get(auth::session))
@@ -380,6 +381,10 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route(
             paper_preferences::PATH,
             get(paper_preferences::read).put(paper_preferences::save),
+        )
+        .route(
+            research_consent::PATH,
+            get(research_consent::read).put(research_consent::save),
         )
         .merge(research_org::routes())
         .merge(discussions::routes())

@@ -117,6 +117,22 @@ test('the session endpoint supplies the account when sign-in is enabled', async 
   }
 })
 
+test('sign-out cannot turn ongoing work into a GitHub task across refreshes or account errors', () => {
+  const initial = { session: null }
+  assert.ok(!updateBrowserAccount(initial, signedOut).needsGuestChoice)
+  const member = updateBrowserAccount(initial, signedIn)
+  assert.equal(updateBrowserAccount(member, 'new-github-task'), member)
+  for (const before of [member, updateBrowserAccount(member, 'changed'), updateBrowserAccount(member, 'unavailable')]) {
+    const guest = updateBrowserAccount(before, signedOut)
+    assert.ok(guest.needsGuestChoice)
+    assert.ok(updateBrowserAccount(guest, signedOut).needsGuestChoice)
+    const next = updateBrowserAccount(guest, 'new-github-task')
+    assert.equal(next.session, signedOut)
+    assert.ok(!next.needsGuestChoice)
+    assert.ok(updateBrowserAccount(updateBrowserAccount(next, signedIn), signedOut).needsGuestChoice)
+  }
+})
+
 test('logout posts to the same-origin API and checks that the session ended', async () => {
   const result = await requestSession('logout', undefined, async (url, init) => {
     assert.equal(url, '/api/auth/nyxid/logout')
@@ -548,6 +564,31 @@ test('Zenodo progress shows only the topic and verified version links, in both l
     assert.ok(html.includes('href="https://doi.org/' + edition.doi + '"'))
     assert.equal(html.match(/https:\/\/doi\.org\//g)?.length, 1)
     assert.doesNotMatch(html, /<form|<button|<input|\/api\/|private-batch|redirect|zenodo\.0/)
+  }
+})
+
+test('the owner can locate the right PR, revision, withdrawal and test archive without leaking review notes', async t => {
+  const vite = await accountRenderer(t)
+  const { ZenodoSubmissionList } = await vite.ssrLoadModule('/src/AccountPage.tsx')
+  const repository = 'lean4human-staging/' + edition.problem
+  const item = { ...edition, repository, pull: 63, doi: '10.5072/zenodo.277',
+    recordOrigin: 'https://sandbox.zenodo.org', reason: 'private-note' }
+  const items = [item, { ...item, state: 'returned', commit: 'b'.repeat(40) },
+    { ...item, state: 'approved', executionStatus: 'blocked', commit: 'c'.repeat(40) },
+    { ...item, state: 'publishing', executionStatus: 'duplicate', commit: 'd'.repeat(40) },
+    { ...item, state: 'uncertain', executionStatus: 'internal-debug-message', commit: 'e'.repeat(40) }]
+  const batches = await readZenodoSubmissions('a', new AbortController().signal, async () =>
+    Response.json({ batches: [{ ...submission, items }] }))
+  for (const locale of ['zh', 'en']) {
+    const html = renderToStaticMarkup(createElement(ZenodoSubmissionList, { locale, batches }))
+    assert.equal(html.match(/https:\/\/sandbox\.zenodo\.org\/records\/277/g)?.length, 1)
+    assert.ok(html.includes('https://github.com/' + repository + '/pull/63'))
+    assert.ok(html.includes('solution-paper-' + 'b'.repeat(40)))
+    assert.match(html, /\/lean4human withdraw-doi/)
+    assert.match(html, /#contact-email/)
+    assert.match(html, locale === 'zh' ? /归档受阻/ : /Archiving is blocked/)
+    assert.match(html, locale === 'zh' ? /已有记录/ : /existing record/)
+    assert.doesNotMatch(html, /doi\.org|private-note|internal-debug-message|<button/)
   }
 })
 
@@ -1029,6 +1070,99 @@ test('account navigation and content follow the destination, deployment and conf
       assert.doesNotMatch(checking, /person-1|account-honors-heading|honors-hub|github-heading|paper-preferences|\/api\/auth\/nyxid\/service/)
       assert.match(render(page, { session: signedOut }), /id="nyxid-sign-in"/)
       assert.doesNotMatch(render(page, { session: { enabled: false, user: null } }), /id="nyxid-sign-in"/)
+    }
+  }
+})
+
+test('account-scoped consent validates the exact current decision before use', async () => {
+  const { readResearchConsent, saveResearchConsent } = await import('./account.ts')
+  const { default: agreement } = await import('../../api/src/research-agreement.json', { with: { type: 'json' } })
+  const signal = new AbortController().signal
+  const initial = { revision: 0, termsVersion: agreement.version, termsDigest: 'd'.repeat(43), scopes: [], changedAt: null, history: [] }
+  const saved = { revision: 1, termsVersion: agreement.version, termsDigest: initial.termsDigest, scopes: ['research'], changedAt: 111 }
+  const receipt = { ...saved, history: [saved] }
+  const request: typeof fetch = async (url, options) => {
+    assert.equal(url, '/api/v1/account/research-consent')
+    assert.equal(options?.credentials, 'same-origin')
+    assert.equal(options?.cache, 'no-store')
+    assert.equal(new Headers(options?.headers).get('x-chrono-expected-subject'), encodeURIComponent('李/ab'))
+    if (options?.method === 'PUT') {
+      assert.deepEqual(JSON.parse(String(options.body)), { revision: 0, termsVersion: agreement.version, termsDigest: initial.termsDigest, scopes: ['research'] })
+      return Response.json(receipt)
+    }
+    return Response.json(initial)
+  }
+  const read = await readResearchConsent('李/ab', signal, request)
+  assert.deepEqual(await saveResearchConsent('李/ab', read, ['research'], signal, request), receipt)
+  for (const patch of [{ revision: 9 }, { scopes: ['research', 'identity'] }, { termsDigest: 'x'.repeat(43) },
+    { termsVersion: 'outdated' }, { scopes: ['unknown'] }, { changedAt: null }, { history: [] }]) {
+    await assert.rejects(saveResearchConsent('李/ab', read, ['research'], signal, async () => Response.json({ ...receipt, ...patch })))
+  }
+  await assert.rejects(saveResearchConsent('李/ab', read, ['research'], signal, async () => Response.json({}, { status: 409 })))
+  await assert.rejects(readResearchConsent('李/ab', signal, async () => Response.json({ ...initial, termsVersion: 'old' })))
+  const stopped = new AbortController()
+  await assert.rejects(saveResearchConsent('李/ab', read, ['research'], stopped.signal, async () => {
+    stopped.abort()
+    return Response.json(receipt)
+  }))
+})
+
+test('home and agreement render a bilingual opt-in without a public identity or implicit CMA task', async t => {
+  const vite = await accountRenderer(t)
+  const { ResearchConsent, ResearchAgreement } = await vite.ssrLoadModule('/src/ResearchConsent.tsx')
+  for (const locale of ['zh', 'en']) {
+    const guest = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true }))
+    assert.doesNotMatch(guest, /type="checkbox"|<dialog/)
+    assert.match(guest, /Sign in|登录/)
+    const panel = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true, subject: 'private-owner' }))
+    const dialog = panel.match(/<dialog\b[\s\S]*?<\/dialog>/)?.[0] ?? ''
+    const home = panel.replace(dialog, '')
+    assert.match(home, /aria-haspopup="dialog"/)
+    assert.doesNotMatch(home, /<fieldset|<summary|type="checkbox"|ORCID/)
+    for (const view of [guest, panel]) {
+      assert.doesNotMatch(view, / checked|\/triggers\/|0000-000|researchConsentRevision|private-owner/)
+      assert.match(view, /private drafts|私稿/)
+    }
+    assert.equal(dialog.match(/type="checkbox"/g)?.length, 1)
+    assert.doesNotMatch(dialog, /<dialog[^>]* open/)
+    assert.match(dialog, /aria-expanded="false"/)
+    assert.ok(dialog.includes('/' + locale + '/papers#contribution-terms'))
+    for (const literal of ['CC BY 4.0', 'GitHub', 'Zenodo', 'DOI', 'ORCID', 'The Omega Institute']) assert.ok(dialog.includes(literal))
+    const settings = renderToStaticMarkup(createElement(ResearchConsent, { locale, subject: 'private-owner' }))
+    const settingsDialog = settings.match(/<dialog\b[\s\S]*?<\/dialog>/)?.[0] ?? ''
+    assert.equal(settingsDialog.match(/type="checkbox"/g)?.length, 1)
+    assert.doesNotMatch(settingsDialog, / checked|<dialog[^>]* open|<fieldset|Confirm and copy|复制目标/)
+    assert.match(settingsDialog, /Save authorization|保存授权/)
+    assert.match(settingsDialog, /Customize|自定义范围/)
+    assert.doesNotMatch(settings.replace(settingsDialog, ''), /type="checkbox"|<fieldset|<details open|private-owner/)
+    assert.match(settings, /id="research-consent"[^>]*aria-labelledby="research-consent-heading"/)
+    assert.match(settings, /<h2 id="research-consent-heading"/)
+    const terms = renderToStaticMarkup(createElement(ResearchAgreement, { locale }))
+    for (const literal of ['2026-12-29.1', 'ChronoAI Pte. Ltd.', 'The Omega Institute', 'CC0', 'contact@lean4human.org', 'authorize-doi']) {
+      assert.ok(terms.includes(literal))
+    }
+  }
+})
+
+test('only confirmed visitors start on a one-off GitHub task, with separate private and ongoing choices', async t => {
+  const vite = await accountRenderer(t)
+  const { AgentQuickstart } = await vite.ssrLoadModule('/src/AgentQuickstart.tsx')
+  for (const locale of ['zh', 'en']) {
+    const render = (subject?: string | null) => renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject }))
+    const guest = render(null)
+    assert.match(guest, /aria-pressed="true"[^>]*>[^<]*GitHub/)
+    assert.match(guest, /仅用 GitHub|GitHub only/)
+    assert.match(guest, /只写私稿|Private draft/)
+    assert.match(guest, /持续科研|Ongoing research/)
+    assert.match(guest, /CC BY 4\.0/)
+    assert.ok(guest.includes('/' + locale + '/papers#contribution-terms'))
+    assert.doesNotMatch(guest, /type="checkbox"|\/api\/auth|\/triggers\/|researchConsentRevision/)
+    assert.match(render(), /private drafts|私稿/)
+    const signedOut = renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject: null, needsGuestChoice: true }))
+    assert.match(signedOut, /aria-pressed="true"[^>]*>(只写私稿|Private draft)/)
+    assert.doesNotMatch(signedOut, /\/goal .*GitHub/)
+    for (const panel of [render(), render('secret-account')]) {
+      assert.doesNotMatch(panel, /仅用 GitHub|GitHub only|secret-account|\/triggers\//)
     }
   }
 })

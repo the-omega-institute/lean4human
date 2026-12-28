@@ -31,12 +31,15 @@ test('each home goal names the skill, scopes the work and checks stable releases
   }
 })
 
-test('home always copies the original three lines without topic settings', () => {
+test('home preserves three lines and bounds autonomous research without changing single tasks', () => {
   for (const copy of [en, zh]) {
     for (const mode of agentPromptModes) {
       const task = buildAgentParticipationPrompt(mode)
       const skill = mode === 'research' ? 'lean4human-auto' : 'lean4human-prove (mode=' + mode + ')'
-      const header = copy.agentGoal.replace('{skill}', skill).replace('{goal}', copy[`agentGoal_${mode}`])
+      const goal = mode === 'research'
+        ? [copy.agentGoal_research, copy.agentPrivate, copy.agentReview, canonicalSiteUrl(copy.agentAgreementPath)].join(' ')
+        : copy[`agentGoal_${mode}`]
+      const header = copy.agentGoal.replace('{skill}', skill).replace('{goal}', goal)
       assert.equal(buildGoalPrompt(task, copy).text, [
         '/goal ' + header,
         copy.agentUpdates,
@@ -57,12 +60,12 @@ test('extra account data cannot change public goals or reach the clipboard', () 
   }
 })
 
-test('only the default autonomous research goal links to the public CMA entry', () => {
+test('only the autonomous research goal offers manual paste into a blank CMA session', () => {
   const research = buildAgentParticipationPrompt('research')
   for (const copy of [en, zh]) {
     const { cmaHref } = buildGoalPrompt(research, copy)
     assert.ok(cmaHref)
-    assert.match(cmaHref, /^https:\/\/cma\.nyxid\.ai\/api\/v1\/triggers\/public\/pub_[a-f0-9]{32}\/open\/plc_[a-f0-9]{32}$/)
+    assert.equal(cmaHref, 'https://cma.nyxid.ai/')
     for (const mode of agentPromptModes.filter(mode => mode !== 'research')) {
       assert.equal(buildGoalPrompt(buildAgentParticipationPrompt(mode), copy).cmaHref, undefined)
     }
@@ -126,4 +129,70 @@ test('canonical site URL falls back for malformed URLs and values that are not H
     'https://user:password@example.org', 'https://example.org/path', 'https://example.org/?',
     'https://example.org/#', 'https://example.org\\', 'https://ex\nample.org',
   ]) assert.equal(canonicalSiteUrl('/en/problems', origin), canonicalSiteUrl('/en/problems'), origin)
+})
+
+test('safe default and verified goals are scoped to site and cannot launch an unscoped CMA trigger', () => {
+  for (const copy of [en, zh]) {
+    const task = buildAgentParticipationPrompt('research')
+    const basic = buildGoalPrompt(task, copy)
+    const verified = buildGoalPrompt({ ...task, researchScopes: ['research', 'inventory'] }, copy)
+    assert.match(basic.text, /私稿|private drafts/)
+    assert.doesNotMatch(basic.text, /inventory|已授权/)
+    assert.match(verified.text, /research, inventory/)
+    assert.doesNotMatch(verified.text, /identity,|github,|zenodo,/)
+    for (const goal of [basic, verified]) {
+      assert.match(goal.text, /#contribution-terms/)
+      assert.match(goal.text, /DOI/)
+      assert.match(goal.text, /核实|verify/i)
+      assert.doesNotMatch(goal.cmaHref ?? '', /triggers/)
+    }
+  }
+})
+
+test('a fresh GitHub-only request is a single pass on the original site, independent of personal settings', () => {
+  const site = 'https://just-for-staging.lean4human.org'
+  for (const copy of [en, zh]) {
+    const task = { ...buildAgentParticipationPrompt('research'), route: 'github', site } as const
+    const goal = buildGoalPrompt(task, copy)
+    assert.equal(goal.cmaHref, 'https://cma.nyxid.ai/')
+    assert.equal(goal.text.split('\n').length, 3)
+    assert.ok(goal.text.includes(site + copy.agentAgreementPath))
+    assert.match(goal.text, /^\/goal .*lean4human-auto.*(仅用 GitHub|GitHub only)/)
+    assert.match(goal.text, /一轮|one pass/i)
+    assert.doesNotMatch(goal.text, /下一项|next task|consentRevision|triggers|subject|ORCID|@/)
+    for (const rule of [/CC BY 4\.0/, /实际贡献|actual contributions/i, /撤回|withdraw/i, /恢复|resum/i,
+      /原 PR|original PR/, /私稿|private draft/i, /逐版|per.edition/i, /标记|marker/i, /DOI/, /NyxID/]) {
+      assert.match(goal.text, rule)
+    }
+    const extra = { ...task, subject: 'my-secret-id', revision: 8, paper: { authorName: 'Private Name', orcid: '0000-0002-1825-0097' } }
+    assert.deepEqual(buildGoalPrompt(extra, copy), goal)
+    for (const researchScopes of [[], ['research'], ['research', 'proof']] as const) {
+      assert.deepEqual(buildGoalPrompt({ ...task, researchScopes }, copy),
+        buildGoalPrompt({ ...buildAgentParticipationPrompt('research'), site, researchScopes }, copy))
+    }
+    const privateGoal = buildGoalPrompt({ ...task, route: 'private' }, copy)
+    assert.ok(privateGoal.text.includes(copy.agentPrivate))
+    assert.doesNotMatch(privateGoal.text, /仅用 GitHub|GitHub only|下一项|next task/i)
+  }
+})
+
+test('one-problem instructions preserve the requested topic and signed limits without triggering another task', () => {
+  for (const copy of [en, zh]) {
+    for (const mode of ['auto', 'formalize', 'open'] as const) {
+      const task = { ...buildAgentParticipationPrompt(mode), site: 'https://test.invalid' }
+      const guest = buildGoalPrompt({ ...task, route: 'github' }, copy)
+      assert.ok(guest.text.includes('mode=' + mode))
+      assert.ok(guest.text.includes(task.site + copy.agentAgreementPath))
+      assert.match(guest.text, /仅用 GitHub|GitHub only/)
+      assert.doesNotMatch(guest.text, /lean4human-auto|下一项|next task/)
+      assert.equal(guest.cmaHref, undefined)
+      if (mode === 'formalize') {
+        assert.match(guest.text, /paper=lean/)
+        assert.doesNotMatch(guest.text, /DOI/)
+      }
+      const signed = buildGoalPrompt({ ...task, route: 'account' }, copy)
+      assert.match(signed.text, /撤回|withdraw/i)
+      assert.doesNotMatch(signed.text, /仅用 GitHub|GitHub only/)
+    }
+  }
 })

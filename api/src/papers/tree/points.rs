@@ -10,6 +10,9 @@ pub(in crate::papers) struct Batch {
     expected_revision: i64,
     node: String,
     content_license: String,
+    /// Standing inventory authority, if used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    research_consent_revision: Option<i64>,
     /// Ordered upserts by stable key (letters, digits, hyphen, underscore).
     /// Supply key, locator, form, statement {zh,en}, origin, disposition and reason.
     /// Optional fields: quote, assumptions, derive and cite (point keys), problemId,
@@ -211,7 +214,7 @@ fn apply_batch(node: &str, current: &mut Vec<Value>, batch: Vec<Value>, base: us
     results
 }
 
-// verus-boundary c3458e15b2f703063026c2aa288f6fc86408a053c7169afb622eb7db74d25c37 Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
+// verus-boundary 8114ae2108320d0988d88815a42db46c4bde0f42a8d64724637461f50120a28c Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/points",operation_id="savePaperPoints",
 params(("id"=String,Path)),request_body=Batch,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
@@ -291,9 +294,11 @@ pub(in crate::papers) async fn save(
     let hash = auth::sha256(&json!(&snapshot).to_string());
     let receipt =
         json!({"requestId":batch.request_id,"treeId":tree,"revision":next,"results":results});
-    let row = doc! {"_id":ObjectId::new(),"owner":&owner,"treeId":tree,"requestId":&batch.request_id,"requestDigest":&request,
+    let mut row = doc! {"_id":ObjectId::new(),"owner":&owner,"treeId":tree,"requestId":&batch.request_id,"requestDigest":&request,
     "submissionChannel":channel,"revision":next,"manifest":snapshot,"digest":hash,"leaf":node,
     "points":bson::serialize_to_bson(&items).map_err(|_|BAD)?,"receipt":serialize_to_document(&receipt).map_err(|_|DATA)?};
+    crate::research_consent::inventory_basis(&a, &owner, batch.research_consent_revision, &mut row)
+        .await?;
     match c.insert_one(row).await {
         Ok(_) => Ok(Json(receipt).into_response()),
         Err(e) if store::duplicate_key(&e) => Ok(Json(

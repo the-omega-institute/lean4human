@@ -150,7 +150,7 @@ function Application() {
     <a href="https://x.com/lean4human" target="_blank" rel="noreferrer" aria-describedby="new-tab">
       <XMark /><span className="visually-hidden">{t.followX} </span><span translate="no">@lean4human</span>
     </a>
-    <a href={'mailto:' + contactEmail} translate="no"><Mail size={18} aria-hidden="true" />{contactEmail}</a>
+    <a id="contact-email" href={'mailto:' + contactEmail} translate="no"><Mail size={18} aria-hidden="true" />{contactEmail}</a>
   </nav>
 
   return <div className="site" onClick={event => {
