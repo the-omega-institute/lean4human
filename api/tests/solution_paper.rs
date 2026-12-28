@@ -35,7 +35,12 @@ fn public_contract_exposes_metadata_but_never_proxies_release_files() {
 
 use super::*;
 
-pub(super) fn store_mock(cache: &Cache, item: &Original, mut file: std::fs::File, checksum: &str) {
+pub(super) fn store_mock(
+    cache: &Cache,
+    item: &Original,
+    mut file: std::fs::File,
+    checksum: &str,
+) -> Result<()> {
     file.rewind().unwrap();
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).unwrap();
@@ -47,6 +52,13 @@ pub(super) fn store_mock(cache: &Cache, item: &Original, mut file: std::fs::File
         .lock()
         .unwrap()
         .insert(item.url.clone(), bytes.into());
+    if cache
+        .lose_receipt
+        .swap(false, std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(())
 }
 use crate::{
     auth::tests::MockServer,
@@ -438,6 +450,23 @@ async fn release_requires_the_current_main_run_and_verified_bytes() {
     }
     assert_eq!(reader.load(&cache, None).await.err().unwrap().0, 503);
     data.lock().unwrap().outage = false;
+    // Losing the PDF acknowledgement must stop new bucket mutations. On
+    // recovery only the missing ZIP should be downloaded and written.
+    let partial = Cache::default();
+    partial
+        .lose_receipt
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(reader.load(&partial, None).await.err().unwrap().0, 503);
+    assert!(partial.last.lock().unwrap().is_none());
+    assert_eq!(partial.objects.lock().unwrap().len(), 1);
+    data.lock().unwrap().requests = 0;
+    let restored = reader.load(&partial, None).await.unwrap();
+    assert_eq!(data.lock().unwrap().requests, 9);
+    assert_eq!(
+        partial.objects.lock().unwrap()[&restored.pdf.url].as_ref(),
+        data.lock().unwrap().pdf
+    );
+    assert_eq!(partial.objects.lock().unwrap().len(), 2);
     data.lock().unwrap().requests = 0;
     for requested in [None, Some(MERGE)] {
         let start = Instant::now();
