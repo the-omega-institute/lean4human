@@ -39,6 +39,12 @@ Both hosted environments use issuer `https://nyx-api.chrono-ai.fun` and keys fro
 
 <a id="staging-doi"></a>
 
+### Switch reviewed queues and roll back safely
+
+1. Check the target registry and any independent Zenodo integrations. Stop outgoing writes from the old workers before switching. Do not submit new instructions during a mixed rollout. Separate published, unsent and uncertain operations and retain their handles.
+2. New batches use `zenodoReviewBatches` and `platform=review-v1`. Earlier workers read boolean true in `zenodoSubmissions`. Confirm that the historical collection has no accepted `review-v1` batches before switching. If any exist, pause and migrate them with their original handles first. Keep the historical queue frozen and reconcile previously sent requests. On first intake check for `zenodo_review_indexes` with state `ready`. Failure to prepare either unique index blocks intake. Check the original notification and files before recovery.
+3. Verify the running images on all replicas and exercise unreviewed, withdrawn, approved and revised editions. Before rollback pause outgoing writes and retain the database and receipts. Keep the review requirement. If an older release must run, disable publication credentials and intake. Reconcile uncertain writes against the original records and both files without resubmission.
+
 ### Mint and verify test DOIs on staging
 
 Staging uses Zenodo Sandbox. Developers and agents may submit test papers, mint test DOIs and publish revisions as needed without asking each time. Use the [existing submission and writeback workflow](../api/oauth.md), the `lean4human-staging` repositories and the application for `https://sandbox.zenodo.org`. Production and live Zenodo releases retain their separate authorization requirements.

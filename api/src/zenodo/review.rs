@@ -25,7 +25,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/v1/admin/publication-reviews/{id}/tex", get(tex))
 }
 
-// verus-boundary 968abb226fe9e4da8b4e89e8febe5535cc96f50bc4d816ef9b092c586aea1f86 Install the MongoDB query indexes at the same boundary as the submission journal.
+// verus-boundary d4d6727c3795ae6b1c6911c50aea9f5f50b6eb5481c571d53f8d0a892e5f7902 Install the MongoDB query indexes at the same boundary as the submission journal.
 pub(super) async fn indexes(app: &App) -> Result<()> {
     app.store
         .durable_collection(REVIEWS)
@@ -38,6 +38,7 @@ pub(super) async fn indexes(app: &App) -> Result<()> {
                 .build(),
             IndexModel::builder().keys(doc! {"edition":1}).build(),
         ])
+        .max_time(std::time::Duration::from_secs(30))
         .await?;
     Ok(())
 }

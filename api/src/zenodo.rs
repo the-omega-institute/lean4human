@@ -18,7 +18,9 @@ pub(crate) use grant::OAuth;
 pub(crate) use ledger::{publications, readback, PaperLookup};
 
 const EDITIONS: &str = "zenodoEditions";
-const BATCHES: &str = "zenodoSubmissions";
+// Keep the reviewed queue and its unique index independent of historical DDL.
+const HISTORY: &str = "zenodoSubmissions";
+pub(crate) const BATCHES: &str = "zenodoReviewBatches";
 // The former publisher selects only boolean true. It cannot dequeue reviewed submissions.
 const REVIEWED: &str = "review-v1";
 // The standing mandate is an explicit policy revision, never a person's signature.
@@ -594,15 +596,21 @@ pub(crate) async fn resume(
 #[utoipa::path(get,path="/api/v1/account/zenodo-submissions",operation_id="getZenodoSubmissions",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),
     responses((status=200,description="Account batches in submission order")))]
-// verus-boundary 3e3883d9255f0925b0e780f3ee6e6122d197afc2d22812abdb6e542ec3e3f954 Restrict the MongoDB projection to the original account and expose ordered task status without grants or private approvals.
+// verus-boundary cf8dc2607d84ebf872300d005f01054db7ec37d868e4c55bac76f9e7ddf39c36 Restrict the MongoDB projection to the original account and expose ordered task status without grants or private approvals.
 pub(crate) async fn progress(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let (issuer, subject, _) = auth::paper_principal(&app, &h, &Method::GET, false).await?;
+    let account = auth::account_key(&issuer, &subject);
+    let origin = site(&app)?;
     let mut rows = app
         .store
         .durable_collection(BATCHES)
-        .find(doc! {"account":auth::account_key(&issuer,&subject),
-        "origin":site(&app)?,"platform":{"$in":[true,REVIEWED]}})
-        .sort(doc! {"createdAt":-1})
+        .aggregate([
+            doc! {"$match":{"account":&account,"origin":origin,"platform":REVIEWED}},
+            doc! {"$unionWith":{"coll":HISTORY,"pipeline":[
+                {"$match":{"account":&account,"origin":origin,"platform":true}}
+            ]}},
+            doc! {"$sort":{"createdAt":-1,"_id":1}},
+        ])
         .await?;
     let mut batches = Vec::new();
     while let Some(row) = rows.try_next().await? {
