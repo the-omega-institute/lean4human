@@ -240,6 +240,115 @@ async fn lease_race_replay_conflict_and_supersession() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn evidence_hold_can_be_reclaimed_and_rejection_is_final_without_publication() {
+    use crate::{auth::tests::browser, test_http::expect};
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(
+        defaults(),
+        &crate::zenodo::tests::env_with_representative(env),
+    )
+    .await
+    .unwrap();
+    let request = agent_edition(1);
+    let edition = seed_edition(&app, &request).await;
+    let key = identity(&app, &request.approval.work).unwrap();
+    let submit = async || {
+        accept(
+            &app,
+            request.approval.account.clone(),
+            vec![edition.clone()],
+        )
+        .await
+        .unwrap()
+    };
+    let batch = submit().await;
+    let mut author = browser(&app, "ada", None);
+    author.insert("x-chrono-expected-subject", "ada".parse().unwrap());
+    let reviews = app.store.durable_collection(REVIEWS);
+    let apply = async |reviewer: &str, input: ReviewDecision| {
+        decide(
+            &app,
+            load(&app, &key).await.unwrap(),
+            &actor(reviewer),
+            input,
+        )
+        .await
+    };
+    let verify = async |state: &str, revision: i64| {
+        let raw = reviews.find_one(doc! {"_id":&key}).await.unwrap().unwrap();
+        assert_eq!(raw.get_str("status").unwrap(), state);
+        assert_eq!(raw.get_i64("revision").unwrap(), revision);
+        assert_eq!(
+            raw.get_array("history").unwrap().len(),
+            (revision - 1) as usize
+        );
+        assert_eq!(raw.get_str("reason").unwrap(), "Page 2, lemma 3");
+        for field in ["owner", "leaseUntil"] {
+            assert_eq!(raw.get(field), Some(&bson::Bson::Null));
+        }
+        assert!(!raw.contains_key("approval") && !raw.contains_key("doi"));
+        let progress = expect(
+            &app,
+            Method::GET,
+            "/api/v1/account/zenodo-submissions",
+            &author,
+            Value::Null,
+            200,
+        )
+        .await;
+        let item = &progress["batches"][0]["items"][0];
+        assert_eq!(item["state"], state);
+        assert!(item.get("doi").is_none() && item.get("reason").is_none());
+        assert_eq!(
+            app.store
+                .durable_collection(BATCHES)
+                .count_documents(doc! {"_id":&batch,"queued":false})
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            app.store
+                .durable_collection("zenodoDeposits")
+                .count_documents(doc! {})
+                .await
+                .unwrap(),
+            0
+        );
+    };
+    let first = apply("alice", command(1, "claim")).await.unwrap();
+    assert_eq!(first["claimedByMe"], true);
+    for action in ["hold", "reject"] {
+        let mut incomplete = command(2, action);
+        incomplete.reason = None;
+        assert_eq!(
+            apply("alice", incomplete).await.unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let hold = apply("alice", command(2, "hold")).await.unwrap();
+    assert_eq!(hold["receipt"]["action"], "hold");
+    verify("needs_evidence", 3).await;
+    assert!(apply("alice", command(3, "reject")).await.is_err());
+    let again = apply("bob", command(3, "claim")).await.unwrap();
+    assert_eq!(again["claimedByMe"], true);
+    assert!(apply("alice", command(4, "reject")).await.is_err());
+    let rejected = command(4, "reject");
+    let same = serde_json::from_value(json!(rejected)).unwrap();
+    let result = apply("bob", rejected).await.unwrap();
+    assert_eq!(result["receipt"]["actor"], "browser:bob");
+    assert_eq!(
+        result["receipt"],
+        apply("bob", same).await.unwrap()["receipt"]
+    );
+    assert!(apply("alice", command(5, "claim")).await.is_err());
+    assert_eq!(submit().await, batch);
+    verify("rejected", 5).await;
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn fixed_batches_two_replicas() {
     for size in [0u8, 1, 100] {
         let (env, db) = mongo_fixture().await;

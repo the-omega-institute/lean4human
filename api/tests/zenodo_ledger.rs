@@ -209,6 +209,168 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn mixed_batch_keeps_pending_and_rejected_while_reconciling_later_editions() {
+    use crate::zenodo::tests::seed_edition;
+    let (env, db) = mongo_fixture().await;
+    let mut env = env_with_representative(env);
+    let service = "https://sandbox.zenodo.org";
+    env.insert("ZENODO_BASE_URL".into(), service.into());
+    env.insert("ZENODO_CLIENT_ID".into(), "test".into());
+    env.insert("ZENODO_CLIENT_SECRET".into(), "mock".into());
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let b = Application::new(defaults(), &env).await.unwrap();
+    prepare(&a).await.unwrap();
+    let states = [
+        "pending",
+        "rejected",
+        "needs_evidence",
+        "approved",
+        "uncertain",
+        "approved",
+    ];
+    let mut editions = Vec::new();
+    let mut items = doc! {};
+    for (index, status) in states.iter().enumerate() {
+        let mut r = approved((index + 1) as u8);
+        r.registry = Some(service.into());
+        let id = seed_edition(&a, &r).await;
+        let w = &r.approval.work;
+        items.insert(&id, doc! {
+            "problem":w["problem"].as_str().unwrap(), "title":w["title"].as_str().unwrap(),
+            "commit":w["commit"].as_str().unwrap(), "state":if *status == "uncertain" {"uncertain"} else {"pending"}
+        });
+        editions.push(id);
+    }
+    let mut batch = Submission {
+        id: String::new(),
+        origin: approved(1).origin,
+        account: approved(1).approval.account,
+        uploader: "77".into(),
+        editions,
+    };
+    batch.id = batch.identity();
+    let reviews = a.store.durable_collection(review::REVIEWS);
+    let batches = a.store.durable_collection(BATCHES);
+    let jobs = a.store.durable_collection(JOBS);
+    let ids = &batch.editions;
+    let mut untouched = Vec::new();
+    let mut admission = None;
+    for (i, status) in states.iter().enumerate() {
+        let mut row = doc! {"_id": &ids[i],"revision":6i64,"status":*status,
+        "edition":&ids[i],"account":&batch.account,"origin":&batch.origin,"batch":&batch.id,"service":service};
+        if *status == "uncertain" {
+            row.insert("executionStatus", "reconciling");
+        }
+        if i == 3 {
+            // A worker restarting after approval must check the original edition
+            // again. Model the stored decision, but leave the problem absent.
+            let r = approved(4);
+            let w = &r.approval.work;
+            let rights = &r.approval.evidence;
+            let key = rdm::digest(&json!([
+                batch.origin,
+                service,
+                w["repository"],
+                w["repository_id"],
+                w["commit"]
+            ]));
+            let digest = rdm::digest(&json!(["synthetic approval", ids[i]]));
+            let seal = rdm::digest(&json!([key, ids[i], batch.id, rights, digest]));
+            row.extend(doc! {"_id":key, "rights":rights,"approval":&seal,"version":1i64,
+                "repository":w["repository"].as_str().unwrap(),"problem":w["problem"].as_str().unwrap(),
+                "commit":w["commit"].as_str().unwrap(),"title":w["title"].as_str().unwrap(),
+                "createdAt":1i64,"updatedAt":2i64,
+                "history":[{"action":"approve","rightsVerified":true,"expectedRightsDigest":rights,
+                    "evidence":"Synthetic proof and rights, p.1","digest":digest}]});
+            admission = Some(seal);
+        }
+        if i < 3 {
+            untouched.push(row.clone());
+        }
+        reviews.insert_one(row).await.unwrap();
+    }
+    // A previous worker committed the last item's archive and submission, then
+    // exited before projecting the verified result onto its approved review.
+    let last = &ids[5];
+    let work = approved(6).approval.work;
+    let server = LostPublish::default();
+    let journal = async |app| Journal::load(app, &batch, last, &work).await.unwrap();
+    assert!(matches!(
+        attempt(journal(&a).await, work.clone(), server.clone()).await,
+        Err(rdm::Error::Uncertain(_))
+    ));
+    let doi = attempt(journal(&b).await, work.clone(), server.clone())
+        .await
+        .unwrap();
+    assert_eq!(doi, "10.5072/zenodo.42");
+    assert_eq!(server.counts(), (7, 12));
+    let archived = jobs
+        .find_one_and_update(
+            doc! {"edition":last,"batch":&batch.id,"service":service},
+            doc! {"$set":{"verified":&doi,"parent":"40"}},
+        )
+        .return_document(mongodb::options::ReturnDocument::After)
+        .await
+        .unwrap()
+        .unwrap();
+    items
+        .get_document_mut(last)
+        .unwrap()
+        .extend(doc! {"state":"verified","doi":&doi});
+    let mut row = batch.filter();
+    row.extend(doc! {"queued":false,"items":&items});
+    batches.insert_one(row).await.unwrap();
+
+    // No originals for item 4, no known publish result for item 5. Neither
+    // may create a deposit or prevent the last verified result from surfacing.
+    process(&b, batch.clone()).await.unwrap();
+    let admitted = a.store.durable_collection(EDITIONS);
+    let gate = doc! {"lastReviewAdmission":{"$exists":true}};
+    assert_eq!(admitted.count_documents(gate.clone()).await.unwrap(), 1);
+    let saved = admitted.find_one(gate).await.unwrap().unwrap();
+    assert_eq!(saved.get_str("_id").unwrap(), ids[3]);
+    assert_eq!(
+        saved.get_str("lastReviewAdmission").unwrap(),
+        admission.unwrap()
+    );
+    for original in untouched {
+        assert_eq!(
+            reviews
+                .find_one(doc! {"_id":original.get_str("_id").unwrap()})
+                .await
+                .unwrap()
+                .unwrap(),
+            original
+        );
+    }
+    let progress = review::statuses(&a, &batch).await.unwrap();
+    for (i, expected, execution) in [
+        (3, "approved", "blocked"),
+        (4, "uncertain", "uncertain"),
+        (5, "verified", "verified"),
+    ] {
+        let row = &progress[&ids[i]];
+        assert_eq!(row.get_str("status").unwrap(), expected);
+        assert_eq!(row.get_str("executionStatus").unwrap(), execution);
+        assert_eq!(row.get_i64("revision").unwrap(), 7);
+    }
+    assert_eq!(progress[last].get_str("doi").unwrap(), doi);
+    let stored = batches.find_one(batch.filter()).await.unwrap().unwrap();
+    assert!(!stored.contains_key("done"));
+    assert!(!stored.get_bool("queued").unwrap());
+    items
+        .get_document_mut(&ids[3])
+        .unwrap()
+        .insert("state", "blocked");
+    assert_eq!(stored.get_document("items").unwrap(), &items);
+    assert_eq!(jobs.count_documents(doc! {}).await.unwrap(), 1);
+    assert_eq!(jobs.find_one(doc! {}).await.unwrap().unwrap(), archived);
+    assert_eq!(server.counts(), (7, 12));
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn terminal_draft_vacates_slot_but_unknown_publication_fences_its_successor() {
     let (env, db) = mongo_fixture().await;
     let mut env = env_with_representative(env);

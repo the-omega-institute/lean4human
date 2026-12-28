@@ -90,6 +90,7 @@ struct Fixture {
     main: &'static str,
     outage: bool,
     missing_tag: bool,
+    grant_comment: bool,
     requests: usize,
     file_requests: usize,
     bytes: usize,
@@ -122,6 +123,7 @@ impl Fixture {
             main: MERGE,
             outage: false,
             missing_tag: false,
+            grant_comment: true,
             requests: 0,
             file_requests: 0,
             bytes: 0,
@@ -174,6 +176,7 @@ impl Fixture {
                 let runs = if self.run.is_null() { vec![] } else { vec![self.run.clone()] };
                 json!({"workflow_runs":runs}).to_string().into_bytes()
             }
+            "/issues/24/comments?per_page=100&page=1" if !self.grant_comment => b"[]".to_vec(),
             "/issues/24/comments?per_page=100&page=1" => json!([{"user":{"id":456},"body":format!("/lean4human authorize-doi {LATER} {}","a".repeat(64))}]).to_string().into_bytes(),
             "" => self.repo.to_string().into_bytes(),
             p if p==format!("/commits/{MERGE}/pulls") => json!([{"number":24,"user":{"id":456},"head":{"sha":LATER},"base":{"ref":"main","repo":{"id":42}},"merge_commit_sha":MERGE,"merged_at":"2026-12-25T12:00:00Z"}]).to_string().into_bytes(),
@@ -1308,7 +1311,7 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, mode: Delivery) {
                 crate::auth::tests::mock_admin_provider(&app, "https://issuer.test", &auth);
                 exercise_agent_review(&app).await;
             } else {
-                exercise_review(&app, true).await;
+                exercise_review(&app, Some(&data)).await;
             }
         }
         let mut newer = run.clone();
@@ -1534,7 +1537,7 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
             .unwrap(),
         1
     );
-    exercise_review(app, false).await;
+    exercise_review(app, None).await;
     let stop = format!("{path}/withdraw");
     expect(app, Method::POST, &stop, &user("eve"), first.clone(), 404).await;
     expect(app, Method::POST, &stop, &user("ada"), first, 200).await;
@@ -1697,7 +1700,7 @@ async fn exercise_agent_review(app: &App) {
     );
 }
 
-async fn exercise_review(app: &App, github: bool) {
+async fn exercise_review(app: &App, github: Option<&Arc<Mutex<Fixture>>>) {
     use crate::{auth::tests::proof_reviewer, test_http::expect};
     let mut admin = proof_reviewer(app).await;
     let path = "/api/v1/admin/publication-reviews";
@@ -1711,19 +1714,60 @@ async fn exercise_review(app: &App, github: bool) {
     assert_eq!(list["items"].as_array().unwrap().len(), 1);
     let id = list["items"][0]["id"].as_str().unwrap();
     let url = format!("{path}/{id}");
+    let command = |action: &str, revision: i64| json!({"action":action,"revision":revision,"requestId":uuid::Uuid::new_v4()});
+    let mut revision = 1;
+    if let Some(data) = github {
+        data.lock().unwrap().grant_comment = false;
+        let initial = expect(app, Method::GET, &url, &admin, Value::Null, 200).await;
+        assert_eq!(initial["status"], "pending");
+        assert_eq!(initial["rightsReady"], false);
+        assert!(initial["evidence"].is_null());
+        expect(app, Method::POST, &url, &admin, command("claim", 1), 200).await;
+        let mut premature = command("approve", 2);
+        premature["rightsVerified"] = json!(true);
+        premature["evidence"] = json!("Synthetic approval without a GitHub grant");
+        premature["expectedRightsDigest"] = json!("a".repeat(64));
+        expect(app, Method::POST, &url, &admin, premature, 409).await;
+        let mut hold = command("hold", 2);
+        hold["reason"] = json!("Missing edition-specific GitHub instruction.");
+        let held = expect(app, Method::POST, &url, &admin, hold, 200).await;
+        assert_eq!(held["status"], "needs_evidence");
+        assert_eq!(held["revision"], 3);
+        assert_eq!(
+            app.store
+                .durable_collection("zenodoSubmissions")
+                .count_documents(doc! {"queued":true})
+                .await
+                .unwrap(),
+            0
+        );
+        data.lock().unwrap().grant_comment = true;
+        revision = 3;
+    }
     let detail = expect(app, Method::GET, &url, &admin, Value::Null, 200).await;
-    assert_eq!(detail["status"], "pending");
+    assert_eq!(
+        detail["status"],
+        if github.is_some() {
+            "needs_evidence"
+        } else {
+            "pending"
+        }
+    );
     assert_eq!(detail["rightsReady"], true);
     assert_eq!(
         detail["rightsSource"],
-        if github { "github" } else { "edition" }
+        if github.is_some() {
+            "github"
+        } else {
+            "edition"
+        }
     );
-    let command = |action: &str, revision: i64| json!({"action":action,"revision":revision,"requestId":uuid::Uuid::new_v4()});
-    let claim = command("claim", 1);
+    let claim = command("claim", revision);
     expect(app, Method::POST, &url, &admin, claim.clone(), 200).await;
     let reply = expect(app, Method::POST, &url, &admin, claim, 200).await;
-    assert_eq!(reply["revision"], 2);
-    let mut approve = command("approve", 2);
+    revision += 1;
+    assert_eq!(reply["revision"], revision);
+    let mut approve = command("approve", revision);
     expect(app, Method::POST, &url, &admin, approve.clone(), 400).await;
     approve["rightsVerified"] = json!(true);
     approve["evidence"] = json!("Synthetic fixture, p.1. Author evidence and CC BY checked.");
@@ -1731,6 +1775,12 @@ async fn exercise_review(app: &App, github: bool) {
     expect(app, Method::POST, &url, &admin, approve.clone(), 409).await;
     approve["expectedRightsDigest"] = detail["evidence"].clone();
     let approved = expect(app, Method::POST, &url, &admin, approve, 200).await;
+    revision += 1;
+    assert_eq!(approved["revision"], revision);
+    assert_eq!(
+        approved["receipt"]["expectedRightsDigest"],
+        detail["evidence"]
+    );
     assert_eq!(approved["status"], "approved");
     assert!(approved["doi"].is_null());
     let reviews = app.store.durable_collection("publicationReviews");
@@ -1744,15 +1794,23 @@ async fn exercise_review(app: &App, github: bool) {
     )
     .await
     .unwrap();
-    expect(app, Method::POST, &url, &admin, command("resume", 3), 409).await;
+    expect(
+        app,
+        Method::POST,
+        &url,
+        &admin,
+        command("resume", revision),
+        409,
+    )
+    .await;
     reviews
         .update_one(
-            doc! {"_id":id,"status":"approved","revision":3i64},
+            doc! {"_id":id,"status":"approved","revision":revision},
             doc! {"$set":{"executionStatus":"blocked"}},
         )
         .await
         .unwrap();
-    let retry = command("resume", 3);
+    let retry = command("resume", revision);
     let resumed = expect(app, Method::POST, &url, &admin, retry.clone(), 200).await;
     assert_eq!(resumed["executionStatus"], "reconciling");
     assert_eq!(resumed["status"], "approved");
@@ -1760,8 +1818,17 @@ async fn exercise_review(app: &App, github: bool) {
         expect(app, Method::POST, &url, &admin, retry, 200).await["receipt"],
         resumed["receipt"]
     );
-    expect(app, Method::POST, &url, &admin, command("resume", 4), 409).await;
-    let mut cancel = command("cancel", 4);
+    revision += 1;
+    expect(
+        app,
+        Method::POST,
+        &url,
+        &admin,
+        command("resume", revision),
+        409,
+    )
+    .await;
+    let mut cancel = command("cancel", revision);
     cancel["reason"] = json!("Synthetic correction needed");
     assert_eq!(
         expect(app, Method::POST, &url, &admin, cancel, 200).await["status"],
