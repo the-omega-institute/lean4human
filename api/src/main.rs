@@ -197,13 +197,13 @@ pub struct Application {
     paper_decisions: papers::decision::Decisions,
     paper_trees_paused: bool,
     paper_first_pages: papers::FirstPages,
-    paper_files: papers::files::Storage,
+    paper_files: Arc<papers::files::Storage>,
     paper_dispatch: paper_dispatch::Dispatch,
     research_coordinator: live::coordinator::Coordinator,
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 2697f0b18804cfdcd17e1cf02c2987f4d9f6da39b6766d19a82660fa1959c7a0 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
+    // verus-boundary 68a385d426c319cc1172b9acdcf8fc202f569da5f16254ab01bee4290b87813e Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -281,7 +281,8 @@ impl Application {
         }
         let identity = identity::Verifier::new(env, &store.db, agent_service.as_ref())
             .map_err(|_| "identity_verifier_config")?;
-        let public_problems = Arc::new(problems::PublicProblems::default());
+        let paper_files = Arc::new(papers::files::Storage::new(env)?);
+        let public_problems = Arc::new(problems::PublicProblems::with_files(paper_files.clone()));
         let problem_votes = Arc::new(votes::ProblemVotes::default());
         let leaderboard_feed = live::Feed::default();
         let hot_feed = votes::HotFeed::default();
@@ -305,7 +306,7 @@ impl Application {
             paper_decisions: Default::default(),
             paper_trees_paused: env.get("PAPER_TREES_DISABLED").is_some_and(|v| v == "1"),
             paper_first_pages: Default::default(),
-            paper_files: papers::files::Storage::new(env)?,
+            paper_files,
             paper_dispatch: Default::default(),
             research_coordinator: Default::default(),
             actor_network,

@@ -1,4 +1,102 @@
 use super::*;
+use std::io::{self, Cursor, Read};
+
+pub(crate) fn fixture(bytes: &[u8]) -> Original {
+    Original {
+        url: format!("https://cdn.unidrop.io/mock/lean4human/{}", sha(bytes)),
+        size: bytes.len(),
+        sha256: sha(bytes),
+    }
+}
+
+fn fixture_bytes(url: &str) -> Vec<u8> {
+    for bytes in [b"pdf", b"zip"] {
+        if url == fixture(bytes).url {
+            return bytes.to_vec();
+        }
+    }
+    panic!("unexpected object")
+}
+
+#[test]
+fn one_pass_and_bounded_reads_even_with_a_large_destination() {
+    struct Source {
+        remaining: usize,
+        max_read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl Read for Source {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.max_read
+                .fetch_max(buf.len(), std::sync::atomic::Ordering::Relaxed);
+            let n = self.remaining.min(buf.len());
+            buf[..n].fill(7);
+            self.remaining -= n;
+            Ok(n)
+        }
+    }
+    let mut out = [0; 64 * 1024];
+    for size in [8192, 30 * 1024 * 1024] {
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        for _ in 0..size / 8192 {
+            digest.update(&[7; 8192]);
+        }
+        let file = Original {
+            sha256: digest
+                .finish()
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+            size,
+            url: String::new(),
+        };
+        let max_read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = Source {
+            remaining: size,
+            max_read: max_read.clone(),
+        };
+        let start = std::time::Instant::now();
+        let mut reader = http::Checked::new(Box::new(source), &file);
+        assert_eq!(max_read.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let mut delivered = 0;
+        loop {
+            let n = reader.read(&mut out).unwrap();
+            if n == 0 {
+                break;
+            }
+            assert!(out[..n].iter().all(|&b| b == 7));
+            delivered += n;
+        }
+        let peak = max_read.load(std::sync::atomic::Ordering::Relaxed);
+        println!(
+            "RDM source bytes {size}, largest read {peak}, elapsed {:?}",
+            start.elapsed()
+        );
+        assert_eq!(delivered, size);
+        assert!(peak <= 8192);
+    }
+}
+
+#[test]
+fn final_chunk_is_withheld_on_digest_size_or_read_failure() {
+    let expected = fixture(b"pdf");
+    for bytes in [b"pd".as_slice(), b"pdfx", b"pdX"] {
+        let mut reader = http::Checked::new(Box::new(Cursor::new(bytes)), &expected);
+        let mut out = [0u8; 2];
+        assert_eq!(reader.read(&mut out).unwrap(), 2);
+        assert_eq!(&out, b"pd");
+        assert!(reader.read(&mut out).is_err());
+    }
+    struct Failure;
+    impl Read for Failure {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::ConnectionReset.into())
+        }
+    }
+    let mut reader = http::Checked::new(Box::new(Cursor::new(b"pdf").chain(Failure)), &expected);
+    assert!(reader.read(&mut [0u8; 3]).is_err());
+}
+
 pub(crate) fn work(seed: u8) -> Value {
     let team = "The Omega Institute";
     let affiliation = "A project of ChronoAI Pte. Ltd., Singapore";
@@ -54,6 +152,24 @@ fn list(status: &str) -> Value {
     json!({"enabled":true,"entries":[{"key":"paper.pdf","size":3,"status":status},{"key":"source.zip","size":3,"status":status}]})
 }
 impl Transport for Mock {
+    fn source(&mut self, file: &Original) -> Result<Reader> {
+        Ok(Box::new(Cursor::new(fixture_bytes(&file.url))))
+    }
+    fn send(&mut self, m: &str, p: &str, b: Payload<'_>, limit: usize) -> Result<Reader> {
+        let mut bytes = Vec::new();
+        let body = match b {
+            Payload::Json(data) => data,
+            Payload::File(mut stream) => {
+                stream
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| Error::Uncertain("lost upload"))?;
+                &bytes
+            }
+        };
+        Ok(Box::new(Cursor::new(self.request(m, p, body, limit)?)))
+    }
+}
+impl Mock {
     fn request(&mut self, m: &str, p: &str, b: &[u8], limit: usize) -> Result<Vec<u8>> {
         if m != "GET" {
             self.writes += 1;
@@ -169,7 +285,15 @@ impl Transport for Mock {
     }
 }
 fn attempt(w: &Value, l: &mut Memory, h: &mut Mock) -> Result<String> {
-    run("77", w, b"pdf", b"zip", l, &|_| Ok(()), h)
+    run(
+        "77",
+        w,
+        &fixture(b"pdf"),
+        &fixture(b"zip"),
+        l,
+        &|_| Ok(()),
+        h,
+    )
 }
 
 #[test]
@@ -262,7 +386,16 @@ fn revoke_at_each_boundary_then_resume_without_duplicate_writes() {
             assert_eq!(publishing, calls.get() == 7);
             ensure(calls.get() != stop, "withdrawn")
         };
-        assert!(run("77", &w, b"pdf", b"zip", &mut l, &check, &mut h).is_err());
+        assert!(run(
+            "77",
+            &w,
+            &fixture(b"pdf"),
+            &fixture(b"zip"),
+            &mut l,
+            &check,
+            &mut h
+        )
+        .is_err());
         assert_eq!(h.writes, stop - 1);
         attempt(&w, &mut l, &mut h).unwrap();
         assert_eq!(h.writes, 7);
@@ -412,7 +545,16 @@ fn crash_before_intent_or_after_send_does_not_resend() {
         };
         let mut h = Mock::default();
         let w = work(1);
-        assert!(run("77", &w, b"pdf", b"zip", &mut l, &|_| Ok(()), &mut h).is_err());
+        assert!(run(
+            "77",
+            &w,
+            &fixture(b"pdf"),
+            &fixture(b"zip"),
+            &mut l,
+            &|_| Ok(()),
+            &mut h
+        )
+        .is_err());
         let first = h.writes;
         assert_eq!(first, (fail / 2).min(7));
         let next = attempt(&w, &mut l.store, &mut h);
@@ -471,8 +613,8 @@ fn shared_store_keeps_distinct_works_and_conflicting_draft_pid_is_blocked() {
         run(
             "77",
             &work(seed),
-            b"pdf",
-            b"zip",
+            &fixture(b"pdf"),
+            &fixture(b"zip"),
             &mut ledger,
             &|_| Ok(()),
             h,
@@ -494,10 +636,13 @@ fn shared_store_keeps_distinct_works_and_conflicting_draft_pid_is_blocked() {
 fn ambiguous_create_acknowledgement_is_read_only_on_replay() {
     struct Malformed(usize);
     impl Transport for Malformed {
-        fn request(&mut self, method: &str, path: &str, _: &[u8], _: usize) -> Result<Vec<u8>> {
+        fn source(&mut self, _: &Original) -> Result<Reader> {
+            panic!("unexpected CDN read")
+        }
+        fn send(&mut self, method: &str, path: &str, _: Payload<'_>, _: usize) -> Result<Reader> {
             self.0 += 1;
             assert_eq!((method, path), ("POST", ""));
-            Ok(b"not-json private response".to_vec())
+            Ok(Box::new(Cursor::new(b"not-json private response")))
         }
     }
     let mut http = Malformed(0);
@@ -506,8 +651,8 @@ fn ambiguous_create_acknowledgement_is_read_only_on_replay() {
         let e = run(
             "77",
             &work(1),
-            b"pdf",
-            b"zip",
+            &fixture(b"pdf"),
+            &fixture(b"zip"),
             &mut ledger,
             &|_| Ok(()),
             &mut http,
@@ -520,7 +665,8 @@ fn ambiguous_create_acknowledgement_is_read_only_on_replay() {
     assert!(!ledger.0.unwrap().to_string().contains("private response"));
 }
 mod request_builder {
-    use super::http::{Client, RDM};
+    use super::http::{Checked, Client, RDM};
+    use super::{fixture, Cursor, Payload};
     use reqwest::header;
     #[test]
     fn constructs_requests_offline_no_credentials_in_diagnostics_or_url() {
@@ -538,7 +684,15 @@ mod request_builder {
             ("GET", "/42", b"", RDM),
             ("POST", "/42/draft/actions/publish", b"", RDM),
         ] {
-            let req = c.build(method, path, body).unwrap();
+            let payload = if method == "PUT" {
+                Payload::File(Box::new(Checked::new(
+                    Box::new(Cursor::new(body)),
+                    &fixture(body),
+                )))
+            } else {
+                Payload::Json(body)
+            };
+            let req = c.build(method, path, payload).unwrap();
             assert_eq!(
                 req.url().as_str(),
                 format!("https://zenodo.org/api/records{path}")
@@ -563,7 +717,7 @@ mod request_builder {
             "/42?access_token=x",
             "/42#other",
         ] {
-            assert!(c.build("GET", path, &[]).is_err());
+            assert!(c.build("GET", path, Payload::Json(&[])).is_err());
         }
         for t in ["", "x\r\ny", "a b"] {
             assert!(Client::new(t, "https://zenodo.org").is_err())
@@ -592,7 +746,8 @@ fn owner_checked_on_create_and_again_just_before_publish() {
     }
 }
 
-type Interceptor = Box<dyn FnMut(reqwest::blocking::Request, usize) -> Result<Vec<u8>>>;
+type Reply = axum::http::Response<Vec<u8>>;
+type Interceptor = Box<dyn FnMut(reqwest::blocking::Request, usize) -> Result<Reply>>;
 thread_local! {
     static MOCK_HTTP: std::cell::RefCell<Option<Interceptor>> = const { std::cell::RefCell::new(None) };
 }
@@ -600,7 +755,13 @@ thread_local! {
 /// Install on the blocking worker executing deposit. Separate replicas can
 /// capture clones of one shared mock, with no global test or network fallback.
 pub(crate) fn with_mock_http<T>(
-    handle: impl FnMut(reqwest::blocking::Request, usize) -> Result<Vec<u8>> + 'static,
+    mut handle: impl FnMut(reqwest::blocking::Request, usize) -> Result<Vec<u8>> + 'static,
+    run: impl FnOnce() -> T,
+) -> T {
+    with_responses(move |req, limit| handle(req, limit).map(Reply::new), run)
+}
+fn with_responses<T>(
+    handle: impl FnMut(reqwest::blocking::Request, usize) -> Result<Reply> + 'static,
     run: impl FnOnce() -> T,
 ) -> T {
     struct Reset(Option<Interceptor>);
@@ -612,12 +773,130 @@ pub(crate) fn with_mock_http<T>(
     let _reset = Reset(MOCK_HTTP.replace(Some(Box::new(handle))));
     run()
 }
-pub(super) fn intercept(req: reqwest::blocking::Request, limit: usize) -> Result<Vec<u8>> {
-    let body = MOCK_HTTP.with_borrow_mut(|hook| {
+pub(super) fn intercept(
+    mut req: reqwest::blocking::Request,
+    limit: usize,
+) -> Result<reqwest::blocking::Response> {
+    if req.method() == "PUT" && req.url().path().ends_with("/content") {
+        assert!(
+            req.body().unwrap().as_bytes().is_none(),
+            "file PUT buffered the whole artifact"
+        );
+        let size = req.headers()["content-length"]
+            .to_str()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let data = req
+            .body_mut()
+            .as_mut()
+            .unwrap()
+            .buffer()
+            .map_err(|_| Error::Uncertain("broken stream"))?;
+        assert_eq!(data.len(), size);
+    }
+    let response = MOCK_HTTP.with_borrow_mut(|hook| {
         hook.as_mut().expect("test requires a local RDM HTTP mock")(req, limit)
     })?;
-    ensure(body.len() <= limit, "oversized RDM response")?;
-    Ok(body)
+    Ok(response.into())
+}
+
+#[test]
+fn failed_reads_leave_the_put_unsent_but_a_lost_write_cannot_be_replayed() {
+    for fault in [
+        "cdn_504", "redirect", "partial", "short", "changed", "put_504", "draft",
+    ] {
+        let mut server = Mock::default();
+        let mut fault_sent = false;
+        let writes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let observed = writes.clone();
+        with_responses(
+            move |req, limit| {
+                let error = |code: u16| {
+                    axum::http::Response::builder()
+                        .status(code)
+                        .body(Vec::new())
+                        .map_err(|_| Error::Invalid("test response"))
+                };
+                if req.url().host_str() == Some("cdn.unidrop.io") {
+                    assert_eq!(req.method(), "GET");
+                    assert!(!req.headers().contains_key("authorization"));
+                    if !fault_sent {
+                        fault_sent = true;
+                        match fault {
+                            "cdn_504" => return error(504),
+                            "redirect" => return error(302),
+                            "partial" => return error(206),
+                            "short" => return Ok(Reply::new(b"pd".to_vec())),
+                            "changed" => return Ok(Reply::new(b"bad".to_vec())),
+                            _ => {}
+                        }
+                    }
+                    return Ok(Reply::new(fixture_bytes(req.url().as_str())));
+                }
+                let method = req.method().as_str();
+                let path = req.url().path().strip_prefix("/api/records").unwrap();
+                if method != "GET" {
+                    observed.set(observed.get() + 1);
+                }
+                if path == "/42/draft/files/paper.pdf/content" {
+                    if fault == "put_504" && method == "PUT" {
+                        return error(504);
+                    }
+                    if fault == "draft" && method == "GET" {
+                        return Ok(Reply::new(b"pd".to_vec()));
+                    }
+                }
+                let body = req.body().and_then(|b| b.as_bytes()).unwrap_or_default();
+                server.request(method, path, body, limit).map(Reply::new)
+            },
+            || {
+                let mut ledger = Memory::default();
+                let submit = |ledger: &mut Memory| {
+                    deposit(
+                        Access {
+                            token: "mock",
+                            origin: "https://zenodo.org",
+                        },
+                        "77",
+                        &work(1),
+                        &fixture(b"pdf"),
+                        &fixture(b"zip"),
+                        ledger,
+                        &|_| Ok(()),
+                    )
+                };
+                assert!(submit(&mut ledger).is_err(), "{fault}");
+                let job = ledger.0.as_ref().unwrap();
+                match fault {
+                    "changed" | "put_504" => {
+                        assert_eq!(job["phase"], "uncertain");
+                        assert_eq!(
+                            job["steps"]["put_pdf"]["request_sha256"],
+                            digest(&json!([
+                                "PUT",
+                                "/42/draft/files/paper.pdf/content",
+                                sha(b"pdf")
+                            ]))
+                        );
+                        assert!(matches!(submit(&mut ledger), Err(Error::Uncertain(_))));
+                        assert_eq!(writes.get(), if fault == "changed" { 2 } else { 3 });
+                    }
+                    "draft" => {
+                        assert_eq!(job["phase"], "prepared");
+                        assert_eq!(writes.get(), 6);
+                    }
+                    _ => {
+                        assert_eq!(job["phase"], "prepared");
+                        assert!(job["steps"].get("put_pdf").is_none());
+                        assert_eq!(writes.get(), 2);
+                        assert_eq!(submit(&mut ledger).unwrap(), "10.5281/zenodo.42");
+                        assert_eq!(writes.get(), 7);
+                    }
+                }
+            },
+        );
+    }
 }
 
 #[test]
@@ -631,6 +910,12 @@ fn blocking_deposit_recovers_only_original_record_for_same_platform() {
     let observed = calls.clone();
     with_mock_http(
         move |req, limit| {
+            if req.url().host_str() == Some("cdn.unidrop.io") {
+                assert_eq!(req.method(), "GET");
+                assert!(!req.headers().contains_key("authorization"));
+                assert!(!req.headers().contains_key("x-api-key"));
+                return Ok(fixture_bytes(req.url().as_str()));
+            }
             let method = req.method().as_str();
             let path = req
                 .url()
@@ -665,8 +950,8 @@ fn blocking_deposit_recovers_only_original_record_for_same_platform() {
                     },
                     uploader,
                     &w,
-                    b"pdf",
-                    b"zip",
+                    &fixture(b"pdf"),
+                    &fixture(b"zip"),
                     &mut ledger,
                     &|_| {
                         checks.set(checks.get() + 1);
@@ -701,8 +986,8 @@ fn account_and_original_owner_are_required_before_a_resumed_write() {
             run(
                 uploader,
                 &w,
-                b"pdf",
-                b"zip",
+                &fixture(b"pdf"),
+                &fixture(b"zip"),
                 &mut ledger,
                 &|_| Ok(()),
                 &mut h
@@ -818,6 +1103,11 @@ impl LostPublish {
         (server.0.writes, server.1)
     }
     pub(crate) fn send(&self, req: reqwest::blocking::Request, limit: usize) -> Result<Vec<u8>> {
+        if req.url().host_str() == Some("cdn.unidrop.io") {
+            assert_eq!(req.method(), "GET");
+            assert!(!req.headers().contains_key("authorization"));
+            return Ok(fixture_bytes(req.url().as_str()));
+        }
         let mut server = self.0.lock().unwrap();
         server.0.timeout = 7;
         let method = req.method().as_str();
@@ -954,7 +1244,15 @@ fn publisher_repair_is_limited_to_the_original_rejected_publication() {
                 Ok(())
             }
         };
-        let result = run("77", &input, b"pdf", b"zip", &mut l, &check, &mut h);
+        let result = run(
+            "77",
+            &input,
+            &fixture(b"pdf"),
+            &fixture(b"zip"),
+            &mut l,
+            &check,
+            &mut h,
+        );
         match case {
             "ok" | "lost" => {
                 if case == "lost" {

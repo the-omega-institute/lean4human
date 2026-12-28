@@ -2,7 +2,7 @@
 use super::*;
 use crate::repository_policy as rules;
 use axum::{
-    body::Bytes,
+    body::Body,
     extract::{Path, Query},
     response::{IntoResponse, Response},
 };
@@ -525,17 +525,17 @@ pub(crate) async fn read(
     load(&app, &id).await?.detail(&app, &who.actor).await
 }
 
-// verus-boundary c9c78744f75b56f306727c2401b5d93f609866fed0dd554080992fc5db28f24e Read the verified originals and emit a private no-store binary HTTP response.
+// verus-boundary 054f4bd98d47d122bc1d28f83872d3346113443ce6e4fdde8a7399ea5ad580de Read the verified originals and emit a private no-store binary HTTP response.
 async fn file(app: &App, h: &HeaderMap, id: &str, manuscript: bool) -> Result<Response> {
     reviewer(app, h, Method::GET).await?;
     let review = load(app, id).await?;
     let (r, _) = review.material(app).await?;
-    let (pdf_bytes, _, tex_bytes) =
+    let (pdf, _, tex_bytes) =
         solution_paper::review_files(app, &r.approval.work, &review.account).await?;
-    let (mime, body): (&str, Bytes) = if manuscript {
-        ("application/pdf", pdf_bytes)
+    let (mime, body): (&str, Body) = if manuscript {
+        ("application/pdf", pdf.review_body(app).await?)
     } else {
-        ("text/plain; charset=utf-8", tex_bytes)
+        ("text/plain; charset=utf-8", tex_bytes.into())
     };
     Ok((
         [

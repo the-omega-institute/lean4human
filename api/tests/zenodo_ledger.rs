@@ -19,8 +19,8 @@ async fn attempt(mut journal: Journal, w: Value, server: LostPublish) -> rdm::Re
                     },
                     "77",
                     &w,
-                    b"pdf",
-                    b"zip",
+                    &rdm::tests::fixture(b"pdf"),
+                    &rdm::tests::fixture(b"zip"),
                     &mut journal,
                     &|_| Ok(()),
                 )
