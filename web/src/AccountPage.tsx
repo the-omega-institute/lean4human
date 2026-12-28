@@ -12,7 +12,7 @@ import type { BrowserAccount } from './useBrowserAccount'
 
 import { messages, oauthSetupHref } from './messages'
 import { pageHref } from './locale'
-import { paperRecord, problemHref } from './problems'
+import { archiveProgress, paperRecord, problemHref } from './problems'
 import { PublicationHelp } from './PublicationHelp'
 import type { AccountPage, Locale } from './locale'
 
@@ -42,6 +42,7 @@ export function ZenodoSubmissionList({ locale, batches }: { locale: Locale; batc
             const root = ['lean4human/', 'lean4human-staging/'].some(owner => item.repository === owner + item.problem)
               ? 'https://github.com/' + item.repository : undefined
             const record = paperRecord(item.recordOrigin ?? 'https://zenodo.org', item.doi, item.state)
+            const issue = archiveProgress(item.state, item.executionStatus)
             return <li key={item.problem + ':' + item.commit}>
               <a className="account-proof-link" href={problemHref(locale, item.problem)}>
                 <strong><bdi>{item.title}</bdi></strong>
@@ -49,6 +50,7 @@ export function ZenodoSubmissionList({ locale, batches }: { locale: Locale; batc
               </a>
               <div className="account-contribution-links">
                 <p>{copy['zenodo-' + item.state]}</p>
+                {issue && <p>{copy['archive-' + issue]}</p>}
                 {root && <a href={root + '/releases/tag/solution-paper-' + item.commit} rel="noreferrer">
                   {copy.publicationRelease} <code>{item.commit.slice(0, 10)}</code>
                 </a>}

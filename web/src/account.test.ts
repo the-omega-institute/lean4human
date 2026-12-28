@@ -558,7 +558,9 @@ test('the owner can locate the right PR, revision, withdrawal and test archive w
   const item = { ...edition, repository, pull: 63, doi: '10.5072/zenodo.277',
     recordOrigin: 'https://sandbox.zenodo.org', reason: 'private-note' }
   const items = [item, { ...item, state: 'returned', commit: 'b'.repeat(40) },
-    { ...item, state: 'approved', commit: 'c'.repeat(40) }]
+    { ...item, state: 'approved', executionStatus: 'blocked', commit: 'c'.repeat(40) },
+    { ...item, state: 'publishing', executionStatus: 'duplicate', commit: 'd'.repeat(40) },
+    { ...item, state: 'uncertain', executionStatus: 'internal-debug-message', commit: 'e'.repeat(40) }]
   const batches = await readZenodoSubmissions('a', new AbortController().signal, async () =>
     Response.json({ batches: [{ ...submission, items }] }))
   for (const locale of ['zh', 'en']) {
@@ -568,7 +570,9 @@ test('the owner can locate the right PR, revision, withdrawal and test archive w
     assert.ok(html.includes('solution-paper-' + 'b'.repeat(40)))
     assert.match(html, /\/lean4human withdraw-doi/)
     assert.match(html, /#contact-email/)
-    assert.doesNotMatch(html, /doi\.org|private-note/)
+    assert.match(html, locale === 'zh' ? /归档受阻/ : /Archiving is blocked/)
+    assert.match(html, locale === 'zh' ? /已有记录/ : /existing record/)
+    assert.doesNotMatch(html, /doi\.org|private-note|internal-debug-message|<button/)
   }
 })
 

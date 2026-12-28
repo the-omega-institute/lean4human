@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { expectedSubjectHeader } from './account.ts'
 import type { Locale } from './locale'
-import { readProblem, reviewStates, validProblemId } from './problems.ts'
+import { archiveProgress, readProblem, reviewStates, validProblemId } from './problems.ts'
 
 const endpoint = '/api/v1/admin/publication-reviews'
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
@@ -10,6 +10,7 @@ const field = z.string().nullish()
 const summary = z.object({
   id: digest, problem: z.string().refine(validProblemId), title: z.string(), repository: z.string(), commit,
   status: z.enum(reviewStates), revision: z.int().nonnegative(), version: z.int().positive(),
+  executionStatus: field,
   previous: z.object({ id: digest, commit }).nullish(),
   claimedByMe: z.boolean(), leaseUntil: z.int().nullish(), reason: field, pullRequest: field,
   createdAt: z.int(), updatedAt: z.int(), doi: field,
@@ -134,7 +135,7 @@ export async function publicationOriginals(subject: string, review: Publication,
 }
 
 export type Originals = Awaited<ReturnType<typeof publicationOriginals>>
-export type PublicationAction = 'claim' | 'release' | 'approve' | 'return' | 'hold' | 'reject' | 'cancel'
+export type PublicationAction = 'claim' | 'release' | 'approve' | 'return' | 'hold' | 'reject' | 'cancel' | 'resume'
 type Decision = { action: PublicationAction; reason?: string; evidence?: string; rightsVerified?: boolean; pullRequest?: string }
 
 export function publicationActions(review: Publication): PublicationAction[] {
@@ -144,7 +145,12 @@ export function publicationActions(review: Publication): PublicationAction[] {
       if (!review.leaseUntil || review.leaseUntil <= Date.now()) return ['claim']
       return review.claimedByMe ? ['release', 'approve', 'return', 'hold', 'reject'] : []
     case 'returned': return ['return']
-    case 'approved': case 'publishing': return ['cancel']
+    case 'approved': case 'publishing': case 'uncertain': {
+      const actions: PublicationAction[] = review.status === 'uncertain' ? [] : ['cancel']
+      const progress = archiveProgress(review.status, review.executionStatus)
+      if (progress && progress !== 'reconciling') actions.unshift('resume')
+      return actions
+    }
     default: return []
   }
 }
@@ -173,7 +179,7 @@ export async function decidePublication(
     body.evidence = input.evidence.trim()
     body.rightsVerified = true
     body.expectedRightsDigest = authorizationDigest(review)
-  } else if (action !== 'claim' && action !== 'release') {
+  } else if (action !== 'claim' && action !== 'release' && action !== 'resume') {
     if (!input.reason?.trim() || input.reason.length > 2000) throw new Error('incomplete')
     body.reason = input.reason.trim()
     if (action === 'return' && (input.pullRequest || review.status === 'returned')) {

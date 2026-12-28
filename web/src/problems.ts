@@ -641,6 +641,13 @@ export const reviewStates = ['pending', 'claimed', 'needs_evidence', 'returned',
   'publishing', 'verified', 'revoked', 'superseded', 'uncertain'] as const
 const publicReviewState = z.enum(['files_only', ...reviewStates])
 
+// Report only known execution states of the original, still-active archive job.
+export function archiveProgress(state: string, executionStatus?: string | null) {
+  if (state !== 'approved' && state !== 'publishing' && state !== 'uncertain') return
+  if (executionStatus === 'blocked' || executionStatus === 'duplicate' ||
+      executionStatus === 'uncertain' || executionStatus === 'checking' || executionStatus === 'reconciling') return executionStatus
+}
+
 export function paperRecord(origin: unknown, doi: unknown, reviewStatus?: unknown) {
   // Historical archive receipts can predate review. Never carry a DOI across an explicit new review.
   if (reviewStatus != null && reviewStatus !== 'verified') return

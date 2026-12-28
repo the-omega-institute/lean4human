@@ -117,6 +117,7 @@ const zenodoItem = z.object({
   commit: z.string().regex(/^[0-9a-f]{40}$/),
   title: z.string(),
   state: z.enum([...reviewStates, 'files_only', 'blocked', 'duplicate', 'checking']),
+  executionStatus: z.string().nullish(),
   doi: z.string().regex(/^10\.(5281|5072)\/zenodo\.[1-9]\d{0,19}$/).optional().catch(undefined),
   recordOrigin: z.string().nullish(),
   repository: z.string().nullish(),

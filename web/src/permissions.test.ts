@@ -255,7 +255,61 @@ test('the review screen links immutable originals, previous edition and the sour
     const approved = render({ status: 'approved', doi: '10.5281/zenodo.1' })
     assert.match(approved, locale === 'zh' ? /待归档/ : /awaiting archiving/)
     assert.doesNotMatch(approved, /zenodo\.1|\/edit\//)
+    const resume = locale === 'zh' ? '核对并恢复原请求' : 'Check and resume original request'
+    assert.ok(!approved.includes(resume))
+    const uncertain = render({ status: 'uncertain', executionStatus: 'checking' })
+    assert.ok(uncertain.includes(resume))
+    assert.doesNotMatch(uncertain, /<textarea|disabled=""[^>]*>(核对并恢复原请求|Check and resume original request)/)
+    assert.match(uncertain, locale === 'zh' ? /不会重发/ : /will not be sent again/)
+    const blocked = render({ status: 'approved', executionStatus: 'blocked' })
+    assert.ok(blocked.includes(resume))
+    assert.match(blocked, locale === 'zh' ? /归档受阻/ : /Archiving is blocked/)
+    assert.doesNotMatch(blocked, /disabled=""[^>]*>(核对并恢复原请求|Check and resume original request)/)
+    const reconciling = render({ status: 'uncertain', executionStatus: 'reconciling' })
+    assert.match(reconciling, locale === 'zh' ? /正在核对原请求/ : /Checking the original request/)
+    assert.ok(!reconciling.includes(resume))
+    assert.ok(!render({ status: 'verified', executionStatus: 'blocked' }).includes(resume))
   }
+})
+
+test('resume checks the original archive request only for recoverable work and never retries an unknown write', async () => {
+  const { publicationActions, publicationDetail, publicationQueue, decidePublication } = await import('./publicationReview.ts')
+  const sample = await publication()
+  for (const status of ['approved', 'publishing', 'uncertain', 'pending', 'returned', 'rejected', 'verified', 'revoked']) {
+    for (const executionStatus of [null, undefined, 'blocked', 'duplicate', 'checking', 'uncertain', 'queued', 'publishing', 'reconciling']) {
+      const row = { ...sample, status, executionStatus }
+      const review = await publicationDetail(subject, row.id, signal, async () => Response.json(row))
+      const expected = ['approved', 'publishing', 'uncertain'].includes(status)
+        && ['blocked', 'duplicate', 'checking', 'uncertain'].includes(executionStatus)
+      assert.equal(publicationActions(review).includes('resume'), expected, status + '/' + executionStatus)
+    }
+  }
+  const row = { ...sample, status: 'uncertain', executionStatus: 'checking' }
+  const queue = await publicationQueue(subject, new URLSearchParams(), signal, async () =>
+    Response.json({ subject, items: [row], nextCursor: null }))
+  assert.equal(queue.items[0].executionStatus, 'checking')
+  const action = { action: 'resume', reason: 'do not transmit', rightsVerified: true, evidence: 'do not transmit' }
+  let writes = 0
+  const send = (review: typeof row, fail: boolean) => decidePublication(subject, review, action, signal, undefined, undefined,
+    async (url, init) => {
+      writes++
+      assert.equal(url, publicationPath + '/' + sample.id)
+      assert.equal(init?.method, 'POST')
+      const { requestId, ...body } = JSON.parse(String(init?.body))
+      assert.deepEqual(body, { action: 'resume', revision: 4 })
+      if (fail) throw new Error('unknown request outcome')
+      return Response.json({ ...row, revision: 5, executionStatus: 'reconciling', receipt: {
+        action: 'resume', revision: 5, requestId, at: 4, actor: 'browser:' + subject,
+      } })
+    })
+  await assert.rejects(send({ ...row, status: 'verified' }, false), /stale/)
+  assert.equal(writes, 0)
+  await assert.rejects(send(row, true), /unknown request outcome/)
+  assert.equal(writes, 1)
+  const recovered = await send({ ...row, status: 'approved', executionStatus: 'blocked' }, false)
+  assert.equal(recovered.receipt.action, 'resume')
+  assert.equal(publicationActions(recovered).includes('resume'), false)
+  assert.equal(writes, 2)
 })
 
 test('reviewer notes survive a same-account recheck only for the exact edition and decision revision', async t => {

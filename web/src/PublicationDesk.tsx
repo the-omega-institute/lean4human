@@ -5,7 +5,7 @@ import { messages } from './messages'
 import enPapers from './messages/en/papers.json'
 import zhPapers from './messages/zh/papers.json'
 import { PaperPdf } from './PaperPdf'
-import { paperRecord, problemHref, reviewStates } from './problems'
+import { archiveProgress, paperRecord, problemHref, reviewStates } from './problems'
 import {
   authorizationDigest, decidePublication, mayApprove, publicationActions, publicationDetail, publicationOriginals, publicationQueue, releaseLinks,
   topicPullRequest, type Originals, type Publication, type PublicationAction, type PublicationPage, type SavedPublication,
@@ -117,19 +117,23 @@ function Queue({ locale, query, page }: Pick<Props, 'locale' | 'query'> & { page
   const labels = messages(locale, 'account')
   return <>
     {!page.items.length && <p role="status">{t.deskEmpty}</p>}
-    <ol className="admin-round-list">{page.items.map(row => <li key={row.id}>
-      <a className="publication-row" href={deskHref(locale, query, row.id)}>
-        <span>
-          <strong><bdi>{row.title}</bdi></strong>
-          <span className="admin-round-meta">{row.problem} · <code>{row.commit.slice(0, 12)}</code></span>
-        </span>
-        <span>
-          {labels['zenodo-' + row.status]} · {row.previous || row.version > 1 ? t.deskRevision : t.deskFirst}
-          <span className="admin-round-meta">{time(locale, row.updatedAt)}</span>
-        </span>
-        <ArrowRight size={16} aria-hidden="true" />
-      </a>
-    </li>)}</ol>
+    <ol className="admin-round-list">{page.items.map(row => {
+      const issue = archiveProgress(row.status, row.executionStatus)
+      return <li key={row.id}>
+        <a className="publication-row" href={deskHref(locale, query, row.id)}>
+          <span>
+            <strong><bdi>{row.title}</bdi></strong>
+            <span className="admin-round-meta">{row.problem} · <code>{row.commit.slice(0, 12)}</code></span>
+          </span>
+          <span>
+            {labels['zenodo-' + row.status]} · {row.previous || row.version > 1 ? t.deskRevision : t.deskFirst}
+            {issue && <span className="admin-round-meta">{labels['archive-' + issue]}</span>}
+            <span className="admin-round-meta">{time(locale, row.updatedAt)}</span>
+          </span>
+          <ArrowRight size={16} aria-hidden="true" />
+        </a>
+      </li>
+    })}</ol>
     <nav className="admin-page-links" aria-label={t.deskQueue}>
       {query.get('before') && <a href={deskHref(locale, query, undefined, null)}>{t.firstPage}</a>}
       {page.nextCursor && <a href={deskHref(locale, query, undefined, page.nextCursor)}>{t.nextPage}</a>}
@@ -146,6 +150,7 @@ export function PublicationEdition(props: EditionProps) {
   const [failed, setFailed] = useState(false)
   const [page, setPage] = useState(1)
   const links = releaseLinks(review)
+  const issue = archiveProgress(review.status, review.executionStatus)
   const action = publicationActions(review)
   const archived = paperRecord(review.repository.startsWith('lean4human-staging/') ? 'https://sandbox.zenodo.org' : 'https://zenodo.org',
     review.doi, review.status)
@@ -176,6 +181,7 @@ export function PublicationEdition(props: EditionProps) {
         <a href={links.release} target="_blank" rel="noreferrer"><code>{review.commit}</code></a>
       </div>
       {review.reason && <p className="publication-reason"><bdi>{review.reason}</bdi></p>}
+      {issue && <p className="publication-reason">{labels['archive-' + issue]}</p>}
     </header>
     <div className="publication-columns">
       <section>
@@ -335,10 +341,11 @@ function Decision(props: EditionProps & { files?: Originals; preview?: File }) {
     <p>{t.deskLimits}</p>
     {review.status === 'claimed' && review.leaseUntil && <p>{t.deskUntil} {time(locale, review.leaseUntil)}</p>}
     {actions.includes('claim') && <p>{t.deskClaim}</p>}
+    {actions.includes('resume') && <p>{t.deskResume}</p>}
     {actions.includes('cancel') && <p>{t.deskCancel}</p>}
     <fieldset disabled={busy}>
-      {actions.length > 0 && !actions.includes('claim') && <>
-        <label>{t.deskNote}
+      {actions.some(action => action !== 'claim' && action !== 'resume') && <>
+        <label>{actions.includes('cancel') ? t.deskCancelReason : t.deskNote}
           <textarea value={note} rows={5} maxLength={2000} placeholder={t.deskExample}
             onChange={e => onDraft({ subject, id, commit, revision, note: e.target.value, pull })} />
         </label>
@@ -359,7 +366,7 @@ function Decision(props: EditionProps & { files?: Originals; preview?: File }) {
         {actions.map(action => <button type="button" key={action}
           className={action === 'approve' || action === 'claim' ? 'primary-button' : 'secondary-button'}
           disabled={(action === 'approve' && (!ready || !rights || !!pull.trim()))
-            || (action !== 'claim' && action !== 'release' && !note.trim())
+            || (action !== 'claim' && action !== 'release' && action !== 'resume' && !note.trim())
             || (action === 'return' && review.status === 'returned' && !pull.trim())}
           onClick={() => void decide(action)}>
           {review.status === 'returned' ? t.deskLinkPr : t['desk_' + action]}
