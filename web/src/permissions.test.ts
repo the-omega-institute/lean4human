@@ -32,9 +32,9 @@ async function publication() {
   return {
     id: '1'.repeat(64), problem: topic, title: 'A proof', repository, commit, status: 'claimed', revision: 4, version: 2,
     claimedByMe: true, leaseUntil: Date.now() + 1_800_000, reason: null, pullRequest: null,
-    createdAt: 1, updatedAt: 2, doi: null, history: [], rightsReady: true, rightsSource: 'consent',
+    createdAt: 1, updatedAt: 2, doi: null, history: [], rightsReady: true, rightsSource: 'standing',
     pdfUrl: download + '/paper.pdf', sourceUrl: download + '/source.zip',
-    texUrl: root + '/blob/' + commit + '/paper/note.tex', evidence: 'receipt 42',
+    texUrl: root + '/blob/' + commit + '/paper/note.tex', evidence: 'd'.repeat(64),
     previous: { id: '0'.repeat(64), commit: 'e'.repeat(40) },
     work: {
       problem: topic, repository, commit, pdf, source: { sha256: 'b'.repeat(64), bytes: 1234 },
@@ -121,7 +121,7 @@ test('approval checks both pinned files, frozen target and first solution before
     assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
     const { requestId, ...body } = JSON.parse(String(init?.body))
     assert.match(requestId, /^[a-f0-9-]{36}$/)
-    assert.deepEqual(body, { revision: 4, ...decision })
+    assert.deepEqual(body, { revision: 4, ...decision, expectedRightsDigest: sample.evidence })
     return Response.json({ ...sample, revision: 5, status: 'approved', claimedByMe: false,
       receipt: { ...decision, requestId, revision: 5, at: 3, actor: 'browser:' + subject } })
   }
@@ -130,12 +130,24 @@ test('approval checks both pinned files, frozen target and first solution before
     await assert.rejects(decidePublication(subject, review, invalid, signal, files, files.pdf, write))
   }
   await assert.rejects(decidePublication(subject, review, decision, signal, undefined, undefined, write))
+  for (const evidence of [null, undefined, '', 'authorization', 'D'.repeat(64), 'd'.repeat(63), sample.evidence + '\n']) {
+    const unbound = { ...review, evidence }
+    assert.equal(mayApprove(unbound, files, files.pdf), false)
+    await assert.rejects(decidePublication(subject, unbound, decision, signal, files, files.pdf, write), /incomplete/)
+  }
   assert.equal(sent, 0)
   const approved = await decidePublication(subject, review, decision, signal, files, files.pdf, write)
   assert.equal(sent, 1)
   assert.equal(approved.status, 'approved')
   assert.equal(approved.doi, null)
   assert.equal(approved.receipt.action, 'approve')
+  let staleCalls = 0
+  await assert.rejects(decidePublication(subject, review, decision, signal, files, files.pdf, async (_url, init) => {
+    staleCalls++
+    assert.equal(JSON.parse(String(init?.body)).expectedRightsDigest, sample.evidence)
+    return Response.json({ error: 'publication_review_changed' }, { status: 409 })
+  }), /stale/)
+  assert.equal(staleCalls, 1)
   await assert.rejects(decidePublication(subject, review, decision, signal, files, files.pdf,
     async () => Response.json({ ...sample, revision: 5, status: 'approved',
       receipt: { ...decision, requestId: crypto.randomUUID(), revision: 5, at: 3, actor: 'browser:' + subject } })))
@@ -178,6 +190,7 @@ test('revision handoff can return with page references before editing, then link
       assert.equal(body.action, action)
       assert.equal(body.reason, reason)
       assert.equal(body.rightsVerified, undefined)
+      assert.equal(body.expectedRightsDigest, undefined)
       return Response.json({ ...sample, status, reason, revision: 5, claimedByMe: false,
         receipt: { ...body, revision: 5, at: 3, actor: 'browser:' + subject } })
     })
@@ -229,6 +242,7 @@ test('the review screen links immutable originals, previous edition and the sour
       root + '/pull/7', root + '/commit/' + row.work.proof_sha]) assert.ok(html.includes(source), source)
     assert.match(html, /A\. Writer/)
     assert.doesNotMatch(html, /\/edit\//)
+    assert.match(render({ evidence: 'unverified' }), locale === 'zh' ? /授权依据不完整/ : /Authorization is incomplete/)
     const personal = render({ submitterRef: 'abcde1234567', work: { ...row.work, github_pull: undefined, github_submitter: undefined } })
     assert.match(personal, /abcde1234567/)
     assert.doesNotMatch(personal, /\/pull\/7/)

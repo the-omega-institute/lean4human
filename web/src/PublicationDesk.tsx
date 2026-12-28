@@ -7,7 +7,7 @@ import zhPapers from './messages/zh/papers.json'
 import { PaperPdf } from './PaperPdf'
 import { paperRecord, problemHref, reviewStates } from './problems'
 import {
-  decidePublication, mayApprove, publicationActions, publicationDetail, publicationOriginals, publicationQueue, releaseLinks,
+  authorizationDigest, decidePublication, mayApprove, publicationActions, publicationDetail, publicationOriginals, publicationQueue, releaseLinks,
   topicPullRequest, type Originals, type Publication, type PublicationAction, type PublicationPage, type SavedPublication,
 } from './publicationReview'
 import './paperReading.css'
@@ -276,7 +276,7 @@ function Evidence({ locale, review, files }: EditionProps & { files?: Originals 
       </li>) ?? t.unknown}</ol></dd>
       <dt>{t.deskAi}</dt><dd>{work.authorship?.ai_use ?? t.unknown}</dd>
       <dt>{t.deskLicense}</dt><dd>{work.license ?? t.unknown}</dd>
-      <dt>{t.deskRights}</dt><dd>{review.rightsReady ? t.deskReady : t.deskInactive} · {t['deskSource_' + review.rightsSource] ?? t.unknown}
+      <dt>{t.deskRights}</dt><dd>{authorizationDigest(review) ? t.deskReady : t.deskInactive} · {t['deskSource_' + review.rightsSource] ?? t.unknown}
         {review.consentRevision != null && <> · r{review.consentRevision}</>}</dd>
       <dt>{t.deskApplication}</dt><dd>{review.evidence ?? t.unknown}</dd>
     </dl>
@@ -351,7 +351,7 @@ function Decision(props: EditionProps & { files?: Originals; preview?: File }) {
             <input type="checkbox" checked={rights} disabled={!ready} onChange={e => setRights(e.target.checked)} />
             {t.deskAttest}
           </label>
-          {!ready && <p>{review.rightsReady ? t.deskReadFirst : t.deskMissing}</p>}
+          {!ready && <p>{authorizationDigest(review) ? t.deskReadFirst : t.deskMissing}</p>}
           <p>{t.deskSeparate}</p>
         </>}
       </>}

@@ -67,7 +67,7 @@
   "deskMismatch": "Could not read or match the originals and proof. Approval is disabled. Refresh after checking the release.",
   "deskExpired": "This claim expired. Refresh to check availability.",
   "deskUnconfirmed": "The decision is unconfirmed. Refresh and check the history before sending another decision.",
-  "stale": "The review or edition changed. Refresh and check the latest files.",
+  "stale": "The review, edition or authorization changed. Refresh and recheck the files and permissions.",
   "incomplete": "Check the files, permissions and decision notes.",
   "invalidPull": "Use a pull request URL from this problem repository.",
   "research": "Research dispatch",

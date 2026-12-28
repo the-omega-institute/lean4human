@@ -149,11 +149,15 @@ export function publicationActions(review: Publication): PublicationAction[] {
   }
 }
 
+export function authorizationDigest(review: Publication) {
+  return review.rightsReady ? digest.safeParse(review.evidence).data : undefined
+}
+
 export function mayApprove(review: Publication, files?: Originals, preview?: File) {
   const { authors, authorship, license } = review.work
-  return publicationActions(review).includes('approve') && review.rightsReady &&
+  return publicationActions(review).includes('approve') && Boolean(authorizationDigest(review)) &&
     Boolean(authors?.length && authorship?.contributions?.length === authors.length && authorship.ai_use?.trim()
-      && authorship.contributions.every(value => value.trim()) && license?.trim() && review.evidence?.trim()) &&
+      && authorship.contributions.every(value => value.trim()) && license?.trim()) &&
     Boolean(files && files.pdf === preview && files.id === review.id && files.commit === review.commit && files.revision === review.revision)
 }
 
@@ -162,12 +166,13 @@ export async function decidePublication(
 ) {
   const { action } = input
   if (!publicationActions(review).includes(action)) throw new Error('stale')
-  const body: Decision = { action }
+  const body: Decision & { expectedRightsDigest?: string } = { action }
   if (action === 'approve') {
     if (!mayApprove(review, files, preview) || !input.rightsVerified || !input.evidence?.trim() || input.evidence.length > 2000)
       throw new Error('incomplete')
     body.evidence = input.evidence.trim()
     body.rightsVerified = true
+    body.expectedRightsDigest = authorizationDigest(review)
   } else if (action !== 'claim' && action !== 'release') {
     if (!input.reason?.trim() || input.reason.length > 2000) throw new Error('incomplete')
     body.reason = input.reason.trim()
