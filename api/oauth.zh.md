@@ -109,6 +109,10 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 
 如需刷新单题，当前组织管理员使用本人的 NyxID 连接，携带签名代理断言和 `account:read` 委托。向 `POST /api/v1/admin/problems/{problemId}/solution-paper/refresh` 发送 JSON，顶层仅传必需的 [agentDisclosure](../docs/PRD-agent-disclosure.zh.md)。服务端自行确定题仓和版本。保存成功后返回 200 和链接元数据。题目变更或已有更新版本时可能返回 409，先回读当前版本再决定是否重试。上游服务不可用时返回 503。刷新不触发投稿，也不批量更新其他题。
 
+签名回调处理公开稿件时，先按清单核实 PDF 和 ZIP。接收端边读边算 SHA-256 和 MD5，用匿名临时文件检查页树和源码，再向本站绑定的 chrono-cdn 以只创建方式写入 `solution-papers/<sha256>.pdf` 和 `.zip`。冷启动时重新核对 GitHub 版本与清单，命中对象则回读并核验，内容冲突时停止。两份原件核验成功后记录 `solution_files_ready`，该事件不代表已取得 DOI。
+
+发布前复核授权。服务匿名读取同站 CDN 对象（`archive_source`），以定长请求向 Zenodo 传输（`archive_upload`），每次最多读取 8 KiB，在发出最后一块前核对长度、文件结尾和 SHA-256。若写入超时或收到 504，保留原操作标识，按账本回读原草稿或记录。恢复服务版本时也保留账本和已确认的对象，禁止重放结果不明的写入。
+
 ## 平台向 Zenodo 直发联署稿
 
 投稿人只需在原题仓提交一次含证明与 `paper/note.tex` 的 GitHub PR。选题技能可选。提交后可以退出，无需注册 Lean4Human、调用 NyxID、登录 Zenodo 或等待回调。补稿沿用原仓权限。

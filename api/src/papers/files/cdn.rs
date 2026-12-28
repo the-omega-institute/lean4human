@@ -3,6 +3,8 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use md5::{Digest, Md5};
+use std::future::Future;
+use tokio_util::io::ReaderStream;
 
 pub(in crate::papers) struct Storage {
     key: reqwest::header::HeaderValue,
@@ -22,7 +24,122 @@ struct Binding {
 const ENDPOINT: &str = "https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/api/v1/projects/apps/apps/lean4human/addons/object_storage";
 const INVALID_BINDING: &str = "paper_pdf_cdn_config";
 
+struct Object<'a> {
+    path: &'a str,
+    size: usize,
+    checksum: &'a str,
+    sha: &'a str,
+}
+
+// verus-boundary 6cc90e47d302abf0cad7234badeca21457459b845511d2e6e881a1afe1c1e61e Encode the two fixed Release extensions under the solution namespace after workflow::sha256 validation.
+fn solution_path(sha: &str, pdf: bool) -> Result<String> {
+    if !sha256(sha) {
+        return Err(INVALID);
+    }
+    let extension = if pdf { "pdf" } else { "zip" };
+    Ok(format!("solution-papers/{sha}.{extension}"))
+}
+
+// verus-boundary 6019f1f0865f92965d041a9d7389138bd8a00a9b1b59685607a12bce2a88aa97 Map the locally constructed suffix to the exact chrono-cd media type.
+fn media_type(path: &str) -> Result<&'static str> {
+    match path.rsplit_once('.') {
+        Some((_, "pdf")) => Ok("application/pdf"),
+        Some((_, "zip")) => Ok("application/zip"),
+        _ => Err(INVALID),
+    }
+}
+
+// verus-boundary 623c44be0844bcdaf4e5333a70aa9193f82799696783489830ee4ccf22c50fc5 Rewind the verified anonymous file, compare its descriptor and stream its bytes with bounded Tokio reads.
+async fn solution_body(file: std::fs::File, size: usize) -> Result<reqwest::Body> {
+    use tokio::io::AsyncSeekExt;
+    const CHUNK: usize = 64 * 1024;
+    let mut file = tokio::fs::File::from_std(file);
+    if file.metadata().await.map_err(|_| UNAVAILABLE)?.len() != size as u64 {
+        return Err(CONFLICT);
+    }
+    file.rewind().await.map_err(|_| UNAVAILABLE)?;
+    file.set_max_buf_size(CHUNK);
+    Ok(reqwest::Body::wrap_stream(ReaderStream::with_capacity(
+        file, CHUNK,
+    )))
+}
+
+impl super::Storage {
+    // verus-boundary 5adbed9b1b93be5531ece7db84b5c785cd8f4c7152fd84c7d550110520f55059 Join the checked solution key to the configured site-specific public base only.
+    pub(crate) fn solution_url(&self, sha: &str, pdf: bool) -> Result<String> {
+        let storage = self.cdn.as_ref().ok_or(UNAVAILABLE)?;
+        Ok(format!("{}{}", storage.base_url, solution_path(sha, pdf)?))
+    }
+
+    // This confirms metadata only. The callback still checks SHA-256 and the PDF or ZIP structure.
+    // verus-boundary e000ae79ab5e4ddfa40a2778b447d95ce5878a31ae9041b4424e42cd4279236e Look up this site's exact immutable object without mutating its bucket.
+    pub(crate) async fn solution_exists(
+        &self,
+        http: &reqwest::Client,
+        sha: &str,
+        pdf: bool,
+        size: usize,
+    ) -> Result<bool> {
+        let storage = self.cdn.as_ref().ok_or(UNAVAILABLE)?;
+        let path = solution_path(sha, pdf)?;
+        storage
+            .reconcile(http, &path, size, reqwest::RequestBuilder::send)
+            .await
+    }
+
+    // verus-boundary 8cdec278ca3313975088b64975936cd610b757ae732bc284ab173c1adec48e32 Forward the prevalidated file and descriptors through the site's create-only signed upload protocol.
+    pub(crate) async fn store_solution(
+        &self,
+        http: &reqwest::Client,
+        sha: &str,
+        pdf: bool,
+        size: usize,
+        checksum: &str,
+        file: std::fs::File,
+    ) -> Result<()> {
+        let storage = self.cdn.as_ref().ok_or(UNAVAILABLE)?;
+        let path = solution_path(sha, pdf)?;
+        let body = solution_body(file, size).await?;
+        storage
+            .transfer(
+                http,
+                Object {
+                    path: &path,
+                    size,
+                    checksum,
+                    sha,
+                },
+                Some(body),
+                None,
+                reqwest::RequestBuilder::send,
+            )
+            .await
+    }
+}
+
 impl Storage {
+    // verus-boundary 8ffbc23a24eb354af82df5135265bb9ff5ab89d85c8ae39fafdf7f6d31927f45 Decode the exact object listing through confirmed_url before a verified read.
+    async fn reconcile<F: Future<Output = reqwest::Result<reqwest::Response>>>(
+        &self,
+        http: &reqwest::Client,
+        path: &str,
+        size: usize,
+        send: impl Fn(reqwest::RequestBuilder) -> F,
+    ) -> Result<bool> {
+        let data = self.objects(http, path, &send).await?;
+        let Some(item) = listed(&data, path)? else {
+            return Ok(false);
+        };
+        let md5 = item["md5"].as_str().ok_or(CONFLICT)?;
+        if STANDARD.decode(md5).map_err(|_| CONFLICT)?.len() != 16 {
+            return Err(CONFLICT);
+        }
+        confirmed_url(&data, &self.base_url, path, size, md5)?;
+        // The original writer reports usage. chrono-cd periodically recounts
+        // the bucket if the writer lost its receipt. Readers never update it.
+        Ok(true)
+    }
+
     // verus-boundary dc0af7a489f7d95fa3bab7033fc885da24e42723abb8a106f2c40e48bbf0db43 Parses the secret, checks the site binding via pdf_organization and builds a sensitive header.
     pub(super) fn new(env: &Settings) -> std::result::Result<Self, &'static str> {
         let binding: Binding =
@@ -64,7 +181,7 @@ impl Storage {
             .header("X-API-Key", self.key.clone())
     }
 
-    // verus-boundary 114cf6e21467718e22a68f357d70c4e52a4a5a86cdc949c4adf8f724b8fe6721 Reconciles the signed upload with the bound storage URL and reports usage.
+    // verus-boundary 6a248c32f6293f2642f8200641cf2a75f2e01176c1221536e4073673f2fc7642 Bind the author preview's content and ownership collection to the ordinary CDN protocol.
     pub(super) async fn write(
         &self,
         http: &reqwest::Client,
@@ -76,90 +193,203 @@ impl Storage {
         let path = format!("papers/{sha}.pdf");
         let size = bytes.len();
         let checksum = STANDARD.encode(Md5::digest(&bytes));
+        self.transfer(
+            http,
+            Object {
+                path: &path,
+                size,
+                checksum: &checksum,
+                sha,
+            },
+            first.then(|| bytes.clone().into()),
+            Some((ownership, &bytes)),
+            reqwest::RequestBuilder::send,
+        )
+        .await
+    }
+
+    // verus-boundary 4a67920f8dbfda9fd4a440a738394e6e3936c89a8605a839c967df3e394fd589 Request the app-scoped object listing by the exact content key.
+    async fn objects<F: Future<Output = reqwest::Result<reqwest::Response>>>(
+        &self,
+        http: &reqwest::Client,
+        path: &str,
+        send: &impl Fn(reqwest::RequestBuilder) -> F,
+    ) -> Result<Value> {
+        let reply = send(
+            self.call(http, Method::GET, "objects")
+                .query(&[("prefix", path)]),
+        )
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+        if reply.status() != StatusCode::OK {
+            return Err(UNAVAILABLE);
+        }
+        reply.json::<Value>().await.map_err(|_| UNAVAILABLE)
+    }
+
+    // verus-boundary 75537fbc0b583497e4007da191b775e1cfceca797c0adae49b489617bf346a5d Report ordinary uploads using the API's idempotent usage recount.
+    async fn complete<F: Future<Output = reqwest::Result<reqwest::Response>>>(
+        &self,
+        http: &reqwest::Client,
+        send: &impl Fn(reqwest::RequestBuilder) -> F,
+    ) -> Result<()> {
+        let reply = send(
+            self.call(http, Method::POST, "uploads/complete")
+                .json(&json!({})),
+        )
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+        if !reply.status().is_success() {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+
+    // verus-boundary fd9cb9d39916b80ef8a90c999ca69a8bc67eabbbe4b451b228715f5fec8cd9ae Execute the signed create and reconcile conflicts with the site-bound object and streamed digest before reporting usage.
+    async fn transfer<F: Future<Output = reqwest::Result<reqwest::Response>>>(
+        &self,
+        http: &reqwest::Client,
+        object: Object<'_>,
+        body: Option<reqwest::Body>,
+        preview: Option<(&Collection<Document>, &[u8])>,
+        send: impl Fn(reqwest::RequestBuilder) -> F,
+    ) -> Result<()> {
+        let Object {
+            path,
+            size,
+            checksum,
+            sha,
+        } = object;
         let mut created = false;
-        if first {
-            let reply=self.call(http,Method::POST,"uploads").json(&json!({"files":[{
-                "path":path,"content_type":"application/pdf","size":size,"md5":checksum,"cache_control":"public, max-age=60"
-            }]})).send().await.map_err(|_|UNAVAILABLE)?;
+        if let Some(body) = body {
+            let content_type = media_type(path)?;
+            let files = json!({"files":[{
+                "path":path, "content_type":content_type, "size":size,
+                "md5":checksum, "cache_control":"public, max-age=60"
+            }]});
+            let reply = send(self.call(http, Method::POST, "uploads").json(&files))
+                .await
+                .map_err(|_| UNAVAILABLE)?;
             if reply.status() != StatusCode::CONFLICT {
-                let data = reply
-                    .error_for_status()
-                    .map_err(|_| UNAVAILABLE)?
-                    .json::<Value>()
-                    .await
-                    .map_err(|_| UNAVAILABLE)?;
+                if !reply.status().is_success() {
+                    return Err(UNAVAILABLE);
+                }
+                let data = reply.json::<Value>().await.map_err(|_| UNAVAILABLE)?;
                 let link = &data["uploads"][0];
-                if link["path"] != path || link["method"] != "PUT" {
+                let headers = &link["headers"];
+                if link["path"] != path
+                    || link["method"] != "PUT"
+                    || headers["Content-Type"] != content_type
+                    || headers["Content-MD5"] != checksum
+                    || headers["Cache-Control"] != "public, max-age=60"
+                    || headers["x-goog-content-length-range"] != format!("0,{size}")
+                    || headers["x-goog-if-generation-match"] != "0"
+                {
                     return Err(UNAVAILABLE);
                 }
                 let url = link["url"]
                     .as_str()
-                    .filter(|s| s.starts_with("https://"))
+                    .and_then(|s| url::Url::parse(s).ok())
+                    .filter(|url| {
+                        url.scheme() == "https"
+                            && url.host_str() == Some("storage.googleapis.com")
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.port().is_none()
+                            && url.fragment().is_none()
+                            && url
+                                .path()
+                                .strip_prefix('/')
+                                .and_then(|p| p.split_once('/'))
+                                .is_some_and(|(bucket, key)| !bucket.is_empty() && key == path)
+                    })
                     .ok_or(UNAVAILABLE)?;
-                let mut put = http.put(url).timeout(Duration::from_secs(90));
-                for (name, value) in link["headers"].as_object().ok_or(UNAVAILABLE)? {
+                let mut put = http
+                    .put(url)
+                    .timeout(Duration::from_secs(90))
+                    .header("content-length", size);
+                for (name, value) in headers.as_object().ok_or(UNAVAILABLE)? {
+                    if !matches!(
+                        name.as_str(),
+                        "Content-Type"
+                            | "Content-MD5"
+                            | "Cache-Control"
+                            | "x-goog-content-length-range"
+                            | "x-goog-if-generation-match"
+                            | "x-goog-meta-chrono-cd-grant"
+                    ) {
+                        return Err(UNAVAILABLE);
+                    }
                     put = put.header(name, value.as_str().ok_or(UNAVAILABLE)?);
                 }
-                let put = put
-                    .body(bytes.clone())
-                    .send()
-                    .await
-                    .map_err(|_| UNAVAILABLE)?;
+                let put = send(put.body(body)).await.map_err(|_| UNAVAILABLE)?;
                 if put.status() != StatusCode::PRECONDITION_FAILED {
-                    put.error_for_status().map_err(|_| UNAVAILABLE)?;
+                    if !put.status().is_success() {
+                        return Err(UNAVAILABLE);
+                    }
                     // Persist ownership before the object list or usage report
                     // can fail. A recovered upload can then be withdrawn.
-                    ownership
-                        .update_one(
-                            doc! {"_id":format!("{}{path}",self.base_url)},
-                            doc! {"$set":{"owned":true}},
-                        )
-                        .await?;
+                    if let Some((ownership, _)) = preview {
+                        ownership
+                            .update_one(
+                                doc! {"_id":format!("{}{path}",self.base_url)},
+                                doc! {"$set":{"owned":true}},
+                            )
+                            .await?;
+                    }
                     created = true;
                 }
             }
         }
         // Retrying a transfer never issues a second PUT. Only a matching
         // object can finish a previously interrupted receipt.
-        let objects = self
-            .call(http, Method::GET, "objects")
-            .query(&[("prefix", &path)])
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|_| UNAVAILABLE)?
-            .json::<Value>()
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        let url = confirmed_url(&objects, &self.base_url, &path, size, &checksum)?;
+        let objects = self.objects(http, path, &send).await?;
+        let url = confirmed_url(&objects, &self.base_url, path, size, checksum)?;
         // A catalog object belongs to its existing publisher. Check its actual
         // content before sharing it and never claim ownership after a conflict.
-        if !created {
-            let mut remote = http
-                .get(url)
-                .timeout(Duration::from_secs(90))
-                .send()
+        if !created || preview.is_none() {
+            let mut remote = send(http.get(url).timeout(Duration::from_secs(90)))
                 .await
-                .and_then(reqwest::Response::error_for_status)
                 .map_err(|_| UNAVAILABLE)?;
+            let length = remote.content_length();
+            if !crate::repository_policy::archive_response(
+                remote.status().as_u16(),
+                remote
+                    .headers()
+                    .contains_key(reqwest::header::CONTENT_RANGE),
+                length.is_some(),
+                length.unwrap_or_default(),
+                size as u64,
+            ) {
+                return Err(CONFLICT);
+            }
             let mut offset = 0;
+            let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
             while let Some(chunk) = remote.chunk().await.map_err(|_| UNAVAILABLE)? {
-                let end = offset + chunk.len();
-                if bytes.get(offset..end) != Some(chunk.as_ref()) {
+                if !crate::repository_policy::body_fits(offset, chunk.len(), size) {
                     return Err(CONFLICT);
                 }
+                let end = offset + chunk.len();
+                if preview.is_some_and(|(_, bytes)| bytes.get(offset..end) != Some(chunk.as_ref()))
+                {
+                    return Err(CONFLICT);
+                }
+                digest.update(&chunk);
                 offset = end;
             }
-            if offset != size {
+            let actual: String = digest
+                .finish()
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if !crate::repository_policy::asset_integrity(offset, size, actual == sha) {
                 return Err(CONFLICT);
             }
         }
-        self.call(http, Method::POST, "uploads/complete")
-            .json(&json!({}))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|_| UNAVAILABLE)?;
+        if created || preview.is_some() {
+            self.complete(http, &send).await?;
+        }
         Ok(())
     }
 
@@ -179,16 +409,34 @@ impl Storage {
     }
 }
 
-// verus-boundary ed330213c729c79a7e96e855ab1890db66a4ccd827dfc0965981fd90856e82d3 Decodes the exact bound URL and checks remote metadata with pdf_object.
+// verus-boundary 5897a950183fed38257a2e7eb37b9d3761976efd6b45a23482d3889d09d04f35 Distinguish a well-formed empty list from a missing or malformed upstream response.
+fn listed<'a>(data: &'a Value, path: &str) -> Result<Option<&'a Value>> {
+    let items = data["objects"].as_array().ok_or(UNAVAILABLE)?;
+    if items.iter().any(|item| !item["path"].is_string()) {
+        return Err(UNAVAILABLE);
+    }
+    let mut matched = items.iter().filter(|v| v["path"] == path);
+    let item = matched.next();
+    if matched.next().is_some() || item.is_some_and(|s| s["unchecked"] == true) {
+        return Err(CONFLICT);
+    }
+    if item.is_none()
+        && data["next_page_token"]
+            .as_str()
+            .is_some_and(|p| !p.is_empty())
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(item)
+}
+
+// verus-boundary 6c73b9e670f049a952fb256ad990eacbdb588bda595f3f2b67a8dcc005eeb7ad Decodes the exact bound URL and checks remote metadata with pdf_object.
 fn confirmed_url(data: &Value, base: &str, path: &str, size: usize, md5: &str) -> Result<String> {
-    let item = data["objects"]
-        .as_array()
-        .and_then(|items| items.iter().find(|v| v["path"] == path))
-        .ok_or(UNAVAILABLE)?;
+    let item = listed(data, path)?.ok_or(UNAVAILABLE)?;
     if !policy::pdf_object(
         size as u64,
         item["size"].as_u64().ok_or(CONFLICT)?,
-        item["content_type"] == "application/pdf",
+        item["content_type"] == media_type(path)?,
         item["md5"] == md5,
     ) {
         return Err(CONFLICT);
@@ -205,6 +453,8 @@ mod tests {
     use super::*;
     const SITE: &str = "11111111-1111-4111-8111-111111111111";
     const FILES: &str = "22222222-2222-4222-8222-222222222222";
+    const SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const CHECKSUM: &str = "kAFQmDzST7DWlj99KOF/cg==";
 
     fn settings(site: &str, files: &str) -> Settings {
         Settings::from([
@@ -236,7 +486,12 @@ mod tests {
             ] {
                 let req = storage.call(&http, method.clone(), path).build().unwrap();
                 assert_eq!(req.method(), method);
-                assert_eq!(req.url().as_str(), format!("https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/api/v1/projects/apps/apps/lean4human/addons/object_storage/{path}?org_id={FILES}"));
+                assert_eq!(
+                    req.url().as_str(),
+                    format!(
+                        "https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/api/v1/projects/apps/apps/lean4human/addons/object_storage/{path}?org_id={FILES}"
+                    )
+                );
                 assert!(req.headers().contains_key("X-API-Key"));
             }
         }
@@ -287,6 +542,197 @@ mod tests {
         times.sort_unstable();
         println!("1000 file requests built, p95 {:?}", times[949]);
         assert!(times[949] < Duration::from_millis(1));
+    }
+    #[test]
+    fn solution_objects_require_the_bound_site_and_a_canonical_digest() {
+        let files = super::super::Storage::new(&settings(SITE, FILES)).unwrap();
+        for (pdf, ext) in [(true, "pdf"), (false, "zip")] {
+            assert_eq!(
+                files.solution_url(SHA, pdf).unwrap(),
+                format!(
+                    "https://cdn.unidrop.io/paper-stage/lean4human/solution-papers/{SHA}.{ext}"
+                )
+            );
+        }
+        for sha in [
+            format!("../{SHA}"),
+            SHA.to_uppercase(),
+            SHA[..63].to_owned(),
+        ] {
+            assert!(files.solution_url(&sha, true).is_err());
+        }
+        let mut local = settings(SITE, FILES);
+        local.insert("PAPER_PDF_STORAGE".into(), "local".into());
+        assert!(super::super::Storage::new(&local)
+            .unwrap()
+            .solution_url(SHA, false)
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn verified_file_is_rewound_and_read_in_bounded_chunks() {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        let block = [7u8; 8192];
+        for _ in 0..129 {
+            file.write_all(&block).unwrap();
+        }
+        let size = 129 * block.len();
+        assert!(solution_body(file.try_clone().unwrap(), size + 1)
+            .await
+            .is_err());
+        let body = solution_body(file, size).await.unwrap();
+        assert!(body.as_bytes().is_none());
+        let response: reqwest::Response = axum::http::Response::new(body).into();
+        let mut chunks = response.bytes_stream();
+        let mut count = 0;
+        let mut largest = 0;
+        while let Some(chunk) = chunks.try_next().await.unwrap() {
+            largest = largest.max(chunk.len());
+            count += chunk.len();
+            assert!(chunk.iter().all(|&b| b == 7));
+        }
+        assert_eq!(count, size);
+        assert!(largest <= 64 * 1024);
+        println!("CDN solution upload bytes={count} largest_chunk={largest}");
+    }
+
+    #[tokio::test]
+    async fn lookup_after_a_lost_receipt_never_writes_bucket_usage() {
+        let storage = Storage::new(&settings(SITE, FILES)).unwrap();
+        let http = reqwest::Client::new();
+        let path = format!("solution-papers/{SHA}.pdf");
+        let object = json!({"path":path,"content_type":"application/pdf","size":3,
+            "md5":CHECKSUM,"url":format!("https://cdn.unidrop.io/paper-stage/lean4human/{path}")});
+        for (listing, expected) in [
+            (json!({"objects":[]}), Some(false)),
+            (json!({"objects":[object]}), Some(true)),
+            (json!({"objects":[object,object]}), None),
+            (json!({"objects":[{"path":path,"unchecked":true}]}), None),
+            (json!({"objects":[],"next_page_token":"more"}), None),
+            (json!({}), None),
+        ] {
+            let result = storage
+                .reconcile(&http, &path, 3, |builder| {
+                    let r = builder.build().unwrap();
+                    assert_eq!(r.method(), Method::GET);
+                    assert!(r.url().path().ends_with("/objects"));
+                    std::future::ready(Ok(axum::http::Response::new(listing.to_string()).into()))
+                })
+                .await;
+            assert_eq!(result.ok(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn create_only_upload_recovers_conflicts_and_rejects_damaged_objects() {
+        use std::cell::RefCell;
+        for (sign, put, remote, completion, ok) in [
+            (200, 200, "abc", 202, true),
+            (200, 200, "abc", 504, false),
+            (409, 0, "abc", 0, true),
+            (200, 412, "abc", 0, true),
+            (200, 412, "abd", 0, false),
+            (200, 200, "ab", 0, false),
+            (409, 0, "abcd", 0, false),
+            (200, 504, "", 0, false),
+        ] {
+            let storage = Storage::new(&settings(SITE, FILES)).unwrap();
+            let http = reqwest::Client::new();
+            let path = format!("solution-papers/{SHA}.zip");
+            let url = format!("https://cdn.unidrop.io/paper-stage/lean4human/{path}");
+            let calls = RefCell::new(Vec::new());
+            let send = |builder: reqwest::RequestBuilder| {
+                let request = builder.build().unwrap();
+                let location = request.url();
+                let (status, body) = if location.path().ends_with("/uploads") {
+                    assert!(request.headers().contains_key("x-api-key"));
+                    let input: Value =
+                        serde_json::from_slice(request.body().unwrap().as_bytes().unwrap())
+                            .unwrap();
+                    let f = &input["files"][0];
+                    assert_eq!(f["path"], path);
+                    assert_eq!(f["content_type"], "application/zip");
+                    assert_eq!(f["size"], 3);
+                    assert_eq!(f["md5"], CHECKSUM);
+                    assert!(f.get("replace").is_none());
+                    calls.borrow_mut().push("sign");
+                    (sign, json!({"uploads":[{"path":path,"method":"PUT","url":format!("https://storage.googleapis.com/bucket/{path}"),
+                        "headers":{"Content-Type":"application/zip","Content-MD5":CHECKSUM,"x-goog-if-generation-match":"0",
+                        "Cache-Control":"public, max-age=60","x-goog-content-length-range":"0,3"}}]}).to_string())
+                } else if location.host_str() == Some("storage.googleapis.com") {
+                    assert_eq!(request.method(), Method::PUT);
+                    assert!(!request.headers().contains_key("x-api-key"));
+                    assert_eq!(request.headers()["content-length"], "3");
+                    assert_eq!(request.headers()["x-goog-if-generation-match"], "0");
+                    calls.borrow_mut().push("put");
+                    (put, String::new())
+                } else if location.path().ends_with("/objects") {
+                    assert!(location
+                        .query_pairs()
+                        .any(|(k, v)| k == "prefix" && v == path));
+                    calls.borrow_mut().push("list");
+                    (200, json!({"objects":[{"path":path,"size":3,"md5":CHECKSUM,"content_type":"application/zip","url":url}]}).to_string())
+                } else if location.as_str() == url {
+                    assert!(!request.headers().contains_key("x-api-key"));
+                    assert_eq!(request.method(), Method::GET);
+                    calls.borrow_mut().push("verify");
+                    (200, remote.to_owned())
+                } else {
+                    assert!(location.path().ends_with("/uploads/complete"));
+                    calls.borrow_mut().push("complete");
+                    (completion, "{}".to_owned())
+                };
+                std::future::ready(Ok(axum::http::Response::builder()
+                    .status(status)
+                    .body(body)
+                    .unwrap()
+                    .into()))
+            };
+            let result = storage
+                .transfer(
+                    &http,
+                    Object {
+                        path: &path,
+                        size: 3,
+                        checksum: CHECKSUM,
+                        sha: SHA,
+                    },
+                    Some("abc".into()),
+                    None,
+                    send,
+                )
+                .await;
+            assert_eq!(result.is_ok(), ok);
+            let mut expected = vec!["sign"];
+            if sign == 200 {
+                expected.push("put");
+            }
+            if put != 504 {
+                expected.extend(["list", "verify"]);
+            }
+            if completion != 0 {
+                expected.push("complete");
+            }
+            assert_eq!(calls.into_inner(), expected);
+        }
+    }
+
+    #[test]
+    fn solution_source_zip_requires_matching_object_and_site() {
+        let base = "https://cdn.unidrop.io/paper-stage/lean4human/";
+        let path =
+            "solution-papers/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.zip";
+        let url = format!("{base}{path}");
+        let mut data = json!({"objects":[{"path":path,"size":3,"md5":"kAFQmDzST7DWlj99KOF/cg==","content_type":"application/zip","url":url}]});
+        let check = |v: &Value| confirmed_url(v, base, path, 3, "kAFQmDzST7DWlj99KOF/cg==");
+        assert_eq!(check(&data).unwrap(), url);
+        data["objects"][0]["url"] =
+            json!(format!("https://cdn.unidrop.io/other/lean4human/{path}"));
+        assert!(check(&data).is_err());
+        data["objects"][0]["url"] = json!(url);
+        data["objects"][0]["content_type"] = json!("application/pdf");
+        assert!(check(&data).is_err());
     }
     #[test]
     fn incomplete_or_different_objects_do_not_finish_a_transfer() {
