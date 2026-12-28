@@ -7324,7 +7324,7 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
     );
     let mut app = Application::new(defaults(), &env).await.unwrap();
     let state = Arc::get_mut(&mut app).unwrap();
-    state.actions = &[&ACTION, &OTHER_ACTION];
+    state.actions = &[&ACTION, &OTHER_ACTION, &permissions::REVIEW_PUBLICATIONS];
     state.org_base = upstream.url.clone();
     state
         .identity
@@ -7608,6 +7608,56 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
         .await,
         json!({"revision":6,"allowed":false})
     );
+
+    // The same signed administrator can monitor papers but needs an explicit publication grant.
+    let queue = "/api/v1/admin/publication-reviews";
+    let missing_review = format!("{queue}/{}", "a".repeat(64));
+    let claim =
+        || json!({"revision":1,"action":"claim","requestId":uuid::Uuid::new_v4().to_string()});
+    let denied = async || {
+        expect(&app, M::GET, queue, &proxy(), Value::Null, 403).await;
+        expect(&app, M::GET, &missing_review, &proxy(), Value::Null, 403).await;
+        expect(&app, M::POST, &missing_review, &proxy(), claim(), 403).await;
+    };
+    let publication_grant = |revision, roles: Value| {
+        json!({
+            "organizationId":ORG,"subject":PERSON,"revision":revision,
+            "action":"paper.publication-review","agentRoles":roles
+        })
+    };
+    denied().await;
+    let granted = expect(
+        &app,
+        M::PUT,
+        browser_policy,
+        &admin,
+        publication_grant(6, json!(["admin"])),
+        200,
+    )
+    .await;
+    assert_eq!(granted["revision"], 7);
+    let inbox = expect(&app, M::GET, queue, &proxy(), Value::Null, 200).await;
+    assert_eq!(
+        inbox,
+        json!({"subject":PERSON,"items":[],"nextCursor":null})
+    );
+    let (status, headers, _) = call(&app, M::POST, &missing_review, proxy(), claim()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(headers.contains_key("x-agent-disclosure-id"));
+    *membership.lock().unwrap() = ("member", Value::Null);
+    denied().await;
+    *membership.lock().unwrap() = ("admin", Value::Null);
+    let revoked = expect(
+        &app,
+        M::PUT,
+        browser_policy,
+        &admin,
+        publication_grant(7, json!([])),
+        200,
+    )
+    .await;
+    assert_eq!(revoked["revision"], 8);
+    denied().await;
     app.store.db.drop().await.unwrap();
 }
 
