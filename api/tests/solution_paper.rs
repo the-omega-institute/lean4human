@@ -174,6 +174,7 @@ impl Fixture {
                 let runs = if self.run.is_null() { vec![] } else { vec![self.run.clone()] };
                 json!({"workflow_runs":runs}).to_string().into_bytes()
             }
+            "/issues/24/comments?per_page=100&page=1" => json!([{"user":{"id":456},"body":format!("/lean4human authorize-doi {LATER} {}","a".repeat(64))}]).to_string().into_bytes(),
             "" => self.repo.to_string().into_bytes(),
             p if p==format!("/commits/{MERGE}/pulls") => json!([{"number":24,"user":{"id":456},"head":{"sha":LATER},"base":{"ref":"main","repo":{"id":42}},"merge_commit_sha":MERGE,"merged_at":"2026-12-25T12:00:00Z"}]).to_string().into_bytes(),
             "/branches/main" => json!({"name":"main","protected":true,"commit":{"sha":self.main}}).to_string().into_bytes(),
@@ -657,6 +658,8 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
     use axum::routing::{get, post};
     let auth = MockServer::start(Router::new()
         .route("/keys",get(crate::auth::tests::jwks))
+        .route("/oauth/userinfo",get(||async{Json(json!({"sub":"receipt-reviewer"}))}))
+        .route("/api/v1/orgs/portal/authorization",get(||async{Json(json!({"id":"portal","your_role":"admin"}))}))
         .route("/api/v1/users/me/authorization",get(|h: HeaderMap| async move {
             Json(json!({"id":h["authorization"].to_str().unwrap().strip_prefix("Bearer ").unwrap(),"is_active":true}))
         }))
@@ -684,6 +687,7 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
         .identity
         .test_key_url(auth.url.join("keys").unwrap());
     mutable.org_base = auth.url.clone();
+    mutable.organization_id = Some("portal".into());
     mutable.zenodo.as_mut().unwrap().mock_endpoint(&auth.url);
     if !publish {
         mutable.zenodo = None;
@@ -1224,7 +1228,9 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
                     )
                     .await
                     .unwrap();
-                assert_eq!(public().await, stored);
+                let mut pending = stored.clone();
+                pending["reviewStatus"] = json!("pending");
+                assert_eq!(public().await, pending);
                 deposits
                     .update_one(
                         doc! {},
@@ -1246,12 +1252,12 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
                     .update_one(doc! {}, doc! {"$set":{"edition":id,"proof":FIRST}})
                     .await
                     .unwrap();
-                assert_eq!(public().await, stored);
+                assert_eq!(public().await, pending);
                 deposits
                     .update_one(doc! {}, doc! {"$set":{"proof":LATER,"job":"invalid"}})
                     .await
                     .unwrap();
-                assert_eq!(public().await, stored);
+                assert_eq!(public().await, pending);
                 assert_eq!(data.lock().unwrap().requests, before);
                 assert_eq!(lookups.load(std::sync::atomic::Ordering::Relaxed), 0);
             }
@@ -1275,6 +1281,9 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
         release::drain(&app).await.unwrap();
         assert_eq!(get(format!("{url}?linksOnly=true")).await.0.status, 200);
         assert_eq!(data.lock().unwrap().file_requests, files);
+        if publish && early && !legacy && !recovery {
+            exercise_review(&app, true).await;
+        }
         let mut newer = run.clone();
         newer["run_number"] = json!(2);
         newer["id"] = json!(2);
@@ -1307,13 +1316,15 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
         assert_eq!(editions.count_documents(doc!{"receipt.approval.work.github_submitter":"456","receipt.approval.work.authors.0.name":"Alice Example","receipt.approval.work.authors.0.orcid":{"$exists":false},"receipt.approval.work.authors.1.orcid":"0000-0002-1825-0097","receipt.approval.work.authors.2.name":"The Omega Institute"}).await.unwrap(),1);
         assert_eq!(
             db.collection::<Document>("zenodoSubmissions")
-                .count_documents(doc! {"queued":true})
+                .count_documents(
+                    doc! {"queued":early && !legacy && !recovery,"reviewIntake":{"$exists":false}}
+                )
                 .await
                 .unwrap(),
             1
         );
         println!(
-            "signed webhook to automatic batch, early={early} {:?}",
+            "signed webhook to review, early={early} {:?}",
             start.elapsed()
         );
         db.drop().await.unwrap();
@@ -1478,8 +1489,7 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
         "chronoai-lean4human-agent-joint-v1"
     );
     assert!(!byline.contains_key("company_approval"));
-    // The authorized release is enough. No prior-publication assertion or
-    // separate approval request is needed, including for a known proof.
+    // A request is now pending, with no platform write until edition-specific review.
     let publish = "/api/v1/account/zenodo-submissions";
     let batch = json!({"editions":[id]});
     let queued = expect(app, Method::POST, publish, &user("ada"), batch.clone(), 200).await;
@@ -1492,17 +1502,67 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
     assert_eq!(queue.count_documents(doc! {}).await.unwrap(), 1);
     assert_eq!(
         queue
-            .count_documents(doc! {"queued":true,"editions":[id]})
+            .count_documents(doc! {"queued":false,"editions":[id]})
             .await
             .unwrap(),
         1
     );
+    exercise_review(app, false).await;
     let stop = format!("{path}/withdraw");
     expect(app, Method::POST, &stop, &user("eve"), first.clone(), 404).await;
     expect(app, Method::POST, &stop, &user("ada"), first, 200).await;
     expect(app, Method::POST, path, &user("ada"), request, 409).await;
     assert_eq!(
         db.collection::<Document>("zenodoDeposits")
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+async fn exercise_review(app: &App, github: bool) {
+    use crate::{auth::tests::proof_reviewer, test_http::expect};
+    let mut admin = proof_reviewer(app).await;
+    let path = "/api/v1/admin/publication-reviews";
+    admin.insert("x-chrono-expected-subject", "different".parse().unwrap());
+    expect(app, Method::GET, path, &admin, Value::Null, 409).await;
+    admin.insert(
+        "x-chrono-expected-subject",
+        "receipt-reviewer".parse().unwrap(),
+    );
+    let list = expect(app, Method::GET, path, &admin, Value::Null, 200).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    let id = list["items"][0]["id"].as_str().unwrap();
+    let url = format!("{path}/{id}");
+    let detail = expect(app, Method::GET, &url, &admin, Value::Null, 200).await;
+    assert_eq!(detail["status"], "pending");
+    assert_eq!(detail["rightsReady"], true);
+    assert_eq!(
+        detail["rightsSource"],
+        if github { "github" } else { "edition" }
+    );
+    let command = |action: &str, revision: i64| json!({"action":action,"revision":revision,"requestId":uuid::Uuid::new_v4()});
+    let claim = command("claim", 1);
+    expect(app, Method::POST, &url, &admin, claim.clone(), 200).await;
+    let reply = expect(app, Method::POST, &url, &admin, claim, 200).await;
+    assert_eq!(reply["revision"], 2);
+    let mut approve = command("approve", 2);
+    expect(app, Method::POST, &url, &admin, approve.clone(), 400).await;
+    approve["rightsVerified"] = json!(true);
+    approve["evidence"] = json!("Synthetic fixture, p.1. Author evidence and CC BY checked.");
+    let approved = expect(app, Method::POST, &url, &admin, approve, 200).await;
+    assert_eq!(approved["status"], "approved");
+    assert!(approved["doi"].is_null());
+    let mut cancel = command("cancel", 3);
+    cancel["reason"] = json!("Synthetic correction needed");
+    assert_eq!(
+        expect(app, Method::POST, &url, &admin, cancel, 200).await["status"],
+        "revoked"
+    );
+    assert_eq!(
+        app.store
+            .durable_collection("zenodoDeposits")
             .count_documents(doc! {})
             .await
             .unwrap(),

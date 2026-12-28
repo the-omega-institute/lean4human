@@ -13,11 +13,14 @@ mod ledger;
 mod publication;
 mod rdm;
 pub(crate) mod release;
+pub(crate) mod review;
 pub(crate) use grant::OAuth;
 pub(crate) use ledger::{publications, readback, PaperLookup};
 
 const EDITIONS: &str = "zenodoEditions";
 const BATCHES: &str = "zenodoSubmissions";
+// The former publisher selects only boolean true. It cannot dequeue reviewed submissions.
+const REVIEWED: &str = "review-v1";
 // The standing mandate is an explicit policy revision, never a person's signature.
 const JOINT_POLICY: &str = "chronoai-lean4human-agent-joint-v1";
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "zenodo_submission_changed");
@@ -51,9 +54,10 @@ fn observe_http(
     );
 }
 
-// verus-boundary 895ceb7ac69d576e2e2f2c739257eeac30f1ff3d78e6211bb80129c581919def Attach the participant edition and submission endpoints without a browser authorization route.
+// verus-boundary baaadc47bdb513688a10c682caf70444f23c9dad13b2e4a9135619b73b442a09 Attach the participant edition and submission endpoints without a browser authorization route.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
+        .merge(review::routes())
         .route(
             "/api/v1/account/zenodo-submissions",
             get(progress).post(submit),
@@ -66,6 +70,9 @@ pub(crate) fn routes() -> Router<App> {
 #[derive(Deserialize, Serialize, ToSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Approval {
+    /// Optional standing mandate. Its exact revision must still permit joint publication.
+    #[serde(rename = "consentRevision", skip_serializing_if = "Option::is_none")]
+    consent_revision: Option<i64>,
     /// SHA-256 of the private rights, attribution and release evidence.
     evidence: String,
     /// Frozen edition with actual contributions. The server supplies the joint policy.
@@ -97,6 +104,10 @@ pub(crate) struct Batch {
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Receipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    registry: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    consent_revision: Option<i64>,
     origin: String,
     // Preserve the digest and withdrawal authority of previously registered records.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,9 +116,13 @@ struct Receipt {
 }
 
 impl Receipt {
-    // verus-boundary 92be51f7e2584284f8f928fba11cbcc85fedd3bb43e407dd4b20cddc9777620d Freeze the authenticated participant and insert only the site's joint policy into the supplied authorship object.
+    // verus-boundary 5da92d973b8a93e6b4bda146dc57754411dc9da7bb5e6e87104c8d748ff3cf82 Freeze the authenticated participant and insert only the site's joint policy into the supplied authorship object.
     fn agent(origin: &str, account: String, input: Approval) -> Result<Self> {
-        let Approval { evidence, mut work } = input;
+        let Approval {
+            evidence,
+            mut work,
+            consent_revision,
+        } = input;
         let byline = work
             .get_mut("authorship")
             .and_then(Value::as_object_mut)
@@ -136,7 +151,9 @@ impl Receipt {
         }
         byline.insert("joint_policy".into(), json!(JOINT_POLICY));
         Ok(Self {
+            registry: None,
             origin: origin.into(),
+            consent_revision,
             representative: None,
             approval: BoundApproval {
                 account,
@@ -161,7 +178,7 @@ impl Receipt {
         self.validate_material(app)
     }
 
-    // verus-boundary 9afd4f225437cd884bb68c6650444a9aafd3b58e59211397122cc074bff438c6 Decode the byline and apply zenodo_joint_authority and zenodo_edition before any grant lookup.
+    // verus-boundary 541ddabe170202b5ab909b7e4208a2ead74ad523b7c8f3aa69e301e45a0a4d3b Decode the byline and apply zenodo_joint_authority and zenodo_edition before any grant lookup.
     fn validate_material(&self, app: &App) -> Result<()> {
         let a = &self.approval;
         let w = &a.work;
@@ -169,6 +186,9 @@ impl Receipt {
         let owner = crate::provisioning::repository_owner();
         let rep = self.representative.as_ref();
         let standing = w["authorship"].get("joint_policy");
+        let requested = w.get("github_pull").is_some()
+            && release::source_key(w) == a.account
+            && self.consent_revision.is_none();
         if self.origin != site(app)?
             || !policy::zenodo_edition(
                 policy::zenodo_joint_authority(
@@ -181,8 +201,8 @@ impl Receipt {
                 ),
                 auth::valid_state(&a.account),
                 proofs::evidence_id(proofs::EvidenceId::Digest, &a.evidence),
-                w["authorize_publication"] == true,
-                w["authorize_zenodo"] == true,
+                requested || w["authorize_publication"] == true,
+                requested || w["authorize_zenodo"] == true,
                 proofs::staging_byline(w),
             )
         {
@@ -206,7 +226,7 @@ impl Receipt {
                             | "commit"
                             | "tex_sha256"
                             | "first_github_id"
-                            | "github_pull" | "github_submitter" | "previous_record" | "parent_record"
+                            | "github_pull" | "github_submitter" | "github_head" | "previous_record" | "parent_record"
                             | "prior_publication_checked" // stored receipts may include it
                             | "authorize_publication"
                             | "authorize_zenodo"
@@ -235,7 +255,12 @@ impl Receipt {
             return Err(INVALID);
         }
         let key = rdm::operation_key(w).map_err(|_| INVALID)?;
-        rdm::metadata::draft(w, &key).map_err(|_| INVALID)?;
+        if requested {
+            rdm::metadata::preview(w, &key)
+        } else {
+            rdm::metadata::draft(w, &key)
+        }
+        .map_err(|_| INVALID)?;
         Ok(())
     }
 }
@@ -270,9 +295,9 @@ impl Submission {
             self.identity() == self.id,
         )
     }
-    // verus-boundary e73af571276c795a55fea39756c15267a22f478099f321e97d28628df79a006c Bind MongoDB reads to the caller, exact ordered edition set and current platform protocol.
+    // verus-boundary c587c443cd89b3e1f3c6685d5963f33f22b148ce6a84c4221d0ab7ca0cfd7e39 Bind MongoDB reads to the caller, exact ordered edition set and current platform protocol.
     fn filter(&self) -> Document {
-        doc! {"_id":&self.id,"account":&self.account,"origin":&self.origin,"uploader":&self.uploader,"editions":&self.editions,"platform":true}
+        doc! {"_id":&self.id,"account":&self.account,"origin":&self.origin,"uploader":&self.uploader,"editions":&self.editions,"platform":REVIEWED}
     }
 }
 
@@ -305,29 +330,43 @@ pub(crate) async fn approve(
     Ok(Json(json!({"edition":id})))
 }
 
-// verus-boundary 30289bc64e6e86276e8d908e3dab8c4bca730a741d942c6c5b388681eaf8fe56 Match the authorized submission to its verified Release and persist the immutable receipt before queueing.
+// verus-boundary 7894b126bba671400a18c255f8c9753d3c61f865a9fe8a9146e3750d848127d6 Match the authorized submission to its verified Release and persist the immutable receipt before queueing.
 async fn register(app: &App, account: String, approval: Approval) -> Result<String> {
-    let receipt = Receipt::agent(site(app)?, account, approval)?;
-    if receipt.approval.work.get("github_pull").is_some()
+    let mut receipt = Receipt::agent(site(app)?, account, approval)?;
+    if receipt.approval.work.get("github_head").is_some()
+        || receipt.approval.work.get("github_pull").is_some()
         || receipt.approval.work.get("github_submitter").is_some()
         || receipt.approval.work.get("previous_record").is_some()
         || receipt.approval.work.get("parent_record").is_some()
-        || receipt.approval.work["current_version"] != 1
+        || receipt.approval.work["current_version"]
+            .as_i64()
+            .is_none_or(|v| v < 1)
     {
         return Err(INVALID);
     }
+    let a = &mut receipt.approval;
+    let series = ledger::lineage(app, &a.work).await?;
+    if series["version"] != a.work["current_version"] {
+        return Err(CONFLICT);
+    }
+    if series["previous"].is_string() {
+        a.work["previous_record"] = series["previous"].clone();
+        a.work["parent_record"] = series["parent"].clone();
+    }
     receipt.validate_material(app)?;
+    review::mandate(app, &receipt).await?;
     solution_paper::originals(app, &receipt.approval.work, &receipt.approval.account).await?;
     save_edition(app, receipt, None).await
 }
 
-// verus-boundary b589b205b17dfa86e7bff4109b190fcd210a3c105077d4adfc2f70a74695eb8a Seal the verified release with the configured platform owner before a durable batch can reference it.
+// verus-boundary ec8416ea58411148c47605e1cfe1f8b0b4c1ba994b21ca83ae4c15612f127c71 Seal the verified release with the configured platform owner before a durable batch can reference it.
 async fn save_edition(
     app: &App,
     mut receipt: Receipt,
     release: Option<&Document>,
 ) -> Result<String> {
     receipt.validate_material(app)?;
+    receipt.registry = Some(app.zenodo.as_ref().ok_or(UNAVAILABLE)?.origin.clone());
     receipt.approval.uploader = grant::owner(app, release).await.ok_or(UNAVAILABLE)?;
     let id = receipt.id();
     let data = bson::serialize_to_document(&receipt).map_err(|_| INVALID)?;
@@ -354,7 +393,7 @@ async fn save_edition(
 #[utoipa::path(post,path="/api/v1/account/zenodo-editions/withdraw",operation_id="withdrawZenodoEdition",
     security(("NyxIDProxy"=[])), request_body=Edition,
     responses((status=200,description="Withdrawal recorded"),(status=404,description="No matching approval")))]
-// verus-boundary 7e56268181996236e17ae474e7f37174c77319e8b5a3df408e895e85bf6a149d Persist an irrevocable stop for this version when the recorded owner or representative withdraws.
+// verus-boundary 1d4c198f10b83642d3afcf3444037e756d28fc9366a5907eb49f20347d45dae9 Persist an irrevocable stop for this version when the recorded owner or representative withdraws.
 pub(crate) async fn withdraw(
     State(app): State<App>,
     h: HeaderMap,
@@ -362,11 +401,12 @@ pub(crate) async fn withdraw(
 ) -> Result<Json<Value>> {
     let caller = participant(&app, &h).await?;
     let result=app.store.durable_collection(EDITIONS).update_one(
-        doc!{"_id":input.edition,"receipt.origin":site(&app)?,"$or":[{"receipt.approval.account":&caller},{"receipt.representative":&caller}]},
+        doc!{"_id":&input.edition,"receipt.origin":site(&app)?,"$or":[{"receipt.approval.account":&caller},{"receipt.representative":&caller}]},
         doc!{"$set":{"revoked":true}}).await?;
     if result.matched_count != 1 {
         return Err(MISSING);
     }
+    review::revoke(&app, &input.edition).await?;
     Ok(Json(json!({"revoked":true})))
 }
 
@@ -402,7 +442,7 @@ pub(crate) async fn submit(
     Ok(Json(json!({"batch":batch})))
 }
 
-// verus-boundary 4462e012028eae9f1ad06d4cab01b0f4f61f5508f7ab7aa9ebe2124432ccf58e Bind all receipt IDs to the same caller and uploader, then use the unique batch and multikey indexes to reject overlap.
+// verus-boundary 8aa88d84e2117951c3cc2bab890137caeaedaa49096e0305b1cb37952771ce1c Bind all receipt IDs to the same caller and uploader, then use the unique batch and multikey indexes to reject overlap.
 async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<String> {
     let origin = site(app)?.to_owned();
     if editions.is_empty() || editions.len() > 100 {
@@ -410,6 +450,7 @@ async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<Str
     }
     let mut uploader = String::new();
     let mut items = doc! {};
+    let mut received = Vec::new();
     let mut from_github = false;
     let mut works = std::collections::HashSet::new();
     for id in &editions {
@@ -417,7 +458,14 @@ async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<Str
             return Err(INVALID);
         }
         let (r, active) = receipt(app, id, &account).await?;
-        let a = r.approval;
+        if r.registry.as_ref().is_some_and(|registry| {
+            app.zenodo
+                .as_ref()
+                .is_none_or(|config| &config.origin != registry)
+        }) {
+            return Err(CONFLICT);
+        }
+        let a = &r.approval;
         if a.work.get("github_pull").is_some() {
             if editions.len() != 1 || account != release::source_key(&a.work) {
                 return Err(CONFLICT);
@@ -434,7 +482,8 @@ async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<Str
         }
         items.insert(id,doc!{"problem":a.work["problem"].as_str().ok_or(CONFLICT)?,
             "commit":a.work["commit"].as_str().ok_or(CONFLICT)?,"title":a.work["title"].as_str().ok_or(CONFLICT)?,
-            "state":if active {"pending"}else{"blocked"}});
+            "state":if active {"pending"}else{"revoked"}});
+        received.push((r, active));
     }
     let mut batch = Submission {
         id: String::new(),
@@ -453,16 +502,25 @@ async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<Str
         .update_one(
             batch.filter(),
             doc! {"$setOnInsert":{
-            "items":items,"createdAt":DateTime::now(),"queued":true,"githubRelease":from_github}},
+            "items":items,"createdAt":DateTime::now(),"queued":false,"reviewIntake":true,"githubRelease":from_github}},
         )
         .upsert(true)
         .await;
     match inserted {
-        Err(e) if store::duplicate_key(&e) => return Err(CONFLICT),
+        Err(e) if store::duplicate_key(&e) => {
+            if collection.find_one(batch.filter()).await?.is_none() {
+                return Err(CONFLICT);
+            }
+        }
         Err(e) => return Err(e.into()),
-        Ok(result) if result.upserted_id.is_some() => app.zenodo_wakeup.notify_one(),
         _ => {}
     }
+    for (id, (r, active)) in batch.editions.iter().zip(received) {
+        review::admit(app, &batch, id, &r, active).await?;
+    }
+    collection
+        .update_one(batch.filter(), doc! {"$unset":{"reviewIntake":""}})
+        .await?;
     Ok(batch.id)
 }
 
@@ -470,7 +528,7 @@ async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<Str
 #[utoipa::path(post,path="/api/v1/account/zenodo-submissions/resume",operation_id="resumeZenodoSubmission",
     security(("NyxIDProxy"=[])),request_body=Batch,
     responses((status=202,description="Reconciliation requested for original batch"),(status=404,description="No matching submission")))]
-// verus-boundary 794439a8e814fa113ab34100cf615793208f1a41bf4eea858c302edb7c81f11d Queue only the caller's existing incomplete submission, never accept another manifest on recovery.
+// verus-boundary 87969ca5fed100bcd9074922ef768ce931fb2db5a3ade312b2a1613db13feb63 Queue only the caller's existing incomplete submission, never accept another manifest on recovery.
 pub(crate) async fn resume(
     State(app): State<App>,
     h: HeaderMap,
@@ -482,7 +540,7 @@ pub(crate) async fn resume(
         .durable_collection(BATCHES)
         .update_one(
             doc! {"_id":input.batch,"account":account,
-            "origin":site(&app)?,"platform":true,"done":{"$ne":true}},
+            "origin":site(&app)?,"platform":REVIEWED,"done":{"$ne":true}},
             doc! {"$set":{"queued":true}},
         )
         .await?;
@@ -497,14 +555,14 @@ pub(crate) async fn resume(
 #[utoipa::path(get,path="/api/v1/account/zenodo-submissions",operation_id="getZenodoSubmissions",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),
     responses((status=200,description="Account batches in submission order")))]
-// verus-boundary e465f405fe4e5fd290eabbca56e08976fb7e89f04d6ec5e54d952b984200b3de Restrict the MongoDB projection to the original account and expose ordered task status without grants or private approvals.
+// verus-boundary 154f00f16218233cd96ace25cdf1e197425e725f0002ea005e2d7347244d712c Restrict the MongoDB projection to the original account and expose ordered task status without grants or private approvals.
 pub(crate) async fn progress(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let (issuer, subject, _) = auth::paper_principal(&app, &h, &Method::GET, false).await?;
     let mut rows = app
         .store
         .durable_collection(BATCHES)
         .find(doc! {"account":auth::account_key(&issuer,&subject),
-        "origin":site(&app)?,"platform":true})
+        "origin":site(&app)?,"platform":{"$in":[true,REVIEWED]}})
         .sort(doc! {"createdAt":-1})
         .await?;
     let mut batches = Vec::new();
@@ -515,16 +573,34 @@ pub(crate) async fn progress(State(app): State<App>, h: HeaderMap) -> Result<Jso
         }
         let items = row.get_document("items").map_err(|_| CONFLICT)?;
         let mut output = Vec::new();
+        let statuses = review::statuses(&app, &b).await?;
         let mut phase = "completed";
         for id in &b.editions {
             let item = items.get_document(id).map_err(|_| CONFLICT)?;
             let state = item.get_str("state").map_err(|_| CONFLICT)?;
+            let info = statuses.get(id);
+            let state = if state == "verified" {
+                state
+            } else {
+                info.and_then(|v| v.get_str("status").ok()).unwrap_or(state)
+            };
             let mut public = json!({"problem":item.get_str("problem").map_err(|_|CONFLICT)?,
                 "commit":item.get_str("commit").map_err(|_|CONFLICT)?,
                 "title":item.get_str("title").map_err(|_|CONFLICT)?,"state":state});
+            public["repository"] = json!(info.and_then(|v| v.get_str("repository").ok()));
+            public["recordOrigin"] = json!(info
+                .and_then(|v| v.get_str("service").ok())
+                .or_else(|| app.zenodo.as_ref().map(|v| v.origin.as_str())));
+            if let Some(pr) = info.and_then(|v| v.get_i64("pull").ok()) {
+                public["pull"] = json!(pr);
+            }
             if state == "verified" {
-                public["doi"] = json!(item.get_str("doi").map_err(|_| CONFLICT)?);
-            } else if matches!(state, "pending" | "publishing") {
+                public["doi"] = json!(item
+                    .get_str("doi")
+                    .ok()
+                    .or_else(|| info.and_then(|v| v.get_str("doi").ok()))
+                    .ok_or(CONFLICT)?);
+            } else if matches!(state, "pending" | "claimed" | "approved" | "publishing") {
                 phase = "submitted";
             } else if phase == "completed" {
                 phase = "paused";

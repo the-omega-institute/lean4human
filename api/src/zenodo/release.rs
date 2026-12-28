@@ -47,7 +47,7 @@ pub(crate) fn source_key(work: &Value) -> String {
     )
 }
 
-// verus-boundary 3944483cf22ad7c90190858a26014dd0e852eefcfb2749b832c33492e3933fb3 Parse the single explicit joint publication instruction in the verified Git blob without interpreting TeX or trusting it for routing.
+// verus-boundary 70e155c28ffa36cf946fc317fc0e4ae71d42ec740d434e77a8c4ac33b977c19a Parse the single explicit joint publication instruction in the verified Git blob without interpreting TeX or trusting it for routing.
 pub(super) fn byline(work: &mut Value, tex: &[u8]) -> Result<bool> {
     let text = std::str::from_utf8(tex).map_err(|_| INVALID)?;
     let mut lines = text.lines().filter_map(|s| s.strip_prefix(MARKER));
@@ -98,16 +98,14 @@ pub(super) fn byline(work: &mut Value, tex: &[u8]) -> Result<bool> {
     work["abstract_text"] = json!(note.r#abstract);
     work["authors"] = json!(authors);
     work["creators"] = json!(creators);
-    work["authorship"] = json!({"track":"joint","authors_approved":true,"contributions":credits,
+    work["authorship"] = json!({"track":"joint","contributions":credits,
     "corresponding_author":0,"ai_use":note.ai_use});
     work["license"] = json!("CC-BY-4.0");
     work["doi"] = Value::Null;
-    work["authorize_publication"] = json!(true);
-    work["authorize_zenodo"] = json!(true);
     Ok(true)
 }
 
-// verus-boundary 1e6afbd6dec0432bbcea8d34b77c57c4109ace8631016a8b62909a51dced44df Save the registered main push before acknowledging GitHub. Redelivery keeps the exact existing release.
+// verus-boundary 301caf9ea436879e0b19d636d72f53234b019a1a50b5e4e8d511b0a21e13093b Save the registered main push before acknowledging GitHub. Redelivery keeps the exact existing release.
 pub(crate) async fn received(
     app: &App,
     problem: &str,
@@ -158,20 +156,6 @@ pub(crate) async fn received(
                 "$unset":{"retryAt":"","retryManifest":"","retryService":"","retryCount":""}},
             )
             .await?;
-        if let Some(row) = releases
-            .find_one(doc! {"_id":&key,"state":"submitted"})
-            .await?
-        {
-            if let Ok(batch) = row.get_str("batch") {
-                app.store
-                    .durable_collection(BATCHES)
-                    .update_one(
-                        doc! {"_id":batch,"origin":origin,"done":{"$ne":true},"platform":true},
-                        doc! {"$set":{"queued":true}},
-                    )
-                    .await?;
-            }
-        }
     }
     app.zenodo_wakeup.notify_one();
     Ok(())
@@ -244,7 +228,7 @@ pub(super) async fn observed_claim(
     )
 }
 
-// verus-boundary 813d619a7d1b2c6f072a1ec4c426c4f87ae189f767105fa70c3f360b87d6d313 Use the signed release and manifest for intake. Only actual GitHub deliveries can supply evidence to the legacy grant migration.
+// verus-boundary 810c1cc417873306db977195443de26b058225c6ba28d3ba6d365ec79ee00cf3 Use the signed release and manifest for intake. Only actual GitHub deliveries can supply evidence to the legacy grant migration.
 async fn intake(app: &App, row: &mut Document) -> Result<Option<String>> {
     let field = |k: &str| row.get_str(k).map_err(|_| INVALID);
     let problem = field("problem")?;
@@ -274,7 +258,15 @@ async fn intake(app: &App, row: &mut Document) -> Result<Option<String>> {
         work["parent_record"] = series["parent"].clone();
     }
     let evidence = rdm::digest(&json!([field("origin")?, &work]));
-    let receipt = Receipt::agent(site(app)?, owner.clone(), Approval { work, evidence })?;
+    let receipt = Receipt::agent(
+        site(app)?,
+        owner.clone(),
+        Approval {
+            work,
+            evidence,
+            consent_revision: None,
+        },
+    )?;
     row.insert("retryManifest", paper.manifest_sha256);
     // Timers are never evidence of a signed redelivery for legacy grant takeover.
     let signed = (row.get_bool("queued").ok() == Some(true)).then_some(&*row);
