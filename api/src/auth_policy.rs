@@ -944,10 +944,25 @@ pub fn zenodo_file_receipt(
     same_file && ((upload && pending) || (completed && exact_size))
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (if legacy { count == 2 } else { count == 1 }),
+))]
+pub fn zenodo_file_count(count: usize, legacy: bool) -> bool {
+    count == if legacy { 2 } else { 1 }
+}
+
+/// The legacy and PDF-only plans have the same confirmed prefix up to init.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (prepared && (init == 1 || init == 2) && cursor <= init),
+))]
+pub fn zenodo_switch_to_pdf(cursor: usize, init: usize, prepared: bool) -> bool {
+    prepared && (init == 1 || init == 2) && cursor <= init
+}
+
 /// Every earlier step must already be confirmed. An outstanding write
 /// blocks every subsequent write, including a second publish.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == ((length==7 || length==8) && cursor < length && !uncertain &&
+    ok == ((length==5 || length==6) && cursor < length && !uncertain &&
         ((prepared && !prior) || (rejected && prior && same_request))),
 ))]
 pub fn zenodo_may_write(
@@ -959,7 +974,7 @@ pub fn zenodo_may_write(
     prior: bool,
     same_request: bool,
 ) -> bool {
-    (length == 7 || length == 8)
+    (length == 5 || length == 6)
         && cursor < length
         && !uncertain
         && ((prepared && !prior) || (rejected && prior && same_request))

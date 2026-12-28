@@ -20,7 +20,6 @@ async fn attempt(mut journal: Journal, w: Value, server: LostPublish) -> rdm::Re
                     "77",
                     &w,
                     &rdm::tests::fixture(b"pdf"),
-                    &rdm::tests::fixture(b"zip"),
                     &mut journal,
                     &|_| Ok(()),
                 )
@@ -93,7 +92,7 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
         (Err(rdm::Error::Conflict(_)), Err(rdm::Error::Uncertain(_)))
             | (Err(rdm::Error::Uncertain(_)), Err(rdm::Error::Conflict(_)))
     ));
-    assert_eq!(server.counts(), (7, 11));
+    assert_eq!(server.counts(), (5, 8));
     let mut stale = load(&a).await.unwrap();
     let doi = "10.5072/zenodo.42";
     let now = Instant::now();
@@ -104,7 +103,7 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
         doi
     );
     let recovered = now.elapsed();
-    assert_eq!(server.counts(), (7, 12));
+    assert_eq!(server.counts(), (5, 9));
     let now = Instant::now();
     assert_eq!(
         attempt(load(&a).await.unwrap(), w.clone(), server.clone())
@@ -117,12 +116,12 @@ async fn two_replicas_lost_publish_durable_replay_and_site_scoped_readback() {
         now.elapsed(),
         server.counts()
     );
-    assert_eq!(server.counts(), (7, 12));
+    assert_eq!(server.counts(), (5, 9));
     // A new commit is part of the same series. Never fork a pending operation.
     let mut next = approved(1);
     next.approval.work["commit"] = json!("a".repeat(40));
     assert!(lineage(&a, &next.approval.work).await.is_err());
-    assert_eq!(server.counts(), (7, 12));
+    assert_eq!(server.counts(), (5, 9));
     tokio::task::spawn_blocking(move || {
         assert!(matches!(
             stale.save(&json!({})),
@@ -303,7 +302,7 @@ async fn mixed_batch_keeps_pending_and_rejected_while_reconciling_later_editions
         .await
         .unwrap();
     assert_eq!(doi, "10.5072/zenodo.42");
-    assert_eq!(server.counts(), (7, 12));
+    assert_eq!(server.counts(), (5, 9));
     let archived = jobs
         .find_one_and_update(
             doc! {"edition":last,"batch":&batch.id,"service":service},
@@ -365,7 +364,7 @@ async fn mixed_batch_keeps_pending_and_rejected_while_reconciling_later_editions
     assert_eq!(stored.get_document("items").unwrap(), &items);
     assert_eq!(jobs.count_documents(doc! {}).await.unwrap(), 1);
     assert_eq!(jobs.find_one(doc! {}).await.unwrap().unwrap(), archived);
-    assert_eq!(server.counts(), (7, 12));
+    assert_eq!(server.counts(), (5, 9));
     db.drop().await.unwrap();
 }
 

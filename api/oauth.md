@@ -111,7 +111,7 @@ To refresh one problem, a current organization administrator uses a personal Nyx
 
 When a signed callback processes a public manuscript, the receiver checks the PDF and ZIP against the manifest. It hashes chunks with SHA-256 and MD5, uses anonymous temporary files to inspect the page tree and source, then creates `solution-papers/<sha256>.pdf` and `.zip` in the site's chrono-cdn without overwriting objects. On a cold start it checks the GitHub version and manifest again, verifies existing objects and stops on conflicts. The `solution_files_ready` event confirms both files. DOI issuance requires a separate receipt.
 
-After checking authorization, the publisher reads from the same CDN anonymously (`archive_source`) and sends a fixed-length request to Zenodo (`archive_upload`). It reads at most 8 KiB at a time and verifies length, EOF and SHA-256 before releasing the final chunk. After a write timeout or HTTP 504, retain the operation ID and reconcile the original draft or record through the ledger. Keep the ledger and confirmed objects across rollbacks. Never replay an unresolved write.
+For a new deposit or revision, the publisher checks authorization, reads `paper.pdf` from the same CDN anonymously (`archive_source`) and sends it to Zenodo with a fixed content length (`archive_upload`). It reads at most 8 KiB at a time and verifies length, EOF and SHA-256 before releasing the final chunk. Before publishing, it verifies that the draft contains exactly one complete file and compares its bytes with the approved PDF. The GitHub Release manifest and source ZIP remain part of the edition evidence used for approval and recovery.
 
 ## Platform publication on Zenodo
 
@@ -143,7 +143,9 @@ For `zenodo_grant_blocked`, `request_sent=false` means this attempt stopped loca
 
 For a pre-upgrade first exchange, verify that all old replicas have exited before redelivering the signed GitHub notification. If intake fails with `zenodo_legacy_grant_observed`, confirm there is no batch and the original eight-second request deadline has passed before redelivering that notification again. The server checks the same site, release, run, attempt and unbound legacy generation. New exchanges never unlock on elapsed time alone. Administrators need no token upload.
 
-After verifying the public parent record, creators, license and both files, the default metadata response can include `recordOrigin`, `doi` and `conceptDoi`. A revision creates a new version on the previous record. A repeated delivery reuses the operation. Reconcile an uncertain publication by reading the original record only. The existing account endpoints remain separate from this workflow.
+The default metadata response can include `recordOrigin`, `doi` and `conceptDoi` after the site verifies the public parent record, version, creators, license and the exact archived file set. For new publications that set is `paper.pdf` alone. For historical two-file publications it is `paper.pdf` and `source.zip`. A revision builds on the previous record and keeps the same concept DOI.
+
+The v2 upload journal records the PDF-only plan under the same edition and operation identity. An unfinished two-file job can switch plans only if the journal establishes that the old file initialization request was never sent. Otherwise, preserve the original handle and leave the operation on hold. Reconcile a pending publish by reading only its original record and checking the files specified by the journal that sent it. After a write timeout or HTTP 504, keep the original journal and confirmed objects even across rollbacks. Redelivery resumes the same operation without replaying an unresolved write.
 
 ## Link a GitHub account
 
