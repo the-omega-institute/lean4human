@@ -1232,10 +1232,12 @@ pub(super) async fn metadata(
 mod tests;
 
 /// GitHub itself supplies the comment author, pull and merged head. A withdrawal is terminal.
-// verus-boundary 592aa1c69e88e3f244fcc9b9a30bc7d27bd4c2852c85bd87e2f2f9c217d29773 Read bounded GitHub comments through the installation for the verified topic and merged pull.
+// verus-boundary 0fff8b17dff45fdf7861b744fc8235245b0c9d4431c4a53392fe953bfc97c854 Read bounded GitHub comments through the installation for the verified topic and merged pull.
 pub(crate) async fn instructions(app: &App, w: &Value) -> Result<Vec<Value>> {
     let (topic, _) = Topic::read(app, w["problem"].as_str().ok_or(MISSING)?).await?;
-    if w["repository_id"] != topic.id.to_string() || w["repository"] != topic.repository {
+    if w["repository_id"].as_str() != Some(topic.id.to_string().as_str())
+        || w["repository"] != topic.repository
+    {
         return Err(MISSING);
     }
     let access = app

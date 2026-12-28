@@ -1083,29 +1083,31 @@ pub fn paper_completion(
     completed && push && main && same_repository && valid_commit
 }
 
+pub(crate) struct ConsentScopes {
+    pub empty: bool,
+    pub duplicate: bool,
+    pub research: bool,
+    pub paper: bool,
+    pub joint: bool,
+    pub identity: bool,
+    pub transfer: bool,
+    pub github: bool,
+    pub zenodo: bool,
+}
+
 /// Reject impossible choices without silently adding permission.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (!duplicate && (empty || research)
-        && (!joint || paper)
-        && (!github || (identity && transfer && paper))
-        && (!zenodo || (github && joint))),
+    ok == (!s.duplicate && (s.empty || s.research)
+        && (!s.joint || s.paper)
+        && (!s.github || (s.identity && s.transfer && s.paper))
+        && (!s.zenodo || (s.github && s.joint))),
 ))]
-pub(crate) fn consent_scopes(
-    empty: bool,
-    duplicate: bool,
-    research: bool,
-    paper: bool,
-    joint: bool,
-    identity: bool,
-    transfer: bool,
-    github: bool,
-    zenodo: bool,
-) -> bool {
-    !duplicate
-        && (empty || research)
-        && (!joint || paper)
-        && (!github || (identity && transfer && paper))
-        && (!zenodo || (github && joint))
+pub(crate) fn consent_scopes(s: ConsentScopes) -> bool {
+    !s.duplicate
+        && (s.empty || s.research)
+        && (!s.joint || s.paper)
+        && (!s.github || (s.identity && s.transfer && s.paper))
+        && (!s.zenodo || (s.github && s.joint))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures

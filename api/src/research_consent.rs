@@ -71,24 +71,24 @@ fn key(app: &App, account: &str) -> Result<String> {
     Ok(auth::sha256(&json!([origin, account]).to_string()))
 }
 
-// verus-boundary 9714e869b41d3a7c7cf56e2f14033dcec0801a602a692e7c2fbd936b1848ea11 Decode wire scope membership and uniqueness for the verified consent_scopes decision.
+// verus-boundary d5e8c10af9b626cb41197a2512dfbd7390f3d856b6895f8baaf201d848636e3f Decode wire scope membership and uniqueness for the verified consent_scopes decision.
 fn valid(scopes: &[Scope]) -> bool {
     use Scope::*;
     let has = |scope| scopes.contains(&scope);
-    policy::consent_scopes(
-        scopes.is_empty(),
-        scopes
+    policy::consent_scopes(policy::ConsentScopes {
+        empty: scopes.is_empty(),
+        duplicate: scopes
             .iter()
             .enumerate()
             .any(|(i, s)| scopes[..i].contains(s)),
-        has(Research),
-        has(Paper),
-        has(Joint),
-        has(Identity),
-        has(Transfer),
-        has(Github),
-        has(Zenodo),
-    )
+        research: has(Research),
+        paper: has(Paper),
+        joint: has(Joint),
+        identity: has(Identity),
+        transfer: has(Transfer),
+        github: has(Github),
+        zenodo: has(Zenodo),
+    })
 }
 
 // verus-boundary f3b929b6201ebcd06e689935875f84ac7c1087ad8a2d09a444f6a0fa4f049bab Bind the receipt to the compiled agreement version and the digest of the exact bytes.
