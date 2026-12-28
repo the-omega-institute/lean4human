@@ -1138,7 +1138,7 @@ test('home and agreement render a bilingual opt-in without a public identity or 
     assert.match(settings, /id="research-consent"[^>]*aria-labelledby="research-consent-heading"/)
     assert.match(settings, /<h2 id="research-consent-heading"/)
     const terms = renderToStaticMarkup(createElement(ResearchAgreement, { locale }))
-    for (const literal of ['2026-12-28.1', 'ChronoAI Pte. Ltd.', 'The Omega Institute', 'CC0', 'contact@lean4human.org', 'authorize-doi']) {
+    for (const literal of ['2026-12-29.1', 'ChronoAI Pte. Ltd.', 'The Omega Institute', 'CC0', 'contact@lean4human.org', 'authorize-doi']) {
       assert.ok(terms.includes(literal))
     }
   }

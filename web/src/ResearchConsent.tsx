@@ -107,7 +107,9 @@ export function ResearchConsent({ locale, subject, home }: Props) {
 
   function openTerms() {
     if (!ready) return
-    setDraft(active ? record.scopes : [...researchScopes])
+    // A prior choice can initialize the editor, but only current scopes authorize work.
+    const previous = record.history.at(-1)?.scopes
+    setDraft(previous?.length ? previous : [...researchScopes])
     setAdjust(false)
     setConfirmed(false)
     dialog.current?.showModal()
@@ -206,8 +208,10 @@ export function ResearchConsent({ locale, subject, home }: Props) {
           <summary>{copy.researchHistory}<ChevronDown size={14} aria-hidden="true" /></summary>
           <ol>{record.history.map(event => <li key={event.revision}>
             <time dateTime={new Date(event.changedAt).toISOString()}>{time(event.changedAt)}</time> · {event.termsVersion}
-            {event.scopes.length ? <ul>{event.scopes.map(scope => <li key={scope}>{t[scope]}</li>)}</ul>
-              : <> · {copy.researchWithdrawn}</>}
+            {!event.scopes.length ? <> · {copy.researchWithdrawn}</>
+              : event.termsVersion === record.termsVersion && event.termsDigest === record.termsDigest
+                ? <ul>{event.scopes.map(scope => <li key={scope}>{t[scope]}</li>)}</ul>
+                : <p>{copy.researchPreviousCodes} · <code>{event.scopes.join(', ')}</code></p>}
           </li>)}</ol>
           <p>{copy.researchEffect}</p>
         </details>}
