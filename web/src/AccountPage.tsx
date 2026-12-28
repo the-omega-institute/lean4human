@@ -219,7 +219,7 @@ export function Account({ page, title, navigation, config, locale, account, serv
         subject={subject} contributions={contributions} onIdentity={githubChanged} refreshSession={account.refresh} />}
       {subject && contributions && <ZenodoSubmissions key={'zenodo-' + subject} subject={subject} locale={locale} />}
       {subject && settings && <ResearchConsent key={'research-' + subject} locale={locale} subject={subject} />}
-      {subject && settings && <OrcidAccount key={subject} locale={locale} subject={subject} refreshSession={account.refresh} />}
+      {subject && settings && <OrcidAccount key={'orcid-' + subject} locale={locale} subject={subject} refreshSession={account.refresh} />}
       {subject && (settings || page === 'account') && <AccountOrganization checkOnly={!settings}
         key={JSON.stringify([subject, binding?.revision ?? 0])} locale={locale} subject={subject} refreshSession={account.refresh} />}
       {(agent || prompt) && <section className="account-card" aria-labelledby="registration-heading">

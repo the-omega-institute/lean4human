@@ -6,6 +6,9 @@ use serde_json::{json, Value};
 
 const PATH: &str = "/api/v1/account/research-consent";
 const SUBJECT: &str = "x-chrono-expected-subject";
+const PREVIOUS_VERSION: &str = "2026-12-28.1";
+// SHA-256 of api/src/research-agreement.json on the main site's dev commit 45341ab6.
+const PREVIOUS_DIGEST: &str = "E7ZCcwQvhREmx0BfBbDxkDEXn53MG6BuKe9MWGBn8YI";
 
 fn account(app: &App, subject: &str) -> HeaderMap {
     let mut headers = browser(app, subject, None);
@@ -14,7 +17,9 @@ fn account(app: &App, subject: &str) -> HeaderMap {
 }
 
 fn input(revision: i64, scopes: Value) -> Value {
-    json!({"revision":revision,"scopes":scopes,"termsVersion":"2026-12-28.1","termsDigest":auth::sha256(include_str!("../src/research-agreement.json"))})
+    let terms = include_str!("../src/research-agreement.json");
+    let agreement: Value = serde_json::from_str(terms).unwrap();
+    json!({"revision":revision,"scopes":scopes,"termsVersion":agreement["version"],"termsDigest":auth::sha256(terms)})
 }
 
 #[tokio::test]
@@ -82,6 +87,8 @@ async fn no_implied_extra_scopes_or_stale_terms() {
         ("scopes", json!(["research", "zenodo"]), 400),
         ("scopes", json!(["research", "other"]), 422),
         ("termsVersion", json!("draft"), 409),
+        ("termsVersion", json!(PREVIOUS_VERSION), 409),
+        ("termsDigest", json!(PREVIOUS_DIGEST), 409),
         ("termsDigest", json!("other"), 409),
         ("account", json!("mallory"), 422),
     ] {
@@ -89,6 +96,63 @@ async fn no_implied_extra_scopes_or_stale_terms() {
         bad[key] = value;
         expect(&app, Method::PUT, PATH, &h, bad, code).await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn previous_agreement_is_history_only_until_a_new_decision() {
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let h = account(&app, "alice");
+    let key = auth::account_key("https://issuer.test", "alice");
+    let scopes = json!([
+        "research",
+        "proof",
+        "inventory",
+        "paper",
+        "joint",
+        "identity",
+        "transfer",
+        "github",
+        "zenodo"
+    ]);
+    let old = json!({
+        "revision": 1, "termsVersion": PREVIOUS_VERSION, "termsDigest": PREVIOUS_DIGEST,
+        "scopes": scopes, "changedAt": 1798464000000_i64
+    });
+    app.store
+        .durable_collection(super::COLLECTION)
+        .insert_one(mongodb::bson::doc! {
+            "_id": super::key(&app, &key).unwrap(),
+            "revision": 1_i64,
+            "history": [mongodb::bson::serialize_to_document(&old).unwrap()]
+        })
+        .await
+        .unwrap();
+    let current = expect(&app, Method::GET, PATH, &h, Value::Null, 200).await;
+    assert_eq!(current["termsVersion"], "2026-12-29.1");
+    assert_eq!(current["revision"], 1);
+    assert_eq!(current["history"], json!([old]));
+    assert_eq!(current["scopes"], json!([]));
+    assert!(!super::archive_authorized(&app, &key, 1).await.unwrap());
+    let mut row = mongodb::bson::Document::new();
+    assert!(super::inventory_basis(&app, &key, Some(1), &mut row)
+        .await
+        .is_err());
+    let mut stale = old.clone();
+    stale.as_object_mut().unwrap().remove("changedAt");
+    expect(&app, Method::PUT, PATH, &h, stale, 409).await;
+    assert_eq!(
+        expect(&app, Method::GET, PATH, &h, Value::Null, 200).await,
+        current
+    );
+    let choice = input(1, json!(["research"]));
+    let saved = expect(&app, Method::PUT, PATH, &h, choice, 200).await;
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["history"][0], old);
+    assert_eq!(saved["scopes"], json!(["research"]));
+    assert!(!super::archive_authorized(&app, &key, 2).await.unwrap());
+    db.drop().await.unwrap();
 }
 
 #[tokio::test]
