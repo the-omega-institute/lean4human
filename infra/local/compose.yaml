@@ -99,6 +99,7 @@ services:
     volumes:
       - ../../web:/app/web:ro
       - ../../locales.json:/app/locales.json:ro
+      - ../../api/src/research-agreement.json:/app/api/src/research-agreement.json:ro
       - modules:/app/web/node_modules
     environment:
       L4H_API_PORTS: 3001,3002,3003
