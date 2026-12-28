@@ -533,3 +533,117 @@ async fn personal_connection_enforces_signed_delegation_and_live_owned_connectio
     }
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn research_consent_follows_signed_person_and_replays_only_existing_grants() {
+    let upstream = MockIdentity::new().await;
+    let app = upstream.app().await;
+    let path = crate::research_consent::PATH;
+    let mut web = browser(&app, PERSON, None);
+    web.insert("x-chrono-expected-subject", PERSON.parse().unwrap());
+    let empty = expect(&app, M::GET, path, &web, Value::Null, 200).await;
+    let mut choice = json!({"revision":0,"termsVersion":empty["termsVersion"],"termsDigest":empty["termsDigest"],"scopes":["research","inventory"]});
+    expect(&app, M::PUT, path, &personal(PERSON), choice.clone(), 401).await;
+    let saved = expect(&app, M::PUT, path, &web, choice.clone(), 200).await;
+    assert_eq!(
+        expect(&app, M::GET, path, &personal(PERSON), Value::Null, 200).await,
+        saved
+    );
+    let mut missing = personal(PERSON);
+    missing.remove(DELEGATION_HEADER);
+    expect(&app, M::GET, path, &missing, Value::Null, 401).await;
+    let (mut identity, _) = proof(PERSON);
+    identity["nyx_service_id"] = json!("registered");
+    identity["aud"] = json!("registered-portal");
+    identity["sa"] = json!(true);
+    let mut service = HeaderMap::new();
+    service.insert(IDENTITY_HEADER, signed(&identity).parse().unwrap());
+    expect(&app, M::GET, path, &service, Value::Null, 403).await;
+    let mut paper = inventory('a');
+    paper["researchConsentRevision"] = json!(1);
+    let mut no_license = paper.clone();
+    no_license.as_object_mut().unwrap().remove("contentLicense");
+    expect(&app, M::POST, PAPERS, &personal(PERSON), no_license, 400).await;
+    let first = expect(&app, M::POST, PAPERS, &personal(PERSON), paper.clone(), 200).await;
+    let mut another = inventory('b');
+    another["researchConsentRevision"] = json!(1);
+    // Authorization never raises the normal one-slot submission quota.
+    expect(
+        &app,
+        M::POST,
+        PAPERS,
+        &personal(PERSON),
+        another.clone(),
+        429,
+    )
+    .await;
+    app.store
+        .durable_collection("settings")
+        .insert_one(
+            doc! {"_id":"paper-review","submissionQuota":{"base":2,"creditsPerSlot":3,"cap":20}},
+        )
+        .await
+        .unwrap();
+    let second = expect(&app, M::POST, PAPERS, &personal(PERSON), another, 200).await;
+    assert_ne!(first["id"], second["id"]);
+    assert!(first.get("researchConsentRevision").is_none());
+    assert_eq!(first["contentLicense"], "CC-BY-4.0");
+    let comments = format!("{PAPERS}/{}/comments", first["id"].as_str().unwrap());
+    let mut note = json!({"contentLicense":"CC-BY-4.0","message":"Check this claim.","researchConsentRevision":1});
+    let posted = expect(
+        &app,
+        M::POST,
+        &comments,
+        &personal(PERSON),
+        note.clone(),
+        200,
+    )
+    .await;
+    assert!(posted.get("researchConsentRevision").is_none());
+    for (collection, count) in [("papers", 2), ("paper_comments", 1)] {
+        assert_eq!(app.store.durable_collection(collection).count_documents(doc!{"researchConsentRevision":1_i64,"licenseBasis":"standing","researchTermsDigest":empty["termsDigest"].as_str().unwrap()}).await.unwrap(),count);
+    }
+    choice["revision"] = json!(1);
+    choice["scopes"] = json!([]);
+    expect(&app, M::PUT, path, &web, choice, 200).await;
+    assert_eq!(
+        expect(&app, M::POST, PAPERS, &personal(PERSON), paper, 200).await["id"],
+        first["id"]
+    );
+    assert_eq!(
+        expect(
+            &app,
+            M::POST,
+            &comments,
+            &personal(PERSON),
+            note.clone(),
+            200
+        )
+        .await,
+        posted
+    );
+    note["message"] = json!("A new correction.");
+    expect(
+        &app,
+        M::POST,
+        &comments,
+        &personal(PERSON),
+        note.clone(),
+        409,
+    )
+    .await;
+    note.as_object_mut()
+        .unwrap()
+        .remove("researchConsentRevision");
+    expect(&app, M::POST, &comments, &personal(PERSON), note, 200).await;
+    assert_eq!(
+        app.store
+            .durable_collection("paper_comments")
+            .count_documents(doc! {"licenseBasis":"single"})
+            .await
+            .unwrap(),
+        1
+    );
+    app.store.db.drop().await.unwrap();
+}

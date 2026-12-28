@@ -110,7 +110,7 @@
   "paperModeLean": "Solve in Lean only",
   "paperModePaper": "Solve and write a paper",
   "paperModeDoi": "Solve, write a paper and request a DOI",
-  "paperAuthorization": "You can change this for each task. Saving preferences does not authorize archiving or DOI registration. Each version needs separate approval.",
+  "paperAuthorization": "Preferences only select a task. Publication and deposit require applicable ongoing or one-off authorization. The platform reviews each edition before DOI registration.",
   "paperAuthor": "Author name (optional, up to 100 characters)",
   "paperOrcid": "ORCID iD on the paper",
   "paperNone": "Omit iD",

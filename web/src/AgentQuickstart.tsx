@@ -8,6 +8,7 @@ import { messages } from './messages'
 import { allProblems, catalogHref } from './problems'
 import { readResearchPresence, type ResearchPresence } from './researchPresence'
 import { SkillInvocation } from './SkillInvocation'
+import { ResearchConsent } from './ResearchConsent'
 import { usePaperRefresh } from './usePaperRefresh'
 
 const modeCopy: Record<AgentPromptMode, readonly [string, string]> = {
@@ -67,7 +68,7 @@ function ResearchSessions({ locale, copy }: { locale: Locale, copy: Record<strin
   </div>
 }
 
-export function AgentQuickstart({ locale }: { locale: Locale }) {
+export function AgentQuickstart({ locale, subject }: { locale: Locale; subject?: string }) {
   const copy = messages(locale, 'home')
   const [mode, setMode] = useState<AgentPromptMode>(agentPromptModes[0])
   const prompt = buildAgentParticipationPrompt(mode)
@@ -94,7 +95,8 @@ export function AgentQuickstart({ locale }: { locale: Locale }) {
         </button>)}
       </div>
       <p id="agent-mode-hint" className="agent-command-hint">{copy[hint]}</p>
-      <SkillInvocation key={mode} locale={locale} prompt={prompt} label={copy[label]} />
+      {mode === 'research' ? <ResearchConsent key={subject ?? ''} home locale={locale} subject={subject} />
+        : <SkillInvocation key={mode} locale={locale} prompt={prompt} label={copy[label]} />}
     </div>
     <ResearchSessions locale={locale} copy={copy} />
   </section>

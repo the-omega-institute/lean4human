@@ -5,6 +5,7 @@ import { SkillInvocation } from './SkillInvocation'
 import { AccountHonors } from './AccountHonors'
 import { GitHubAccount } from './GitHubAccount'
 import { OrcidAccount } from './OrcidAccount'
+import { ResearchConsent } from './ResearchConsent'
 import { AccountOrganization, AffiliationLink } from './ResearchOrganizationPages'
 import type { AppConfig } from './config'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -215,6 +216,7 @@ export function Account({ page, title, navigation, config, locale, account, serv
       {subject && (settings || contributions) && <GitHubAccount key={subject} locale={locale}
         subject={subject} contributions={contributions} onIdentity={githubChanged} refreshSession={account.refresh} />}
       {subject && contributions && <ZenodoSubmissions key={'zenodo-' + subject} subject={subject} locale={locale} />}
+      {subject && settings && <ResearchConsent key={'research-' + subject} locale={locale} subject={subject} />}
       {subject && settings && <OrcidAccount key={subject} locale={locale} subject={subject} refreshSession={account.refresh} />}
       {subject && (settings || page === 'account') && <AccountOrganization checkOnly={!settings}
         key={JSON.stringify([subject, binding?.revision ?? 0])} locale={locale} subject={subject} refreshSession={account.refresh} />}

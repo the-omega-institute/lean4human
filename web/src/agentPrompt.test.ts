@@ -31,12 +31,15 @@ test('each home goal names the skill, scopes the work and checks stable releases
   }
 })
 
-test('home always copies the original three lines without topic settings', () => {
+test('home preserves three lines and bounds autonomous research without changing single tasks', () => {
   for (const copy of [en, zh]) {
     for (const mode of agentPromptModes) {
       const task = buildAgentParticipationPrompt(mode)
       const skill = mode === 'research' ? 'lean4human-auto' : 'lean4human-prove (mode=' + mode + ')'
-      const header = copy.agentGoal.replace('{skill}', skill).replace('{goal}', copy[`agentGoal_${mode}`])
+      const goal = mode === 'research'
+        ? [copy.agentGoal_research, copy.agentPrivate, copy.agentReview, canonicalSiteUrl(copy.agentAgreementPath)].join(' ')
+        : copy[`agentGoal_${mode}`]
+      const header = copy.agentGoal.replace('{skill}', skill).replace('{goal}', goal)
       assert.equal(buildGoalPrompt(task, copy).text, [
         '/goal ' + header,
         copy.agentUpdates,
@@ -57,12 +60,12 @@ test('extra account data cannot change public goals or reach the clipboard', () 
   }
 })
 
-test('only the default autonomous research goal links to the public CMA entry', () => {
+test('only the autonomous research goal offers manual paste into a blank CMA session', () => {
   const research = buildAgentParticipationPrompt('research')
   for (const copy of [en, zh]) {
     const { cmaHref } = buildGoalPrompt(research, copy)
     assert.ok(cmaHref)
-    assert.match(cmaHref, /^https:\/\/cma\.nyxid\.ai\/api\/v1\/triggers\/public\/pub_[a-f0-9]{32}\/open\/plc_[a-f0-9]{32}$/)
+    assert.equal(cmaHref, 'https://cma.nyxid.ai/')
     for (const mode of agentPromptModes.filter(mode => mode !== 'research')) {
       assert.equal(buildGoalPrompt(buildAgentParticipationPrompt(mode), copy).cmaHref, undefined)
     }
@@ -126,4 +129,22 @@ test('canonical site URL falls back for malformed URLs and values that are not H
     'https://user:password@example.org', 'https://example.org/path', 'https://example.org/?',
     'https://example.org/#', 'https://example.org\\', 'https://ex\nample.org',
   ]) assert.equal(canonicalSiteUrl('/en/problems', origin), canonicalSiteUrl('/en/problems'), origin)
+})
+
+test('safe default and verified goals are scoped to site and cannot launch an unscoped CMA trigger', () => {
+  for (const copy of [en, zh]) {
+    const task = buildAgentParticipationPrompt('research')
+    const basic = buildGoalPrompt(task, copy)
+    const verified = buildGoalPrompt({ ...task, researchScopes: ['research', 'inventory'] }, copy)
+    assert.match(basic.text, /私稿|private drafts/)
+    assert.doesNotMatch(basic.text, /inventory|已授权/)
+    assert.match(verified.text, /research, inventory/)
+    assert.doesNotMatch(verified.text, /identity,|github,|zenodo,/)
+    for (const goal of [basic, verified]) {
+      assert.match(goal.text, /#contribution-terms/)
+      assert.match(goal.text, /DOI/)
+      assert.match(goal.text, /核实|verify/i)
+      assert.doesNotMatch(goal.cmaHref ?? '', /triggers/)
+    }
+  }
 })

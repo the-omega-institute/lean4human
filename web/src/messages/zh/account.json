@@ -110,7 +110,7 @@
   "paperModeLean": "只解题（Lean）",
   "paperModePaper": "解题并写论文",
   "paperModeDoi": "解题、写论文并申请 DOI",
-  "paperAuthorization": "每次任务都可以调整。保存偏好不会授权归档或注册 DOI，每个版本都需要单独授权。",
+  "paperAuthorization": "偏好只选择任务。公开与归档须有适用的持续或单次授权，平台会在每版发放 DOI 前重新审核。",
   "paperAuthor": "论文署名（可留空，最多 100 个字符）",
   "paperOrcid": "论文中的 ORCID iD",
   "paperNone": "不附 iD",

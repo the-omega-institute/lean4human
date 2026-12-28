@@ -164,5 +164,32 @@ async fn two_devices_replay_withdraw_race_and_restart() {
     expect(&peer, Method::PUT, PATH, &h, allowed, 200).await;
     assert!(!super::archive_authorized(&peer, &key, 1).await.unwrap());
     assert!(super::archive_authorized(&peer, &key, 3).await.unwrap());
+    let row_id = super::key(&app, &key).unwrap();
+    let storage = app.store.durable_collection(super::COLLECTION);
+    storage
+        .update_one(
+            mongodb::bson::doc! {"_id":&row_id},
+            mongodb::bson::doc! {"$set":{"history.2.termsVersion":"expired"}},
+        )
+        .await
+        .unwrap();
+    let expired = expect(&peer, Method::GET, PATH, &h, Value::Null, 200).await;
+    assert_eq!(expired["scopes"], json!([]));
+    assert_eq!(expired["history"][2]["termsVersion"], "expired");
+    assert!(!super::archive_authorized(&peer, &key, 3).await.unwrap());
+    storage
+        .update_one(
+            mongodb::bson::doc! {"_id":&row_id},
+            mongodb::bson::doc! {"$set":{"history.2.scopes":["unknown"]}},
+        )
+        .await
+        .unwrap();
+    expect(&peer, Method::GET, PATH, &h, Value::Null, 503).await;
+    assert!(super::archive_authorized(&peer, &key, 3).await.is_err());
+    let mut single = mongodb::bson::Document::new();
+    super::inventory_basis(&peer, &key, None, &mut single)
+        .await
+        .unwrap();
+    assert_eq!(single.get_str("licenseBasis").unwrap(), "single");
     db.drop().await.unwrap();
 }

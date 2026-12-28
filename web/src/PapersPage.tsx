@@ -4,6 +4,7 @@ import { progressChanged, submissionGroup, submissionWait } from './papers'
 import { paperReturnHref } from './paperRoutes'
 import type { FormEvent } from 'react'
 import { SkillInvocation } from './SkillInvocation'
+import { ResearchAgreement } from './ResearchConsent'
 import { Activity, ArrowDown, ArrowUpRight, BookOpenText, FilePenLine, Library, ListChecks, NotebookPen, UserRound } from 'lucide-react'
 import type { BrowserAccount } from './useBrowserAccount'
 import { PaperAssignments } from './PaperAssignments'
@@ -524,6 +525,7 @@ export default function PapersPage({ locale, account, route, hash }: {
     {!mine && !nominations && <section className="contribution-terms" aria-labelledby="contribution-terms">
       <h2 id="contribution-terms" tabIndex={-1}>{copy.contributionTerms}</h2>
       <p>{copy.topicTaskTerms}</p>
+      <ResearchAgreement locale={locale} />
       <p>{copy.grantTerms}{' '}<a href={ccBy}>{copy.licenseText}</a></p>
       <p>{copy.reuseTerms}</p>
       <p>{copy.creditTerms}</p>
