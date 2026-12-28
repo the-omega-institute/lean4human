@@ -1980,9 +1980,29 @@ async fn exercise_agent_review(app: &App) {
             assert_eq!(hash(&bytes), detail["work"]["tex_sha256"]);
         }
     }
-    let approve = json!({"action":"approve","revision":2,"requestId":uuid::Uuid::new_v4(),
+    // A disconnected operator may release the task, then return to the same
+    // edition. The first lease cannot approve even when the actor is unchanged.
+    let handoff = async |action: &str, revision: i64| {
+        let request = json!({"action":action,"revision":revision,
+            "requestId":uuid::Uuid::new_v4(),"agentDisclosure":disclosure});
+        expect(app, Method::POST, &url, &agent(), request, 200).await
+    };
+    let released = handoff("release", 2).await;
+    assert_eq!(released["status"], "pending");
+    assert_eq!(released["claimedByMe"], false);
+    let pending = expect(app, Method::GET, &url, &admin, Value::Null, 200).await;
+    assert_eq!(pending["history"][1], released["receipt"]);
+    let renewed = handoff("claim", 3).await;
+    assert_eq!(renewed["claimedByMe"], true);
+    assert_eq!(renewed["revision"], 4);
+    assert_eq!(renewed["evidence"], detail["evidence"]);
+    let approve = json!({"action":"approve","revision":4,"requestId":uuid::Uuid::new_v4(),
         "expectedRightsDigest":detail["evidence"],"rightsVerified":true,"agentDisclosure":disclosure,
         "evidence":"Synthetic p.1 and TeX match, creator evidence and CC BY checked."});
+    let mut stale = approve.clone();
+    stale["revision"] = json!(2);
+    stale["requestId"] = json!(uuid::Uuid::new_v4());
+    expect(app, Method::POST, &url, &agent(), stale, 409).await;
     let send = async || {
         let (status, headers, result) =
             raw_call(app, Method::POST, &url, agent(), approve.clone()).await;
@@ -2023,10 +2043,15 @@ async fn exercise_agent_review(app: &App) {
     expect(app, Method::POST, &url, &agent(), approve, 403).await;
     let visible = expect(app, Method::GET, &url, &admin, Value::Null, 200).await;
     assert_eq!(visible["status"], "approved");
-    assert_eq!(visible["revision"], 3);
+    assert_eq!(visible["revision"], 5);
     assert_eq!(
         visible["history"],
-        json!([claimed["receipt"], approved["receipt"]])
+        json!([
+            claimed["receipt"],
+            released["receipt"],
+            renewed["receipt"],
+            approved["receipt"]
+        ])
     );
     assert!(visible["doi"].is_null());
     assert_eq!(

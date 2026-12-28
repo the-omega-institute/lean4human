@@ -458,28 +458,105 @@ async fn legacy_startup_freezes_queue_and_preserves_citations() {
     let receipt = approved(1);
     let id = receipt.id();
     let published = approved(2).id();
+    let uncertain = approved(3).id();
     let mut batch = Submission {
         id: String::new(),
         account: receipt.approval.account.clone(),
         origin: receipt.origin.clone(),
         uploader: "77".into(),
-        editions: vec![id.clone(), published.clone()],
+        editions: vec![id.clone(), published.clone(), uncertain.clone()],
     };
     batch.id = batch.identity();
     let mut row = batch.filter();
-    row.extend(doc!{"platform":true,"queued":true,"items":{(&id):{"state":"pending"},(&published):{"state":"verified","doi":"10.5072/zenodo.42"}}});
+    row.extend(doc! {"platform":true,"queued":true,"items":{
+        (&id):{"state":"pending"},
+        (&published):{"state":"verified","doi":"10.5072/zenodo.42"},
+        (&uncertain):{"state":"publishing"}
+    }});
     let batches = app.store.durable_collection(HISTORY);
     batches.insert_one(row).await.unwrap();
+    let jobs = app.store.durable_collection(JOBS);
+    // A create was sent, but no draft ID came back. No publication was sent.
+    let original = doc! {"_id":"unresolved","batch":&batch.id,"edition":&uncertain,
+    "service":"https://sandbox.zenodo.org","origin":&batch.origin,"revision":2i64,
+    "job":json!({"phase":"uncertain","steps":{"create":{"status":"uncertain","request_sha256":"a".repeat(64)}}}).to_string()};
+    jobs.insert_one(original.clone()).await.unwrap();
+    let mut new = Submission {
+        editions: vec![approved(4).id()],
+        ..batch.clone()
+    };
+    new.id = new.identity();
+    let mut queued = new.filter();
+    queued.insert("queued", true);
+    let current = app.store.durable_collection(BATCHES);
+    current.insert_one(queued.clone()).await.unwrap();
+    let reviews = app.store.durable_collection(review::REVIEWS);
+    let pending = doc! {"_id":"new","batch":&new.id,"edition":&new.editions[0],"status":"pending",
+    "account":&new.account,"origin":&new.origin,"service":"https://sandbox.zenodo.org","revision":1i64};
+    reviews.insert_one(pending.clone()).await.unwrap();
     freeze_legacy(&app, &batch.origin).await.unwrap();
-    assert_eq!(batches.count_documents(doc!{"queued":false,(format!("items.{id}.state")):"needs_evidence",(format!("items.{published}.doi")):"10.5072/zenodo.42"}).await.unwrap(),1);
-    assert_eq!(batches.count_documents(batch.filter()).await.unwrap(), 0);
+    let frozen = batches
+        .find_one(doc! {"_id":&batch.id})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!frozen.get_bool("queued").unwrap());
+    let items = frozen.get_document("items").unwrap();
     assert_eq!(
-        app.store
-            .durable_collection(JOBS)
-            .count_documents(doc! {})
+        items.get_document(&id).unwrap().get_str("state").unwrap(),
+        "needs_evidence"
+    );
+    assert_eq!(
+        items
+            .get_document(&uncertain)
+            .unwrap()
+            .get_str("state")
+            .unwrap(),
+        "uncertain"
+    );
+    assert_eq!(
+        items.get_document(&published).unwrap(),
+        &doc! {"state":"verified","doi":"10.5072/zenodo.42"}
+    );
+    // Disable the publisher for rollback. A pre-review worker cannot select
+    // the new batch. Check the legacy selector without running an old writer.
+    let mut paused = env.clone();
+    paused.remove("ZENODO_CLIENT_SECRET");
+    let rollback = Application::new(defaults(), &paused).await.unwrap();
+    assert!(rollback.zenodo.is_none());
+    let legacy = rollback.store.durable_collection(HISTORY);
+    assert_eq!(legacy.count_documents(batch.filter()).await.unwrap(), 0);
+    assert_eq!(
+        legacy
+            .count_documents(
+                doc! {"origin":&batch.origin,"platform":true,"queued":true,"done":{"$ne":true}}
+            )
             .await
             .unwrap(),
         0
     );
+    assert_eq!(
+        legacy.count_documents(doc! {"_id":&new.id}).await.unwrap(),
+        0
+    );
+    assert_eq!(
+        current.find_one(new.filter()).await.unwrap(),
+        Some(queued.clone())
+    );
+    let restored = Application::new(defaults(), &env).await.unwrap();
+    assert!(restored.zenodo.is_some());
+    freeze_legacy(&restored, &batch.origin).await.unwrap();
+    process(&restored, new).await.unwrap();
+    assert_eq!(
+        batches.find_one(doc! {"_id":&batch.id}).await.unwrap(),
+        Some(frozen)
+    );
+    assert_eq!(
+        reviews.find_one(doc! {"_id":"new"}).await.unwrap(),
+        Some(pending)
+    );
+    assert_eq!(current.find_one(doc! {}).await.unwrap(), Some(queued));
+    assert_eq!(jobs.count_documents(doc! {}).await.unwrap(), 1);
+    assert_eq!(jobs.find_one(doc! {}).await.unwrap(), Some(original));
     db.drop().await.unwrap();
 }
