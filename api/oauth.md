@@ -109,6 +109,10 @@ GitHub sends a signed workflow notification for the registered topic repository.
 
 To refresh one problem, a current organization administrator uses a personal NyxID connection with a signed proxy assertion and `account:read` delegation. Send `POST /api/v1/admin/problems/{problemId}/solution-paper/refresh` as JSON with only the required [agentDisclosure](../docs/PRD-agent-disclosure.zh.md). The server selects the repository and version. A successful refresh returns 200 with the saved link metadata. A changed topic or newer release can return 409. Read the current metadata before deciding whether to retry. A provider failure returns 503. Refreshing a link never starts a deposit or a batch update.
 
+When a signed callback processes a public manuscript, the receiver checks the PDF and ZIP against the manifest. It hashes chunks with SHA-256 and MD5, uses anonymous temporary files to inspect the page tree and source, then creates `solution-papers/<sha256>.pdf` and `.zip` in the site's chrono-cdn without overwriting objects. On a cold start it checks the GitHub version and manifest again, verifies existing objects and stops on conflicts. The `solution_files_ready` event confirms both files. DOI issuance requires a separate receipt.
+
+After checking authorization, the publisher reads from the same CDN anonymously (`archive_source`) and sends a fixed-length request to Zenodo (`archive_upload`). It reads at most 8 KiB at a time and verifies length, EOF and SHA-256 before releasing the final chunk. After a write timeout or HTTP 504, retain the operation ID and reconcile the original draft or record through the ledger. Keep the ledger and confirmed objects across rollbacks. Never replay an unresolved write.
+
 ## Platform publication on Zenodo
 
 A direct request to run a research skill authorizes the selected task within the contributor’s rights. GitHub-only work uses the original GitHub account, site, repository and frozen target. Keep existing limits and withdrawals. Skip portal login and standing grants. Check contributions and rights for each version. Omit the deposit declaration if the site or skill lacks per-version review.
