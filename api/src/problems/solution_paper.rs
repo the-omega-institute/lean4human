@@ -3,6 +3,7 @@
 use super::{
     catalog_collation, problem_identifier_filter, published_evidence, repository_url, MAX_TIME,
 };
+use crate::papers::files::Storage;
 use crate::{
     proofs,
     provisioning::{
@@ -17,21 +18,25 @@ use axum::{
     http::{header, HeaderMap, Method, StatusCode},
     Json,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::TryStreamExt;
+use md5::{Digest, Md5};
 use mongodb::bson::{self, doc, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    io::{Cursor, Read},
-    sync::Mutex,
+    io::{Read, Seek},
+    sync::{Arc, Mutex},
 };
+use tokio::io::AsyncWriteExt;
 use utoipa::ToSchema;
 
 const NOTE: &str = "paper/note.tex";
 pub(crate) const RELEASE_PATH: &str = ".github/workflows/layer-lean4human-solution-paper.yml";
 const WORKFLOW: &str = "layer-lean4human-solution-paper.yml";
 const TEX_LIMIT: usize = 256 * 1024;
+const PDF_LIMIT: usize = 16 * 1024 * 1024;
 const READ: FailureCode = FailureCode::TargetReadUnavailable;
 const UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
@@ -343,8 +348,23 @@ struct Paper {
     published: Option<String>,
     metadata: Manifest,
     manifest_sha256: String,
-    pdf: Bytes,
-    source: Bytes,
+    pdf: Original,
+    source: Original,
+}
+
+/// The URL comes only from the local site binding, never from a submission.
+#[derive(Clone)]
+pub(crate) struct Original {
+    pub(crate) sha256: String,
+    pub(crate) size: usize,
+    pub(crate) url: String,
+}
+
+impl Original {
+    // verus-boundary 0d6c5d997972956de8f91592b980b2d5aae9ec468ce9bd4894d654153a15fe5d Expose the original length for serialization of the frozen GitHub work record.
+    fn len(&self) -> usize {
+        self.size
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -354,7 +374,7 @@ struct Asset {
     digest: String,
 }
 
-// Only publication can reuse verified bytes, after rechecking mutable identities.
+// Reuse only the descriptors for this exact release after checking mutable identities.
 #[derive(PartialEq, Eq)]
 pub(crate) struct Version {
     published: Option<String>,
@@ -368,7 +388,202 @@ pub(crate) struct Version {
 }
 
 #[derive(Default)]
-pub(super) struct Cache(Mutex<Option<(Version, Paper)>>);
+pub(super) struct Cache {
+    last: Mutex<Option<(Version, Paper)>>,
+    storage: Option<Arc<Storage>>,
+    #[cfg(test)]
+    objects: Mutex<HashMap<String, Bytes>>,
+    #[cfg(test)]
+    mock: std::sync::OnceLock<()>,
+}
+
+impl Cache {
+    // verus-boundary 998e8800556a855e361cc146ccf0da10249ced43d7f694196484e102ce280516 Share the configured storage handle across the release and presentation readers.
+    pub(super) fn new(storage: Arc<Storage>) -> Self {
+        Self {
+            storage: Some(storage),
+            ..Self::default()
+        }
+    }
+
+    // verus-boundary 27fdd2f6e4387f573e19bc6d5d9de1b734c1de846d46b310bad8c75661939a4e Build the bound CDN URL and copy the GitHub descriptor into an Original.
+    fn describe(&self, asset: &Asset, pdf: bool) -> Result<Original> {
+        #[cfg(test)]
+        if self.storage.is_none() || self.mock.get().is_some() {
+            return Ok(Original {
+                url: format!("https://cdn.invalid/{}", asset.digest),
+                sha256: asset.digest.clone(),
+                size: asset.size,
+            });
+        }
+        Ok(Original {
+            url: self
+                .storage
+                .as_ref()
+                .ok_or(UNAVAILABLE)?
+                .solution_url(&asset.digest, pdf)?,
+            sha256: asset.digest.clone(),
+            size: asset.size,
+        })
+    }
+
+    // verus-boundary ac43a560d50aa34ab4f11c59e452a942bf75dba4d27e136689aecca157962dbe Forward the lookup to the configured object store.
+    async fn exists(&self, http: &reqwest::Client, item: &Original, pdf: bool) -> Result<bool> {
+        #[cfg(test)]
+        if self.storage.is_none() || self.mock.get().is_some() {
+            return Ok(self.objects.lock().unwrap().contains_key(&item.url));
+        }
+        self.storage
+            .as_ref()
+            .ok_or(UNAVAILABLE)?
+            .solution_exists(http, &item.sha256, pdf, item.size)
+            .await
+    }
+
+    // verus-boundary 7a783b3283a4ddc1f3b88184800c818719dcee8d81843b9ecf29f93a2dd8ccce Pass the validated anonymous file to the conditional CDN writer on a cache miss.
+    async fn store(&self, http: &reqwest::Client, staged: Staged, pdf: bool) -> Result<Original> {
+        let Staged {
+            item,
+            file,
+            md5,
+            exists,
+        } = staged;
+        if !exists {
+            #[cfg(test)]
+            if self.storage.is_none() || self.mock.get().is_some() {
+                tests::store_mock(self, &item, file, &md5);
+                return Ok(item);
+            }
+            self.storage
+                .as_ref()
+                .ok_or(UNAVAILABLE)?
+                .store_solution(http, &item.sha256, pdf, item.size, &md5, file)
+                .await?;
+        }
+        Ok(item)
+    }
+
+    // verus-boundary bd610230044edd2030ff80a14d30297f8c74fe0d29ab4ee9f20536acacaf98b5 Open the site-bound CDN representation over HTTP.
+    async fn read(&self, http: &reqwest::Client, item: &Original) -> Result<reqwest::Response> {
+        #[cfg(test)]
+        if self.storage.is_none() || self.mock.get().is_some() {
+            let bytes = self
+                .objects
+                .lock()
+                .unwrap()
+                .get(&item.url)
+                .cloned()
+                .ok_or(MISSING)?;
+            return Ok(axum::http::Response::new(bytes).into());
+        }
+        let response = http
+            .get(&item.url)
+            .timeout(std::time::Duration::from_secs(90))
+            .send()
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        if response.url().as_str() != item.url {
+            return Err(UNAVAILABLE);
+        }
+        Ok(response)
+    }
+}
+
+// Signing the conditional CDN PUT requires the MD5 up front. ZIP validation
+// needs seeking. The anonymous file has a single owner and no persistent name.
+struct Staged {
+    item: Original,
+    file: std::fs::File,
+    md5: String,
+    exists: bool,
+}
+
+impl Staged {
+    // verus-boundary 092cd7e0681d9e5997bacf87662931188798cf1afca726bc1d3335dfef28ba29 Stream HTTP chunks into an anonymous Tokio file through archive_response, body_fits and asset_integrity.
+    async fn receive(
+        item: Original,
+        mut response: reqwest::Response,
+        exists: bool,
+    ) -> Result<Self> {
+        let length = response.content_length();
+        if !policy::archive_response(
+            response.status().as_u16(),
+            response.headers().contains_key(header::CONTENT_RANGE),
+            length.is_some(),
+            length.unwrap_or_default(),
+            item.size as u64,
+        ) {
+            return Err(MISSING);
+        }
+        let file = tokio::task::spawn_blocking(tempfile::tempfile)
+            .await
+            .map_err(|_| UNAVAILABLE)?
+            .map_err(|_| UNAVAILABLE)?;
+        let mut file = tokio::fs::File::from_std(file);
+        file.set_max_buf_size(64 * 1024);
+        let mut md5 = Md5::new();
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut size = 0;
+        while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+            if !policy::body_fits(size, chunk.len(), item.size) {
+                return Err(MISSING);
+            }
+            size += chunk.len();
+            digest.update(&chunk);
+            md5.update(&chunk);
+            file.write_all(&chunk).await.map_err(|_| UNAVAILABLE)?;
+        }
+        let actual: String = digest
+            .finish()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if !policy::asset_integrity(size, item.size, actual == item.sha256) {
+            return Err(MISSING);
+        }
+        file.flush().await.map_err(|_| UNAVAILABLE)?;
+        Ok(Self {
+            item,
+            file: file.into_std().await,
+            md5: STANDARD.encode(md5.finalize()),
+            exists,
+        })
+    }
+
+    // verus-boundary 58d300e1ed8a25f513e6abf6def6a795c7445b71f3699fbc3f4d5e9026710073 Map the anonymous file read-only and forward lopdf page and encryption results to archive_pdf.
+    fn inspect_pdf(&self) -> Result<()> {
+        // SAFETY: receive() exclusively owns this anonymous file, finishes
+        // all writes before returning, and never hands it off until unmap.
+        let bytes = unsafe { memmap2::Mmap::map(&self.file) }.map_err(|_| UNAVAILABLE)?;
+        // Walk the actual page tree. The metadata-only loader trusts /Count.
+        // Keep the tree, including nodes in object streams, but discard page
+        // contents, images and fonts as the parser visits them.
+        use lopdf::{LoadOptions, Object};
+        let mut options = LoadOptions::with_filter(|id, obj| match obj {
+            Object::Stream(stream) if stream.dict.has_type(b"ObjStm") => Some((id, Object::Null)),
+            Object::Dictionary(dict)
+                if dict.has_type(b"Page")
+                    || dict.has_type(b"Pages")
+                    || dict.has_type(b"Catalog") =>
+            {
+                Some((id, obj.clone()))
+            }
+            Object::Reference(_) | Object::Array(_) => Some((id, obj.clone())),
+            _ => None,
+        });
+        options.max_decompressed_size = Some(PDF_LIMIT);
+        let doc = lopdf::Document::load_mem_with_options(&bytes, options).map_err(|_| MISSING)?;
+        if !policy::archive_pdf(
+            bytes.starts_with(b"%PDF-"),
+            doc.is_encrypted() || doc.trailer.has(b"Encrypt"),
+            doc.page_iter().next().is_some(),
+        ) {
+            return Err(MISSING);
+        }
+        Ok(())
+    }
+}
 
 struct Reader<'a> {
     access: &'a ProofAccess<'a>,
@@ -452,9 +667,9 @@ fn asset(rows: &[Value], name: &str, limit: u64) -> Result<Asset> {
     })
 }
 
-// verus-boundary 099c83796f6d07cc9c75bada262f664be714138bd268d8bedbc1ca03f41eb5f3 Pass the ZIP directory, bounded stored entry and decoded text to paper_source and paper_text.
-fn check_source(source: &[u8], tex: &[u8]) -> Result<()> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(source)).map_err(|_| MISSING)?;
+// verus-boundary 143d77b1da11f2267cc94e53cab5b18a4a4b4aad71914e786ecb6310fcccd170 Pass the ZIP directory, bounded stored entry and decoded text to paper_source and paper_text.
+fn check_source(source: impl Read + Seek, tex: &[u8]) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(source).map_err(|_| MISSING)?;
     // len() counts distinct paths. Also reject duplicate names, inconsistent
     // local headers and entries missing from the central directory.
     zip.validate_header_consistency().map_err(|_| MISSING)?;
@@ -474,15 +689,18 @@ fn check_source(source: &[u8], tex: &[u8]) -> Result<()> {
     ) {
         return Err(MISSING);
     }
-    let mut note = Vec::new();
-    file.take(TEX_LIMIT as u64 + 1)
-        .read_to_end(&mut note)
-        .map_err(|_| MISSING)?;
-    if !policy::paper_text(
-        &note,
-        tex,
-        std::str::from_utf8(tex).is_ok_and(|text| !text.trim().is_empty() && !text.contains('\0')),
-    ) {
+    let valid =
+        std::str::from_utf8(tex).is_ok_and(|text| !text.trim().is_empty() && !text.contains('\0'));
+    let mut file = file;
+    let mut buf = [0; 8192];
+    for expected in tex.chunks(buf.len()) {
+        let part = &mut buf[..expected.len()];
+        file.read_exact(part).map_err(|_| MISSING)?;
+        if !policy::paper_text(part, expected, valid) {
+            return Err(MISSING);
+        }
+    }
+    if file.read(&mut buf).map_err(|_| MISSING)? != 0 {
         return Err(MISSING);
     }
     Ok(())
@@ -524,8 +742,8 @@ impl Reader<'_> {
             .map_err(provider_error)
     }
 
-    // verus-boundary bcd4a7c6ec662823e81584be4d0a6f45ce2a59b470e0108342bf7ac14c7430ad Follow only asset_redirect with a separate unauthenticated client and verify the bounded bytes with asset_integrity.
-    async fn download(&self, asset: &Asset) -> Result<Vec<u8>> {
+    // verus-boundary a8c6bca5b07581af5047dc7e04e1d62845ca4442496bb3eb178daa4386ae7011 Open the release stream via asset_redirect without forwarding GitHub credentials.
+    async fn download(&self, asset: &Asset) -> Result<reqwest::Response> {
         let request = self
             .request(&format!("/releases/assets/{}", asset.id))
             .headers(HeaderMap::from_iter([(
@@ -555,11 +773,9 @@ impl Reader<'_> {
                     .await
                     .map_err(provider_error)?;
         }
-        let bytes = bounded(response, asset.size).await?;
-        if !policy::asset_integrity(bytes.len(), asset.size, hash(&bytes) == asset.digest) {
-            return Err(MISSING);
-        }
-        Ok(bytes)
+        github::expect_status(response, StatusCode::OK, READ)
+            .await
+            .map_err(provider_error)
     }
 
     // verus-boundary f6053a41bbdfc667f84f4c187e851f553bff12c7d04ee82945f5ad570c5fc82c Read GitHub compare and decode its merge base through ancestor_result.
@@ -580,7 +796,7 @@ impl Reader<'_> {
         ) == Some(true))
     }
 
-    // verus-boundary 3fb693e92a41018ec3f60cf3d33327437fd5be3ff360a5dd138c5084a8ec5aa3 Bind GitHub workflow, repository, branch, tag and release responses using paper_run, paper_main and paper_release.
+    // verus-boundary 9b2c878304b288249ac831178053ce33101ea7b932fb89e7de9d8d2dd2f7b948 Bind GitHub workflow, repository, branch, tag and release responses using paper_run, paper_main and paper_release.
     async fn version(&self, requested: Option<&str>) -> Result<Version> {
         let listing = self
             .json(&format!(
@@ -659,7 +875,7 @@ impl Reader<'_> {
             commit: commit.into(),
             assets: [
                 manifest,
-                asset(rows, "paper.pdf", 16 * 1024 * 1024)?,
+                asset(rows, "paper.pdf", PDF_LIMIT as u64)?,
                 asset(rows, "source.zip", TEX_LIMIT as u64 + 1024)?,
             ],
         })
@@ -795,10 +1011,22 @@ impl Reader<'_> {
         self.load_version(cache, version).await
     }
 
-    // verus-boundary d440fdc1cfc2b373c934c5698fc80c8e16c2bd15d0cbd9c62710c4623b9f1711 Read cached immutable bytes after version revalidation, or apply paper_manifest and inspect the downloaded ZIP and PDF on the blocking pool.
+    // verus-boundary 6b3e44884658e9738cfd071762523edeeda3caabb77bda09a822456dc1132e37 Open the existing CDN object or the pinned GitHub asset before staging it.
+    async fn stage(&self, cache: &Cache, asset: &Asset, pdf: bool) -> Result<Staged> {
+        let item = cache.describe(asset, pdf)?;
+        let exists = cache.exists(self.http, &item, pdf).await?;
+        let response = if exists {
+            cache.read(self.http, &item).await?
+        } else {
+            self.download(asset).await?
+        };
+        Staged::receive(item, response, exists).await
+    }
+
+    // verus-boundary d620cbbdce53e2359601addac045e407693c0b515fd02a8ac76a259158846684 Bind the GitHub manifest and both inspected files before sharing the CDN descriptors.
     async fn load_version(&self, cache: &Cache, version: Version) -> Result<Paper> {
         if let Some((_, paper)) = cache
-            .0
+            .last
             .lock()
             .map_err(|_| UNAVAILABLE)?
             .as_ref()
@@ -807,7 +1035,12 @@ impl Reader<'_> {
             return Ok(paper.clone());
         }
         let [manifest, pdf, source] = &version.assets;
-        let (tex, bytes) = tokio::try_join!(self.merged_note(&version), self.download(manifest))?;
+        let (tex, response) =
+            tokio::try_join!(self.merged_note(&version), self.download(manifest))?;
+        let bytes = bounded(response, manifest.size).await?;
+        if !policy::asset_integrity(bytes.len(), manifest.size, hash(&bytes) == manifest.digest) {
+            return Err(MISSING);
+        }
         let m: Manifest = serde_json::from_slice(&bytes).map_err(|_| MISSING)?;
         if !policy::paper_manifest(
             // Serde also accepts a positional sequence for a struct. Only a
@@ -823,25 +1056,34 @@ impl Reader<'_> {
         ) {
             return Err(MISSING);
         }
-        let (pdf, source) = tokio::try_join!(self.download(pdf), self.download(source))?;
+        let (pdf, source) = tokio::try_join!(
+            self.stage(cache, pdf, true),
+            self.stage(cache, source, false)
+        )?;
         let manifest_sha256 = manifest.digest.clone();
         let published = version.published.clone();
-        let paper = tokio::task::spawn_blocking(move || {
-            check_source(&source, &tex)?;
-            crate::papers::files::inspect(&pdf, pdf.len() as i64, &m.pdf_sha256)
-                .map_err(|_| MISSING)?;
-            Ok::<_, ApiError>(Paper {
-                tex: tex.into(),
-                published,
-                pdf: pdf.into(),
-                source: source.into(),
-                metadata: m,
-                manifest_sha256,
-            })
+        let (pdf, source, tex) = tokio::task::spawn_blocking(move || {
+            check_source(&source.file, &tex)?;
+            pdf.inspect_pdf()?;
+            Ok::<_, ApiError>((pdf, source, tex))
         })
         .await
         .map_err(|_| UNAVAILABLE)??;
-        *cache.0.lock().map_err(|_| UNAVAILABLE)? = Some((version, paper.clone()));
+        // Finish both conditional writes, even if one side fails.
+        let (pdf, source) = tokio::join!(
+            cache.store(self.http, pdf, true),
+            cache.store(self.http, source, false)
+        );
+        let paper = Paper {
+            tex: tex.into(),
+            published,
+            pdf: pdf?,
+            source: source?,
+            metadata: m,
+            manifest_sha256,
+        };
+        summer::tracing::info!(event="solution_files_ready",commit=%version.commit, pdf_bytes=paper.pdf.size,source_bytes=paper.source.size);
+        *cache.last.lock().map_err(|_| UNAVAILABLE)? = Some((version, paper.clone()));
         Ok(paper)
     }
 }
@@ -905,8 +1147,22 @@ pub(crate) async fn current(app: &App, work: &Value, account: &str) -> Result<()
     Ok(())
 }
 
-// verus-boundary cc75383cc488e5607749e2647e420ab821372bc9611853e507c1b4846ac09e30 Compare the complete approved provenance and both descriptors to the scoped GitHub Release, then return the verified bytes.
-pub(crate) async fn originals(app: &App, work: &Value, account: &str) -> Result<(Bytes, Bytes)> {
+// verus-boundary bdd01dce967f5cba3b33670f407833aa33dae4d2a826c07d6fa83530357c2518 Forward the two verified CDN descriptors to the publisher.
+pub(crate) async fn originals(
+    app: &App,
+    work: &Value,
+    account: &str,
+) -> Result<(Original, Original)> {
+    let (pdf, source, _) = review_files(app, work, account).await?;
+    Ok((pdf, source))
+}
+
+// verus-boundary c4f7008add9e353fe4cd602d47fd3341a993d90d01f9641b58bcd8f0d764b923 Compare the frozen provenance to the verified release and return its descriptors and bounded TeX.
+pub(crate) async fn review_files(
+    app: &App,
+    work: &Value,
+    account: &str,
+) -> Result<(Original, Original, Bytes)> {
     current(app, work, account).await?;
     let problem = work["problem"].as_str().ok_or(MISSING)?;
     let (topic, paper) =
@@ -936,7 +1192,7 @@ pub(crate) async fn originals(app: &App, work: &Value, account: &str) -> Result<
     {
         return Err(MISSING);
     }
-    Ok((paper.pdf, paper.source))
+    Ok((paper.pdf, paper.source, paper.tex))
 }
 
 // verus-boundary ef4f006b7753575db6054d8c928681b64ed36dce0d7a4376ca45ec2cc5f06da7 Verify the publication files and require their unique merged GitHub pull, independent of any website account.

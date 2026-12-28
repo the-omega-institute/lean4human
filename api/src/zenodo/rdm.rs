@@ -1,5 +1,7 @@
 //! Single authorized edition, with exclusive checkpoints supplied by the host.
+use crate::problems::solution_paper::Original;
 use serde_json::{json, Value};
+use std::io::Read;
 
 #[derive(Debug)]
 pub enum Error {
@@ -34,11 +36,15 @@ pub trait Checkpoints {
     fn create(&mut self, job: &Value) -> Result<()>;
     fn save(&mut self, job: &Value) -> Result<()>;
 }
-// verus-boundary 868ce64141e9be47009c1a5af1b28c0bb6a56d2968531b144b06b4f649b59989 Compute the ring SHA-256 digest and encode its bytes as lowercase hexadecimal.
+// verus-boundary ac8e667b1fc479f04bcd7e60a9f9cc51479cad95ea23560d9be7d0a793d0a1ce Compute the ring SHA-256 digest and encode its bytes as lowercase hexadecimal.
 fn sha(bytes: &[u8]) -> String {
+    encode(ring::digest::digest(&ring::digest::SHA256, bytes))
+}
+// verus-boundary 8aa13eb44ceba2647ca5b0f8315a5b2de865189857f8dd53ed9dccf04f8e2e05 Format a ring digest for the wire protocol and durable journal.
+fn encode(hash: ring::digest::Digest) -> String {
     use std::fmt::Write;
     let mut s = String::with_capacity(64);
-    for b in ring::digest::digest(&ring::digest::SHA256, bytes).as_ref() {
+    for b in hash.as_ref() {
         write!(s, "{b:02x}").expect("String writes cannot fail");
     }
     s
@@ -136,8 +142,15 @@ pub fn operation_key(work: &Value) -> Result<String> {
 #[path = "../../tests/zenodo_rdm.rs"]
 pub(crate) mod tests;
 
+type Reader = Box<dyn Read + Send>;
+enum Payload<'a> {
+    Json(&'a [u8]),
+    File(Box<http::Checked>),
+}
 trait Transport {
-    fn request(&mut self, method: &str, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>>;
+    fn source(&mut self, file: &Original) -> Result<Reader>;
+    fn send(&mut self, method: &str, path: &str, body: Payload<'_>, limit: usize)
+        -> Result<Reader>;
 }
 mod http;
 pub(super) use http::download;
@@ -194,13 +207,13 @@ pub(super) struct Access<'a> {
 /// The caller owns version-specific consent, OAuth account binding, exclusion,
 /// subsequent public record and artifact verification.
 /// A published DOI is obtained only from the original, published RDM record.
-// verus-boundary 324fd6004008fbdbccf34f0ce7e1c95ad0597845c886943965d8d2df24ae0cd2 Construct the blocking fixed-origin client for one OAuth grant and pass the host checkpoint adapter to run.
+// verus-boundary b1f773ec7fc0eb7a968d7f0d0200894d4718d7addb3a397927656b4f0875aad3 Construct the blocking fixed-origin client for one OAuth grant and pass the host checkpoint adapter to run.
 pub fn deposit(
     access: Access<'_>,
     uploader: &str,
     work: &Value,
-    pdf: &[u8],
-    source: &[u8],
+    pdf: &Original,
+    source: &Original,
     ledger: &mut dyn Checkpoints,
     recheck: &dyn Fn(bool) -> Result<()>,
 ) -> Result<String> {
@@ -220,24 +233,50 @@ fn number(v: &Value) -> Result<u64> {
     decimal(text(&v["id"])).ok_or(Error::Invalid("expected a numeric Zenodo record id"))
 }
 
-// verus-boundary 898c10b5b223eecc3a9566393d997d4c422ab9bb3178ec77246b8fe2e9112d6e Read a bounded RDM JSON response and discard private transport diagnostics.
+// verus-boundary a7055864f96595cddda8cfdd7e15cf970fdfad92273b018c7820f9d0a12622a5 Read a bounded RDM JSON response and discard private transport diagnostics.
 fn read(http: &mut dyn Transport, path: &str) -> Result<Value> {
-    let bytes = http.request("GET", path, &[], CAP)?;
+    let bytes = request(http, "GET", path, Payload::Json(&[]))?;
     serde_json::from_slice(&bytes).map_err(|_| Error::Retryable("invalid Zenodo read response"))
 }
 
-// verus-boundary 182378a460413baf4062ddc1613776c6fd69682f019e26661a53eae31a6ea94e Compare the two RDM file entries, wire statuses and completed sizes to the submitted byte slices.
-fn files_match(list: &Value, status: &str, files: &[(&str, &[u8]); 2]) -> bool {
+// verus-boundary c562a6e571dde83d36b42ade91b312e7fe368d18901a4031b19b7a290739ba97 Use Read::take to cap a JSON response and map transport errors.
+fn request(
+    http: &mut dyn Transport,
+    method: &str,
+    path: &str,
+    body: Payload<'_>,
+) -> Result<Vec<u8>> {
+    let response = http.send(method, path, body, CAP)?;
+    let mut out = Vec::new();
+    response
+        .take(CAP as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|_| Error::Retryable("interrupted RDM response"))?;
+    ensure(out.len() <= CAP, "oversized RDM response")?;
+    Ok(out)
+}
+
+// verus-boundary ad654c6b2f2f5849acb2d49a8bf471413ce58d6f0261322692b1562287d5aca8 Stream a draft response through Checked into a sink and map I/O failures.
+fn verify_file(http: &mut dyn Transport, path: &str, file: &Original) -> Result<()> {
+    let response = http.send("GET", path, Payload::Json(&[]), file.size)?;
+    let mut body = http::Checked::new(response, file);
+    std::io::copy(&mut body, &mut std::io::sink())
+        .map_err(|_| Error::Invalid("draft content differs"))?;
+    Ok(())
+}
+
+// verus-boundary 47939c1251c4f5044f5c1123019da11a8e05b03c46738e14b896d3417f34864d Compare RDM file entries, wire statuses and completed sizes to the bound descriptors.
+fn files_match(list: &Value, status: &str, files: &[(&str, &Original); 2]) -> bool {
     let Some(entries) = list["entries"].as_array() else {
         return false;
     };
     list["enabled"] == true
         && entries.len() == 2
-        && files.iter().all(|(name, bytes)| {
+        && files.iter().all(|(name, file)| {
             entries.iter().any(|item| {
                 item["key"] == *name
                     && item["status"] == status
-                    && (status == "pending" || item["size"].as_f64() == Some(bytes.len() as f64))
+                    && (status == "pending" || item["size"].as_f64() == Some(file.size as f64))
             })
         })
 }
@@ -263,12 +302,12 @@ fn published(
     Ok(doi.to_owned())
 }
 
-// verus-boundary 91a54b620f375752d103d9626b6b859d5106d97fe050da08ccd86f44f38f8e95 Decode durable checkpoints, apply may_write, recheck authorization and save intent before each RDM mutation.
+// verus-boundary 2868ec255bbdeb4920920a752aad49152ff7ff7642dc6b3c1ef6786adbe527a5 Decode durable checkpoints, apply zenodo_may_write, open the stream and recheck authorization before recording each RDM mutation.
 fn run(
     uploader: &str,
     work: &Value,
-    pdf: &[u8],
-    source: &[u8],
+    pdf: &Original,
+    source: &Original,
     ledger: &mut dyn Checkpoints,
     recheck: &dyn Fn(bool) -> Result<()>,
     http: &mut dyn Transport,
@@ -276,9 +315,9 @@ fn run(
     let platform_id = decimal(uploader).ok_or(Error::Invalid("invalid platform uploader"))?;
     let edition = identity(work)?;
     let key = key_for(&edition);
-    for (k, bytes) in [("pdf", pdf), ("source", source)] {
+    for (k, file) in [("pdf", pdf), ("source", source)] {
         ensure(
-            edition[k]["bytes"] == bytes.len() && edition[k]["sha256"] == sha(bytes),
+            edition[k]["bytes"] == file.size && edition[k]["sha256"] == file.sha256,
             "original file differs",
         )?;
     }
@@ -411,14 +450,8 @@ fn run(
                 files_match(&list, "completed", &files),
                 "draft must contain exactly both completed files",
             )?;
-            for (name, bytes) in files {
-                let data = http.request(
-                    "GET",
-                    &format!("{draft}/files/{name}/content"),
-                    &[],
-                    bytes.len(),
-                )?;
-                ensure(data == bytes, "draft content differs")?;
+            for (name, file) in files {
+                verify_file(http, &format!("{draft}/files/{name}/content"), file)?;
             }
             let mut saved = read(http, &draft)?;
             if let Some(old) = &missing_publisher {
@@ -438,7 +471,7 @@ fn run(
                     recheck(true)?;
                     job["publisher_update"] = json!(update);
                     ledger.save(&job)?;
-                    let raw = http.request("PUT", &draft, metadata.as_bytes(), CAP)?;
+                    let raw = request(http, "PUT", &draft, Payload::Json(metadata.as_bytes()))?;
                     saved = serde_json::from_slice(&raw)
                         .map_err(|_| Error::Uncertain("publisher update unreadable"))?;
                 }
@@ -446,6 +479,7 @@ fn run(
             }
             verify_record(work, &saved, &expected, id, platform_id, false)?;
         }
+        let mut upload = None;
         let (method, path, body): (&str, String, &[u8]) = match file_step {
             0 if step == "new_version" => (
                 "POST",
@@ -456,8 +490,9 @@ fn run(
             0 => ("POST", String::new(), metadata.as_bytes()),
             1 => ("POST", format!("{draft}/files"), init.as_bytes()),
             2 | 4 => {
-                let (name, bytes) = files[(file_step - 2) / 2];
-                ("PUT", format!("{draft}/files/{name}/content"), bytes)
+                let (name, file) = files[(file_step - 2) / 2];
+                upload = Some(file);
+                ("PUT", format!("{draft}/files/{name}/content"), &[])
             }
             3 | 5 => (
                 "POST",
@@ -466,18 +501,21 @@ fn run(
             ),
             _ => ("POST", format!("{draft}/actions/publish"), &[]),
         };
-        let request = digest(&json!([method, path, sha(body)]));
+        let hash = upload.map_or_else(|| sha(body), |f| f.sha256.clone());
+        let request_id = digest(&json!([method, path, hash]));
         let prior = job["steps"].get(step);
         // A prior worker received a successful JSON response but could not
         // interpret the upload status. Reconcile that PUT by reading the
         // exact bytes from the owner-checked draft. Never repeat the PUT.
         if unresolved && i == cursor {
-            if method != "PUT"
-                || job["steps"][step]["request_sha256"] != request
-                || http.request("GET", &path, &[], body.len())? != body
-            {
+            let file = upload.ok_or(Error::Uncertain("missing original file"))?;
+            if job["steps"][step]["request_sha256"] != request_id {
                 return Err(Error::Uncertain("draft upload not confirmed"));
             }
+            verify_file(http, &path, file).map_err(|e| match e {
+                Error::Invalid(_) => Error::Uncertain("draft upload not confirmed"),
+                other => other,
+            })?;
             job["steps"][step]["status"] = json!("confirmed");
             job["phase"] = json!("prepared");
             job["cursor"] = json!(i + 1);
@@ -499,15 +537,22 @@ fn run(
                                 .is_some_and(policy::zenodo_rejected)
                     }),
                 prior.is_some(),
-                prior.is_some_and(|p| p["request_sha256"] == request),
+                prior.is_some_and(|p| p["request_sha256"] == request_id),
             ),
             "cannot replay an unresolved or changed request",
         )?;
+        // Open the anonymous source before marking a Zenodo mutation uncertain.
+        // A failed CDN GET leaves this step safe to resume. Once the PUT starts
+        // a broken stream is an unacknowledged write and may not be repeated.
+        let payload = match upload {
+            Some(file) => Payload::File(Box::new(http::Checked::new(http.source(file)?, file))),
+            None => Payload::Json(body),
+        };
         recheck(step == "publish")?;
         job["phase"] = json!("uncertain");
-        job["steps"][step] = json!({"status":"uncertain","request_sha256":request});
+        job["steps"][step] = json!({"status":"uncertain","request_sha256":request_id});
         ledger.save(&job)?;
-        let response = match http.request(method, &path, body, CAP) {
+        let response = match request(http, method, &path, payload) {
             Ok(raw) => raw,
             Err(Error::Rejected(status)) => {
                 job["phase"] = json!("retry_required");
@@ -545,13 +590,13 @@ fn run(
             }
             1 => files_match(&r, "pending", &files),
             _ => {
-                let (name, bytes) = files[(file_step - 2) / 2];
+                let (name, file) = files[(file_step - 2) / 2];
                 policy::zenodo_file_receipt(
                     r["key"] == name,
                     file_step % 2 == 0,
                     r["status"] == "pending",
                     r["status"] == "completed",
-                    r["size"].as_f64() == Some(bytes.len() as f64),
+                    r["size"].as_f64() == Some(file.size as f64),
                 )
             }
         };

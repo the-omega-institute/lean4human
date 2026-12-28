@@ -34,6 +34,20 @@ fn public_contract_exposes_metadata_but_never_proxies_release_files() {
 }
 
 use super::*;
+
+pub(super) fn store_mock(cache: &Cache, item: &Original, mut file: std::fs::File, checksum: &str) {
+    file.rewind().unwrap();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes.len(), item.size);
+    assert_eq!(STANDARD.encode(Md5::digest(&bytes)), checksum);
+    assert_eq!(hash(&bytes), item.sha256);
+    cache
+        .objects
+        .lock()
+        .unwrap()
+        .insert(item.url.clone(), bytes.into());
+}
 use crate::{
     auth::tests::MockServer,
     provisioning::tests::{github_at, NAME},
@@ -51,6 +65,88 @@ use std::{
 };
 
 const FIRST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+#[tokio::test]
+async fn stages_bounded_inputs_and_rejects_incomplete_transfers() {
+    let block = Bytes::from_static(&[0x2a; 8192]);
+    for size in [block.len(), PDF_LIMIT] {
+        let chunks = size / block.len();
+        let mut sha = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut md5 = Md5::new();
+        for _ in 0..chunks {
+            sha.update(&block);
+            md5.update(&block);
+        }
+        let item = Original {
+            url: "https://cdn.invalid/file".into(),
+            sha256: sha
+                .finish()
+                .as_ref()
+                .iter()
+                .map(|x| format!("{x:02x}"))
+                .collect(),
+            size,
+        };
+        let chunk = block.clone();
+        let stream = futures_util::stream::iter(
+            (0..chunks).map(move |_| Ok::<_, std::io::Error>(chunk.clone())),
+        );
+        let response = axum::http::Response::new(reqwest::Body::wrap_stream(stream));
+        let start = Instant::now();
+        let staged = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            Staged::receive(item, response.into(), false),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(staged.file.metadata().unwrap().len(), size as u64);
+        assert_eq!(staged.md5, STANDARD.encode(md5.finalize()));
+        println!(
+            "Staged {size} bytes in {chunks} chunks in {:?}",
+            start.elapsed()
+        );
+    }
+    let item = Original {
+        url: "https://cdn.invalid/file".into(),
+        sha256: hash(b"abc"),
+        size: 3,
+    };
+    for (status, range, bytes) in [
+        (206, false, "abc"),
+        (200, true, "abc"),
+        (200, false, "ab"),
+        (200, false, "abcd"),
+        (200, false, "abd"),
+    ] {
+        let mut response = axum::http::Response::builder().status(status);
+        if range {
+            response = response.header(header::CONTENT_RANGE, "bytes 0-2/4");
+        }
+        let stream = futures_util::stream::iter([Ok::<_, std::io::Error>(bytes)]);
+        let response = response.body(reqwest::Body::wrap_stream(stream)).unwrap();
+        assert_eq!(
+            Staged::receive(item.clone(), response.into(), false)
+                .await
+                .err()
+                .unwrap()
+                .0,
+            404
+        );
+    }
+    let stream =
+        futures_util::stream::iter([Ok("a"), Err(std::io::Error::other("lost connection"))]);
+    let response = axum::http::Response::new(reqwest::Body::wrap_stream(stream));
+    assert_eq!(
+        Staged::receive(item, response.into(), false)
+            .await
+            .err()
+            .unwrap()
+            .0,
+        503
+    );
+}
+
 const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const LATER: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const TEX: &[u8] = br#"\documentclass{article}
@@ -347,8 +443,10 @@ async fn release_requires_the_current_main_run_and_verified_bytes() {
         let start = Instant::now();
         let result = reader.load(&cache, requested).await.unwrap();
         let mut f = data.lock().unwrap();
-        assert_eq!(result.pdf.as_ref(), f.pdf.as_slice());
-        assert_eq!(result.source.as_ref(), f.source.as_slice());
+        let objects = cache.objects.lock().unwrap();
+        assert_eq!(objects[&result.pdf.url].as_ref(), f.pdf.as_slice());
+        assert_eq!(objects[&result.source.url].as_ref(), f.source.as_slice());
+        assert_eq!(objects.len(), 2);
         assert_eq!(f.requests, if requested.is_some() { 5 } else { 10 });
         println!(
             "paper {requested:?}: {} GitHub GETs, {} response bytes, {:?}",
@@ -359,6 +457,32 @@ async fn release_requires_the_current_main_run_and_verified_bytes() {
         f.requests = 0;
         f.bytes = 0;
     }
+    // Simulate a restart. Only the manifest and identity checks use GitHub.
+    *cache.last.lock().unwrap() = None;
+    let fresh = reader.load(&cache, None).await.unwrap();
+    assert_eq!(data.lock().unwrap().requests, 8);
+    *cache.last.lock().unwrap() = None;
+    let original = cache
+        .objects
+        .lock()
+        .unwrap()
+        .insert(fresh.pdf.url.clone(), Bytes::from(vec![0; fresh.pdf.size]))
+        .unwrap();
+    assert_eq!(reader.load(&cache, None).await.err().unwrap().0, 404);
+    assert!(cache.last.lock().unwrap().is_none());
+    assert_eq!(data.lock().unwrap().requests, 16);
+    assert_eq!(
+        cache
+            .objects
+            .lock()
+            .unwrap()
+            .insert(fresh.pdf.url, original)
+            .unwrap()[0],
+        0
+    );
+    reader.load(&cache, None).await.unwrap();
+    data.lock().unwrap().requests = 0;
+    data.lock().unwrap().bytes = 0;
     // Warm version lookups still check the current publication. Requests for
     // the old commit must never get the bytes cached by a concurrent reader.
     let start = Instant::now();
@@ -375,8 +499,8 @@ async fn release_requires_the_current_main_run_and_verified_bytes() {
                 if current {
                     let paper = result.unwrap();
                     assert_eq!(paper.metadata.commit, MERGE);
-                    assert_eq!(hash(&paper.pdf), paper.metadata.pdf_sha256);
-                    assert_eq!(hash(&paper.source), paper.metadata.source_sha256);
+                    assert_eq!(paper.pdf.sha256, paper.metadata.pdf_sha256);
+                    assert_eq!(paper.source.sha256, paper.metadata.source_sha256);
                 } else {
                     assert_eq!(result.err().unwrap().0, 404);
                 }
@@ -577,6 +701,26 @@ async fn rejects_cross_repository_versions_bad_assets_and_mixed_sources() {
             f.assets();
         },
         |f| {
+            // A nonzero /Count alone does not establish an actual page.
+            let mut doc = lopdf::Document::load_mem(&f.pdf).unwrap();
+            let pages = doc
+                .catalog()
+                .unwrap()
+                .get(b"Pages")
+                .unwrap()
+                .as_reference()
+                .unwrap();
+            doc.get_object_mut(pages)
+                .unwrap()
+                .as_dict_mut()
+                .unwrap()
+                .set("Kids", lopdf::Object::Array(vec![]));
+            f.pdf.clear();
+            doc.save_to(&mut f.pdf).unwrap();
+            f.manifest["pdf_sha256"] = json!(hash(&f.pdf));
+            f.assets();
+        },
+        |f| {
             f.source = zip_source(&[("note.tex", b"other")]);
             f.manifest["source_sha256"] = json!(hash(&f.source));
             f.assets();
@@ -596,15 +740,13 @@ async fn rejects_cross_repository_versions_bad_assets_and_mixed_sources() {
         let mut f = Fixture::new();
         mutate(&mut f);
         *data.lock().unwrap() = f;
+        let cache = Cache::default();
         assert_eq!(
-            reader
-                .load(&Cache::default(), None)
-                .await
-                .err()
-                .map(|e| e.0),
+            reader.load(&cache, None).await.err().map(|e| e.0),
             Some(StatusCode::NOT_FOUND),
             "mutation {i}"
         );
+        assert!(cache.objects.lock().unwrap().is_empty(), "mutation {i}");
     }
 }
 
@@ -680,6 +822,7 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
     let (provider, data) = server().await;
     let mut app = crate::Application::new(defaults(), &env).await.unwrap();
     let mutable = Arc::get_mut(&mut app).unwrap();
+    mutable.public_problems.paper_cache.mock.set(()).unwrap();
     mutable
         .identity
         .test_key_url(auth.url.join("keys").unwrap());
@@ -1372,6 +1515,7 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, legacy: bool, recov
 
 #[test]
 fn source_contains_one_unambiguous_regular_utf8_note() {
+    let check_source = |bytes: &[u8], tex: &[u8]| super::check_source(Cursor::new(bytes), tex);
     let tex = vec![b'x'; TEX_LIMIT];
     check_source(&zip_source(&[("note.tex", &tex)]), &tex).unwrap();
     for invalid in [

@@ -121,6 +121,14 @@ pub struct PublicProblems {
 }
 
 impl PublicProblems {
+    // verus-boundary 84a1141a01c815dc7c16822bf49aed2098c5a06e5e213eab41309c469ae9dbfe Wire the configured application storage into the catalog cache.
+    pub(crate) fn with_files(files: Arc<crate::papers::files::Storage>) -> Self {
+        Self {
+            paper_cache: solution_paper::Cache::new(files),
+            ..Self::default()
+        }
+    }
+
     // verus-boundary a7a16fa122b0530f0af65d23e072b606a55dbf6df86ed52000b7e2d8838ab77b Open the majority-read MongoDB collection and initialize its public catalog indexes.
     pub(crate) async fn collection(
         &self,

@@ -1634,6 +1634,26 @@ pub(crate) fn asset_integrity(length: usize, expected: usize, digest: bool) -> b
     length == expected && digest
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (status == 200 && !partial && (!known || length == expected) && expected > 0),
+))]
+pub(crate) fn archive_response(
+    status: u16,
+    partial: bool,
+    known: bool,
+    length: u64,
+    expected: u64,
+) -> bool {
+    status == 200 && !partial && (!known || length == expected) && expected != 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (header && !encrypted && page),
+))]
+pub(crate) fn archive_pdf(header: bool, encrypted: bool, page: bool) -> bool {
+    header && !encrypted && page
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (capacity >= used as int + chunk)))]
 pub(crate) fn body_fits(used: usize, chunk: usize, capacity: usize) -> bool {
     used <= capacity && chunk <= capacity - used
