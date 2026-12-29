@@ -136,7 +136,7 @@
   "agentModePrivateHint": "查阅公开资料，结果只保存在本地。",
   "agentSignedOut": "已退出登录。原任务仍受原有授权限制。",
   "agentModeResearch": "持续科研",
-  "agentModeResearchHint": "Agent 会持续查阅论文、核验和解题。首次参与请勾选并确认授权范围。",
+  "agentModeResearchHint": "无需登录即可复制目标。默认只做研究、写私稿。授权后，目标会按你确认的范围更新。",
   "agentModeAuto": "自动选一道题",
   "agentModeAutoHint": "由 Agent 从原证和开放问题中选一道最有把握的题。",
   "agentModeFormalize": "原证形式化",
@@ -195,5 +195,5 @@
   "directArchive": "我委托平台逐版审核，将通过的联署稿和署名信息交给 Zenodo 归档并申请 DOI。",
   "directLimited": "仅执行以上事项，其他成果保留私稿。",
   "directLicense": "我同意将有权许可的原创贡献在公开时按 CC BY 4.0 发布。",
-  "researchInterest": "我想让 Agent 持续参与科研"
+  "researchInterest": "我要登录并确认持续科研的授权范围"
 }
