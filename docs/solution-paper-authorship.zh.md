@@ -88,7 +88,7 @@
 
 新联署稿按[稿内声明](../api/oauth.zh.md#平台向-zenodo-直发联署稿)随 GitHub PR 交给题仓。姓名和可选 ORCID 由本人填写，不以 GitHub 昵称或站点登录替代，也不声称平台已核实身份。只交论文即可退出。通过 GitHub 委托平台申请 DOI 时，技能可用原投稿人的 GitHub 身份，按本次已获授权在原 PR 留下绑定当前 head 和私存定稿依据的指令。无需投稿人重复确认或留在站内。保留先解引文与复现说明。题页的解答论文入口直达同版 PDF。有本站已核验的本版 DOI 时可以直接打开或复制。测试记录的链接和引用注明 Zenodo Sandbox。可公开书目与该版一致时，按原序展示个人和机构作者、已提供的单位、ORCID 及出版信息，提供文字和 BibTeX 引用。论文作者与题目提出者、首解作者分别记录。阅读和[管理员刷新链接](../api/oauth.zh.md#解答论文链接)都不授予归档权。
 
-原站收到 GitHub 签名通知后，独立的投稿流程核实本版声明和原件，PDF 就绪后登记管理员或授权 Agent 对这一版的裁决。只有本版审核通过并重新核实授权后，才向配置的 Zenodo 服务发布同版 `paper.pdf`。两站均核对公开版本号和本版 PDF，已发表的历史双文件记录还核对 Zenodo 源码包。使用[只读归档技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/d87ff14dd11cb4950b15257c372a7329928e4abd/skills/lean4human-paper-archive/SKILL.md)核对 GitHub 原件。默认元数据接口返回经核实的服务域名与 DOI。预发布使用 Zenodo Sandbox，记录仅供测试。修订保留整篇的概念 DOI，每个已发布版本有各自的版本 DOI。
+原站收到 GitHub 签名通知后，独立的投稿流程核实本版声明和原件，PDF 就绪后登记管理员或授权 Agent 对这一版的裁决。只有本版审核通过并重新核实授权后，才向配置的 Zenodo 服务发布同版 `paper.pdf`。两站均核对公开版本号和本版 PDF，已发表的历史双文件记录还核对 Zenodo 源码包。使用[只读归档技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/b65b680e67c51164f7fccdbcc3d558b180591645/skills/lean4human-paper-archive/SKILL.md)核对 GitHub 原件。默认元数据接口返回经核实的服务域名与 DOI。预发布使用 Zenodo Sandbox，记录仅供测试。修订保留整篇的概念 DOI，每个已发布版本有各自的版本 DOI。
 
 不得改写旧稿已有的作者和 DOI，不以预留号、概念 DOI、PR 合入或 Issue 关闭宣称本版归档成功。
 

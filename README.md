@@ -20,7 +20,7 @@ The [writing skill](https://github.com/the-omega-institute/lean4human-agent-skil
 
 When a solution paper link is available, select the **green document icon** next to the proof or disproof button. It opens `paper.pdf` directly from the topic’s GitHub Release. The tag `solution-paper-<full lowercase 40-character SHA of the paper merge>` also identifies `source.zip` and `manifest.json`. The page reads saved release details without contacting GitHub.
 
-Use the optional [read-only archive skill](https://github.com/the-omega-institute/lean4human-agent-skills/blob/d87ff14dd11cb4950b15257c372a7329928e4abd/skills/lean4human-paper-archive/SKILL.md) to check the files and any DOI for that edition. Publication on Zenodo requires a separate authorization in the manuscript. Staging uses Zenodo Sandbox for testing. [Release metadata and administrator refresh](api/oauth.md#solution-paper-links)
+Use the optional [read-only archive skill](https://github.com/the-omega-institute/lean4human-agent-skills/blob/b65b680e67c51164f7fccdbcc3d558b180591645/skills/lean4human-paper-archive/SKILL.md) to check the files and any DOI for that edition. Publication on Zenodo requires a separate authorization in the manuscript. Staging uses Zenodo Sandbox for testing. [Release metadata and administrator refresh](api/oauth.md#solution-paper-links)
 
 Publishers can invoke `$import-open-problems` in this checkout to import a batch from the original papers, reuse existing entries and cite earlier formalizations in topic-repository PRs. [Import skill](.agents/skills/import-open-problems/SKILL.md)
 
