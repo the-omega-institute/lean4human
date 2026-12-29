@@ -28,25 +28,34 @@ primary=$(mongo_primary) || {
     exit "$rc"
 }
 printf 'MongoDB primary %s\n' "$primary"
-config=$(mongo_command "$mongo_uri" admin '{"replSetGetConfig":1}')
 # Detect the missing peer early on this single-host network. Preserve catch-up
 # and majority writes, and leave the application's selection deadline alone.
 timing='{"electionTimeoutMillis":1500,"heartbeatIntervalMillis":250,"heartbeatTimeoutSecs":1}'
-update=$(printf '%s\n' "$config" | jq -ec --argjson timing "$timing" '
-    select(.ok==1 and .config._id=="lab") | .config |
-    select([.members[].host]|sort==["mongo-0.mongo:27017","mongo-1.mongo:27017","mongo-2.mongo:27017"]) |
-    if .settings | contains($timing)
-    then "configured"
-    else .version+=1 | .settings+=$timing |
-        {replSetReconfig:.,maxTimeMS:20000} end')
+mongo_timing_update() {
+    # kubectl can fail after emitting a complete reply. Check its status first.
+    config=$(mongo_command "$mongo_uri" admin '{"replSetGetConfig":1}') || return
+    printf '%s\n' "$config" | jq -ecs --argjson timing "$timing" '
+        select(length == 1) | .[0] |
+        select(.ok==1 and .config._id=="lab") | .config |
+        select([.members[].host]|sort==["mongo-0.mongo:27017","mongo-1.mongo:27017","mongo-2.mongo:27017"]) |
+        if .settings | contains($timing)
+        then "configured"
+        else .version+=1 | .settings+=$timing |
+            {replSetReconfig:.,maxTimeMS:20000} end'
+}
+update=$(mongo_timing_update)
 if [ "$update" != '"configured"' ]; then
     confirmed=$(mongo_command "$mongo_uri" admin "EJSON.deserialize($update)") || {
+        rc=$?
         printf '%s\n' "$confirmed" >&2
-        exit 1
+        exit "$rc"
     }
-    printf '%s\n' "$confirmed" | jq -e '.ok==1'
-    mongo_command "$mongo_uri" admin '{"replSetGetConfig":1}' |
-        jq -e --argjson timing "$timing" '.config.settings | contains($timing)'
+    printf '%s\n' "$confirmed" | jq -es 'length == 1 and .[0].ok == 1'
+    update=$(mongo_timing_update)
+    if [ "$update" != '"configured"' ]; then
+        echo 'MongoDB replica set timing did not take effect.' >&2
+        exit 1
+    fi
 fi
 kubectl rollout status statefulset/redis --timeout=300s
 kubectl rollout status deployment/redis-router --timeout=180s
