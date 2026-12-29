@@ -57,9 +57,11 @@ Run one worktree at a time. Docker volumes keep databases and signing keys. The 
 
 Open **Account** to try NyxID sign-in. Use your deployment's own OAuth client for browser sessions and register its `/api/nyxid/openapi.json` document so authorized agents can invoke `getAppConfig` and `getMyIdentity`. [Identity guide](docs/identity.md) · [中文身份指南](docs/identity.zh.md) · [Browser OAuth setup](api/oauth.md) · [Register your API](api/README.md)
 
-## Use Nyx Assistant
+## Use HAL-Ω
 
-Open **Nyx Assistant**, choose **Text only** or **Text and voice calls**, then approve the requested services in NyxID. Try “Open my account” in text chat. To talk, leave the composer empty and select **Voice call**. The Assistant requests the browser’s default microphone. If there is no microphone, you can keep typing and call again after connecting one. Open **Settings** and clear **Enable voice calls** to turn voice off. Your browser remembers this choice for the site. Text and temporary voice calls can use the same portal tools. [Assistant identity, permissions and storage](docs/identity.md)
+Meet [HAL-Ω](docs/brand-audit-and-strategy.md#hal-ω), Lean4Human’s research assistant. The site uses the Nyx Assistant SDK for chat. To run a research task, choose the scope on the [home page](https://lean4human.org/en/#agent-quickstart), copy the goal and ask Claude Code or Codex CLI to run it with the [official skills](https://github.com/the-omega-institute/lean4human-agent-skills). Copying a goal leaves it on your clipboard. Check private drafts in your agent and site records in [Activity and receipts](https://lean4human.org/en/account/agent-activity).
+
+Open **HAL-Ω**, choose **Text only** or **Text and voice calls**, then approve the requested services in NyxID. Try “Open my account” in text chat. To talk, leave the composer empty and select **Voice call**. The Assistant requests the browser’s default microphone. If there is no microphone, you can keep typing and call again after connecting one. Open **Settings** and clear **Enable voice calls** to turn voice off. Your browser remembers this choice for the site. Text and temporary voice calls can use the same portal tools. [Assistant identity, permissions and storage](docs/identity.md)
 
 The API enables the widget by default. Set `NYX_ASSISTANT_ENABLED=false` to turn it off. The browser loads the SDK from the app’s own bundle and uses the official SDK relay. Dependabot checks SDK release tags, web npm packages, Rust crates and GitHub Actions daily. The web lockfile pins the SDK commit. [Web dependencies](web/package.json) · [SDK releases](https://github.com/ChronoAIProject/nyx-assistant-sdk/releases)
 
