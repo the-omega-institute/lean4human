@@ -1,6 +1,10 @@
 import type { Locale } from './locale.ts'
+import agreement from '../../api/src/research-agreement.json' with { type: 'json' }
+
 export const researchScopes = ['research', 'proof', 'inventory', 'paper', 'joint', 'identity', 'transfer', 'github', 'zenodo'] as const
 export type ResearchScope = typeof researchScopes[number]
+export const deliveryOptions = ['draft', 'proof', 'paper', 'joint', 'archive'] as const
+export type Delivery = typeof deliveryOptions[number]
 
 export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
@@ -27,13 +31,24 @@ export type ResearchTask = {
   goal: AgentPromptMode | 'target' | 'update' | 'submit' | 'revise' | 'comment' | 'review' | 'nomination' | 'writeup'
   argument?: string
   details?: string
-  route?: 'github' | 'private' | 'account'
+  route?: 'direct' | 'github' | 'private' | 'account'
+  delivery?: Delivery
   proofOnly?: boolean
   researchScopes?: readonly ResearchScope[]
   site?: string
 }
 
 export type SkillTask = ResearchTask | { skill: 'chrono-app-participate'; goal: string }
+
+function directMandate(delivery: Delivery | undefined, copy: Record<string, string>) {
+  switch (delivery) {
+    case 'proof': return [copy.directProof, copy.agentProofOnly]
+    case 'paper': return [copy.directProof, copy.directPaper, copy.directSolo]
+    case 'joint': return [copy.directProof, copy.directPaper, copy.directJoint, copy.directNoDeposit]
+    case 'archive': return [copy.directProof, copy.directPaper, copy.directJoint, copy.directArchive]
+    default: return [copy.directDraft]
+  }
+}
 
 function researchGoal(task: ResearchTask, copy: Record<string, string>) {
   const goal = copy['agentGoal_' + task.goal]
@@ -42,6 +57,9 @@ function researchGoal(task: ResearchTask, copy: Record<string, string>) {
   if (!research && !solve) return goal
   const link = canonicalSiteUrl(copy.agentAgreementPath, task.site)
   if (task.route === 'private') return [copy.agentGoal_private, copy.agentPrivate, link].join(' ')
+  if (research && task.route === 'direct' && task.researchScopes === undefined) {
+    return [goal, ...directMandate(task.delivery, copy), link].join('\n')
+  }
   const proofOnly = task.proofOnly || task.goal === 'formalize' || task.goal === 'update'
   // A signed task, including one with no current permissions, cannot fall back to a public pass.
   if (task.route === 'github' && task.researchScopes === undefined) {
@@ -52,8 +70,9 @@ function researchGoal(task: ResearchTask, copy: Record<string, string>) {
   if (!research) return task.route === 'account'
     ? [goal, copy.agentAccountTask, proofOnly && copy.agentProofOnly, link].filter(Boolean).join(' ') : goal
   const scopes = researchScopes.filter(item => task.researchScopes?.includes(item))
+  const terms = agreement[copy.agentAgreementPath.startsWith('/zh/') ? 'zh' : 'en']
   const limits = scopes.includes('research')
-    ? copy.agentStanding.replace('{scopes}', () => scopes.join(', ')) : copy.agentPrivate
+    ? copy.agentStanding.replace('{scopes}', () => scopes.map(item => terms[item]).join(' · ')) : copy.agentPrivate
   return [goal, limits, copy.agentReview, link].join(' ')
 }
 

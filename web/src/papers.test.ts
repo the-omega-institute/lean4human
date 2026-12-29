@@ -860,6 +860,27 @@ async function paperRenderer(t: TestContext) {
   return vite
 }
 
+test('paper catalogues keep submission outside the short agreement and open the full terms on a direct link', async t => {
+  const vite = await paperRenderer(t)
+  const { default: PapersPage } = await vite.ssrLoadModule('/src/PapersPage.tsx')
+  for (const locale of ['zh', 'en']) {
+    const other = locale === 'zh' ? 'en' : 'zh'
+    const render = (hash: string) => renderToStaticMarkup(createElement(PapersPage, { account: {}, locale, route: {}, hash }))
+    const page = render('')
+    const terms = page.match(/id="contribution-terms"[^>]*>([\s\S]*?)<details><summary>([^<]+)<\/summary>([\s\S]*?)<\/details>\s*<\/section>/)
+    assert.ok(terms)
+    const [, overview, label, full] = terms
+    for (const word of ['CC BY 4.0', 'GitHub', 'Zenodo', 'DOI']) assert.ok(overview.includes(word))
+    assert.doesNotMatch(overview, /authorize-doi|mailto:|<ul>/)
+    assert.match(label, locale === 'zh' ? /全文/ : /full agreement/i)
+    assert.ok(full.includes('href="/' + other + '/papers#contribution-terms"'))
+    assert.match(full, /mailto:contact@lean4human\.org/)
+    assert.match(full, /creativecommons\.org\/licenses\/by\/4\.0\//)
+    assert.ok(page.indexOf('id="paper-submit"') > page.indexOf(terms[0]) + terms[0].length)
+    assert.match(render('#contribution-terms'), /id="contribution-terms"[^>]*>[\s\S]*?<details open(?:="")?><summary>/)
+  }
+})
+
 test('my papers shows the live rule, actual occupancy and nonnegative availability in both languages', async t => {
   const slot = { id: 'older', title: 'Earlier chapter', status: 'pending', claimed: false, deciding: false, approvals: 1, approvalThreshold: 3 }
   const account = { papers: [], nextCursor: null, credits: 0, pendingLimit: 1,

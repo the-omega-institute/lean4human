@@ -19,7 +19,7 @@ export function ResearchAgreement({ locale }: { locale: Locale }) {
     <p><strong>{agreement.version}</strong> · <a href={termsHref(locale === 'zh' ? 'en' : 'zh')}>
       {locale === 'zh' ? 'English' : '简体中文'}</a></p>
     <p>{t.accept}</p>
-    <ul>{researchScopes.map(scope => <li key={scope}><code>{scope}</code> · {t[scope]}</li>)}</ul>
+    <ul>{researchScopes.map(scope => <li key={scope}>{t[scope]}</li>)}</ul>
     {t.paragraphs.map(paragraph => <p key={paragraph}>{paragraph}</p>)}
     <p><a href={'mailto:' + agreement.contact}>{agreement.contact}</a></p>
   </>
