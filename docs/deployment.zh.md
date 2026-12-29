@@ -25,6 +25,8 @@
 
 把短期 `feature/*` 的 PR 提到长期 `integration/*`，例如 `integration/team/site`。PR 按合并提交的双亲检查。首次推送以事件中默认分支的可见提交为基线，之后按推送前后提交检查。集成推送只运行检查。转入 `dev` 时重新核验变更，只有 `dev` 和 `main` 的推送分别有资格更新预发布和生产环境。
 
+在 PR 页核对目标分支和最新提交。打开同次 **Publish Nyx app** 运行，确认 `files / check` 和汇总 `check` 成功，再核对该提交的 `Template contract authorization`。集成推送的汇总名是 `App checks`，`publish` 和 `deploy` 应跳过。若授权缺失，按[契约流程](../spec/template-contract.zh.md#授权和发布顺序)处理，不能把推送的结果当作 PR 授权。
+
 每个环境的 API 服务可用 `L4H_GROWTH_START` 设置增长图的 UTC 首日，格式为 `YYYY-MM-DD`，最早为 1970-01-01。默认值为 2026-12-12。预发布环境设为 2026-12-02，覆盖首批公开题。格式错误会阻止服务启动。起点晚于快照日期时仅展示当前构成。
 
 修改后让所有 API 副本使用同一配置。下一次成功刷新时，起点改变会触发一次历史回填，此后的常规刷新继续复用已结算的日期。核对 `/api/v1/problems/overview` 返回的 `growth[0].date` 和末日总量。恢复默认时移除变量并按同样步骤核对。
