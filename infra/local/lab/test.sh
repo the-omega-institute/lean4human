@@ -54,3 +54,38 @@ status=0
 restart_worker "$node" >/dev/null
 [ "$restarted" = yes ]
 printf 'Worker ownership checks passed.\n'
+
+# The same filter is sent to multiple binaries. Only one may supply the result.
+. infra/local/lab/contract_result.sh
+name=auth::tests::redis_proxy_validates_signature_claims_and_single_use
+zero='test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out'
+one='test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out'
+rustup() {
+    [ "$*" = "run --install 1.97.0 cargo test --locked --manifest-path api/Cargo.toml --target-dir .chrono-harness/state/api/cargo $name -- --ignored --exact --test-threads=1 --show-output" ] || return 99
+    printf '%s\n' "$zero" 'successes:' "$names" '' "$summary" "$extra"
+    return "$cargo_status"
+}
+for scenario in pass empty wrong duplicate-name duplicate-result split ignored failed nonzero timeout; do
+    names="    $name" summary=$one extra=$zero cargo_status=0 expected=1
+    case "$scenario" in
+        pass) expected=0 ;;
+        empty) names= summary=$zero ;;
+        wrong) names="${names}_other" ;;
+        duplicate-name) names="$names
+$names" ;;
+        duplicate-result) extra=$one ;;
+        split) summary=$zero extra=$one ;;
+        ignored) summary='test result: ok. 1 passed; 0 failed; 1 ignored;' ;;
+        failed) extra='test result: FAILED. 0 passed; 1 failed; 0 ignored;' ;;
+        nonzero) cargo_status=101 expected=101 ;;
+        timeout) cargo_status=124 expected=124 ;;
+    esac
+    rc=0
+    log=$(run_contract "$name") || rc=$?
+    result=0
+    contract_result "$rc" "$name" >/dev/null <<EOF || result=$?
+$log
+EOF
+    [ "$result" = "$expected" ] || { echo "$scenario: expected $expected, got $result" >&2; exit 1; }
+done
+echo 'Exact contract names, counts and exit codes verified.'
