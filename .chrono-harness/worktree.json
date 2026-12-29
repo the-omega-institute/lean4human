@@ -27,7 +27,7 @@
     "context_path": ".chrono-harness/state/local/context.json",
     "collection_manifest": ".chrono-harness/state/collection/manifest.json",
     "roles": {
-      "feature": "integration",
+      "feature": "delivery",
       "integration": "integration"
     }
   }

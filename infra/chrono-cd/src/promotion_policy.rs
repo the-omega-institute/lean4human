@@ -35,11 +35,12 @@ pub enum Destination {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    (r is ProductionPr) == (main_pr && configured),
-    !(main_pr && configured) ==> (
+    push && integration_branch ==> (r is Checks),
+    !(push && integration_branch) ==> ((r is ProductionPr) == (main_pr && configured)),
+    !(push && integration_branch) && !(main_pr && configured) ==> (
         !(push && configured || dispatch && same_app && scoped_org) ==> (
             (r is Manual) == dispatch && (r is Checks) == !dispatch)),
-    !(main_pr && configured) && (push && configured || dispatch && same_app && scoped_org) ==> (
+    !(push && integration_branch) && !(main_pr && configured) && (push && configured || dispatch && same_app && scoped_org) ==> (
         (r is Staging) == (complete && dev_branch && (push || stage_org)) &&
         (r is Production) == (complete && !(dev_branch && (push || stage_org)) && main_branch && (push || prod_org)) &&
         (r is Invalid) == (!complete || (!(dev_branch && (push || stage_org)) && !(main_branch && (push || prod_org)))))
@@ -52,13 +53,16 @@ pub fn destination(
     same_app: bool,
     scoped_org: bool,
     complete: bool,
+    integration_branch: bool,
     dev_branch: bool,
     main_branch: bool,
     stage_org: bool,
     prod_org: bool,
 ) -> Destination {
     use Destination::*;
-    if main_pr && configured {
+    if push && integration_branch {
+        Checks
+    } else if main_pr && configured {
         ProductionPr
     } else if !(push && configured || dispatch && same_app && scoped_org) {
         if dispatch {

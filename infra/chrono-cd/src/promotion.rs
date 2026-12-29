@@ -19,7 +19,7 @@ fn var<'a>(env: &'a Environment, key: &str) -> &'a str {
     env.get(key).map(String::as_str).unwrap_or_default()
 }
 
-// verus-boundary 5ca25a2fd61ca1b0c376032c0c76afa326b948ec7e95576cc18f99c177ca5593 Decodes Actions trigger and organization settings for the verified destination selector and validates manual target syntax through deployment_target.
+// verus-boundary f37f6a8ea7fb4bd92da151812c8cf7d79c3e9d9b286d412615e83e0bc4a47153 Decodes Actions trigger, case-sensitive integration ref and organization settings for the verified destination selector and validates manual target syntax through deployment_target.
 pub fn release_destination(env: &Environment) -> Result<&'static str> {
     let get = |key| var(env, key);
     let event = get("GITHUB_EVENT_NAME");
@@ -56,6 +56,9 @@ pub fn release_destination(env: &Environment) -> Result<&'static str> {
             && !prod.is_empty()
             && !stage.is_empty()
             && !stage.eq_ignore_ascii_case(prod),
+        get("GITHUB_REF")
+            .strip_prefix("refs/heads/integration/")
+            .is_some_and(|name| name.split('/').all(|part| !part.is_empty())),
         get("GITHUB_REF") == "refs/heads/dev",
         get("GITHUB_REF") == "refs/heads/main",
         stage_org,

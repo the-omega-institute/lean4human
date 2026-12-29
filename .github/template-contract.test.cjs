@@ -38,6 +38,52 @@ function request(repo, change, authorization) {
   return { checks, context, pull, run: () => guard(github, context, authorization) }
 }
 
+test('only site integration targets share the dev contract check', async () => {
+  for (const ref of ['integration/site', 'integration/team/one']) {
+    const req = request(site, () => {})
+    req.pull.base.ref = ref
+    req.context.payload.workflow_run.pull_requests = [{ number: 12 }]
+    await req.run()
+    assert.equal(req.checks.length, 1)
+    assert.equal(req.checks[0].name, 'Template contract authorization')
+    assert.equal(req.checks[0].head_sha, head)
+    assert.equal(req.checks[0].conclusion, 'success')
+  }
+  for (const repo of [site, template, staging]) {
+    const refs = ['integration', 'integration/', 'integration//team', 'integration/team/',
+      'Integration/one', 'feature/integration/one', 'integration-old/one']
+    if (repo !== site) refs.push('integration/site')
+    for (const ref of refs) {
+      const req = request(repo, () => {})
+      req.pull.base.ref = ref
+      await assert.rejects(req.run, /one open PR/)
+      assert.equal(req.checks.length, 0)
+    }
+  }
+})
+
+test('integration requires the same exact grant and linked PR on protected changes', async () => {
+  const grant = site + '#12@' + base + '..' + head
+  const integration = authorization => {
+    const req = request(site, data => data.tree.pop(), authorization)
+    req.pull.base.ref = 'integration/team/one'
+    return req
+  }
+  for (const authorization of ['', grant.replace(site, template), grant.replace('#12', '#13'),
+    grant.replace(base, common), grant.replace(head, common)]) {
+    const req = integration(authorization)
+    await assert.rejects(req.run, /authorization/)
+    assert.equal(req.checks[0].conclusion, 'failure')
+  }
+  const req = integration(grant)
+  req.context.payload.workflow_run.pull_requests = [{ number: 13 }]
+  await assert.rejects(req.run, /one open PR/)
+  assert.equal(req.checks.length, 0)
+  req.context.payload = { inputs: { pr: '12' } }
+  await req.run()
+  assert.equal(req.checks[0].conclusion, 'success')
+})
+
 test('production hotfixes and batch releases require their own contract check', async () => {
   const grant = site + '#12@' + base + '..' + head
   const production = (authorization, name, source = site, manual = false) => {

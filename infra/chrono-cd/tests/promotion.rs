@@ -48,6 +48,14 @@ fn managed_destinations_and_independent_manual_publishing() {
         release_destination(&e)
     };
     assert_eq!(route(&[]).unwrap(), "staging");
+    for reference in ["refs/heads/integration/site", "refs/heads/integration/team/one"] {
+        for org in [STAGE, ""] {
+            assert_eq!(
+                route(&[("GITHUB_REF", reference), ("STAGING_ORG", org)]).unwrap(),
+                "checks"
+            );
+        }
+    }
     assert_eq!(
         route(&[("GITHUB_REF", "refs/heads/main")]).unwrap(),
         "production"
@@ -68,6 +76,10 @@ fn managed_destinations_and_independent_manual_publishing() {
         [("STAGING_ORG", PROD)],
         [("STAGING_ORG", "")],
         [("GITHUB_REF", "refs/tags/dev")],
+        [("GITHUB_REF", "refs/heads/integration/")],
+        [("GITHUB_REF", "refs/heads/Integration/site")],
+        [("GITHUB_REF", "refs/heads/feature/site")],
+        [("GITHUB_REF", "refs/tags/integration/site")],
     ] {
         assert!(route(&bad).is_err())
     }
@@ -79,6 +91,8 @@ fn managed_destinations_and_independent_manual_publishing() {
     ]));
     for (branch, org, app, expected) in [
         ("dev", STAGE, "sample", Some("staging")),
+        ("integration/site", STAGE, "sample", None),
+        ("integration/site", PROD, "sample", None),
         ("main", PROD, "sample", Some("production")),
         ("dev", PROD, "sample", None),
         ("main", STAGE, "sample", None),
