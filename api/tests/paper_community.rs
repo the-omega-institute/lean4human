@@ -1184,6 +1184,53 @@ async fn tree_votes_are_account_bound_and_children_cannot_approve_an_incomplete_
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn public_revision_directory_needs_no_new_index_on_the_shared_collection() {
+    let (config, db) = mongo_fixture().await;
+    let rows = db.collection::<Document>("papers");
+    // Reject any attempt to build a different supersedes index. No test data
+    // or cluster privileges are needed to exercise the failing cold path.
+    rows.create_index(
+        mongodb::IndexModel::builder()
+            .keys(doc! {"supersedes":1})
+            .build(),
+    )
+    .await
+    .unwrap();
+    let (app, _s) = fixture_on(config).await;
+    let anon = HeaderMap::new();
+    expect(
+        &app,
+        M::GET,
+        &format!("{PAPERS}?status=invalid"),
+        &anon,
+        Value::Null,
+        400,
+    )
+    .await;
+    expect(
+        &app,
+        M::GET,
+        &format!("{PAPERS}/invalid"),
+        &anon,
+        Value::Null,
+        404,
+    )
+    .await;
+    let page = expect(
+        &app,
+        M::GET,
+        &format!("{PAPERS}?status=changes-requested&revisionView=current&includeCounts=true"),
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(page["currentRevisionCount"], 0);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn public_revision_requires_a_live_matching_root_and_keeps_its_source() {
     let (app, _s) = fixture_on(mongo_settings()).await;
     let base = "/api/v1/account/paper-trees";
@@ -1410,7 +1457,7 @@ async fn public_revision_races_across_replicas_and_restarts_without_the_author()
     app.paper_dispatch.shutdown(&app).await.unwrap();
     peer.paper_dispatch.shutdown(&peer).await.unwrap();
     drop((app, peer, _s, _p));
-    let (app, _s) = fixture_on(config).await;
+    let (app, _s) = fixture_on(config.clone()).await;
     let path = url(&tree);
     let replay = expect(&app, M::POST, &path, &agent(who), next.clone(), 200).await;
     assert_eq!(replay["id"], new_id);
@@ -1437,10 +1484,59 @@ async fn public_revision_races_across_replicas_and_restarts_without_the_author()
         .await
         .unwrap();
     expect(&app, M::GET, &detail(&tree), &anon, Value::Null, 200).await;
+    let withdraw = format!("{path}/{new_id}/unpublish");
+    expect(&app, M::POST, &withdraw, &agent(who), Value::Null, 200).await;
+    assert_eq!(
+        expect(&app, M::GET, &current, &anon, Value::Null, 200).await["papers"][0]["id"],
+        parent
+    );
+    let (other, other_path) = if who == "beta" {
+        ("gamma", right)
+    } else {
+        ("beta", left)
+    };
+    // Lose the writer immediately after reserving an ID, before any paper
+    // exists. Neither its identity nor an unsubmitted payload may block others.
+    let (lost, service) = fixture_on(config).await;
+    let reserved =
+        crate::papers::decision::revision_id(&lost, ObjectId::parse_str(parent).unwrap(), 1)
+            .await
+            .unwrap();
+    drop((lost, service));
+    assert!(rows
+        .find_one(doc! {"_id":reserved})
+        .await
+        .unwrap()
+        .is_none());
+    let replacement = expect(
+        &app,
+        M::POST,
+        &other_path,
+        &agent(other),
+        json!({"node":"root","revision":1,"public":true,"supersedes":parent}),
+        200,
+    )
+    .await;
+    assert_ne!(replacement["id"], new_id);
+    assert_eq!(replacement["id"], reserved.to_hex());
+    assert_eq!(replacement["supersedes"], parent);
+    assert_eq!(
+        expect(&app, M::GET, &lookup, &agent(who), Value::Null, 200).await["id"],
+        new_id
+    );
+    expect(&app, M::GET, &detail(&tree), &anon, Value::Null, 404).await;
     let revoke = format!("{}/{parent}/unpublish", url(&old));
     expect(&app, M::POST, &revoke, &agent("initial"), Value::Null, 200).await;
     expect(&app, M::GET, &detail(&old), &anon, Value::Null, 404).await;
-    let page = expect(&app, M::GET, &detail(&tree), &anon, Value::Null, 200).await;
+    let page = expect(
+        &app,
+        M::GET,
+        &detail(replacement["treeScope"]["treeId"].as_str().unwrap()),
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
     assert!(page.get("supersedes").is_none() && page.get("previousEdition").is_none());
     app.store.db.drop().await.unwrap();
 }
