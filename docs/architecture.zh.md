@@ -8,7 +8,7 @@
 
 ## 本站 Redis 与业务设计
 
-**Lean4Human 的生产部署已启用托管 Redis。** API 通过 `REDIS_URL` 连接，按部署组织、Redis 逻辑库和 MongoDB 库名隔离统计。首次建站规格继承模板，只申请 MongoDB。核对运行中的站点可读生产验收记录，其中两个版本共观察到 258 次固定提交文件缓存命中。[首次创建规格](../infra/chrono-cd/src/release.rs) · [统计连接](../api/src/stats.rs) · [生产记录](https://github.com/the-omega-institute/lean4human/issues/722#issuecomment-7590841760)
+**Lean4Human 的生产部署已启用托管 Redis。** API 通过 `REDIS_URL` 连接，按部署组织、Redis 逻辑库和 MongoDB 库名隔离统计。本仓首次创建只申请 MongoDB。[上游模板](https://github.com/ChronoAIProject/chrono-app-template/blob/4ddf0b217c7b51ae9f98796f0c996b347753ba89/infra/chrono-cd/src/release.rs)新建应用默认申请 MongoDB 和 Redis。升级时沿用本站已有绑定。核对运行中的站点可读生产验收记录，其中两个版本共观察到 258 次固定提交文件缓存命中。[首次创建规格](../infra/chrono-cd/src/release.rs) · [统计连接](../api/src/stats.rs) · [生产记录](https://github.com/the-omega-institute/lean4human/issues/722#issuecomment-7590841760)
 
 | 业务操作 | 成功回执与 Redis 的职责 | 故障与验收 |
 | --- | --- | --- |
@@ -82,7 +82,22 @@ API 读取 `APP_CONFIG_PATH`（默认 `../app.config.json`）和部署环境，�
 
 签名、受众和时间校验通过后，API 在共享存储中原子领取该范围内的断言编号。不同编号可以并行领取。Redis 使用带到期时间的独立键和 AOF 确认。MongoDB 使用唯一键和多数派日志写入。副本重启后直接查询同一存储。旧事件流只在版本切换期间参与双重领取。[领取实现](../api/src/replay.rs) · [升级和回滚](../api/README.zh.md#断言状态恢复)
 
-每个密钥缓存保存一个不可变 JWKS 快照。仍有效的已知密钥直接参与验签。刷新者在独立互斥锁内访问公钥端点，其他缓存读者可继续取用当前快照。缓存满 300 秒须重新取得密钥，缺失密钥和获取失败受共享冷却期约束。[公钥缓存](../api/src/identity.rs)
+### 运行库的使用边界
+
+主站在 [Cargo 清单](../api/Cargo.toml) 和 [锁文件](../api/Cargo.lock) 固定 [chrono-app-runtime v0.1.3](https://github.com/ChronoAIProject/chrono-app-runtime/blob/52d947849e89f43cd702556e1184dd4afe92a28c/README.zh-CN.md)。只启用默认特性。选择入口前先确认调用方收到成功时可以告诉用户什么。
+
+| 调用、触发方和键 | 主站实际采用的路径与成功回执 | 失败与恢复 |
+| --- | --- | --- |
+| 请求按需刷新 OnDemandRefresh | [Keys::key_set](../api/src/identity.rs) 用每个验签来源的实例合并加载。已知密钥在 300 秒内可直接读，未知密钥从第 5 秒起可触发刷新。保留主站多受众、主体和委托检查。 | 替代手写刷新锁。失败或取消后冷却 5 秒，RejectExpired 拒绝过期值。对照同文件的 `cached_signatures_finish_while_one_rotation_is_in_flight` 和 `expired_keys_fail_closed_and_failed_or_cancelled_refresh_retries_after_cooldown`。 |
+| 时钟触发 PeriodicSnapshot | 保留[主站快照 actor](../api/src/snapshots.rs)，按来源和 UTC 十分钟窗口发布最近成功值。 | 冷启动无可用值时返回 503。失败保留旧值和原时间，下一窗口校准。 |
+| 业务命令 DurableCommand | 保留 [chrono-kameo-es v0.5.1](https://github.com/ChronoAIProject/chrono-kameo-es/tree/3aff54898c949289df2624ac531b21a242eb3276)。[论文](../api/src/papers/decision.rs)按决定槽、[额度](../api/src/provisioning/quota.rs)按安装号等待 MongoDB 日志确认。 | 竞争者重放胜出决定，重启按快照和尾部日志恢复额度。投影另查版本。无新增消息消费者，保留原存储格式。 |
+| 生产者投递 QueuedCommand | 不启用。若按命令 ID 投递，队列刷盘仅证明受理。现有命令直接等日志提交。 | 重投仍须按键去重，查询可见性另验。不能把 Redis 通知当成命令回执。 |
+| 副本竞争 ExclusiveJob | 保留[统计协调](../api/src/stats.rs)，按部署和统计种类隔离。持有者发布时复核租约，读者认已发布版本。 | 失去租约停止发布，重连读取最新结果。租约无法保证外部操作只发生一次。 |
+| 后台恢复 RecoverableWorkflow | 保留 [Zenodo 台账](../api/src/zenodo/ledger.rs)。按提交和原操作记录查回远端结果，核对文件后再投影。 | 回执丢失时用原句柄对账，证据不足保留未决，禁止盲目重发。 |
+
+四种数据视图各有自己的发布条件。[贡献榜](../api/src/leaderboard.rs)从首解和榜单设置计算，HTTP 和 WebSocket 共用结果。[题目分类](../api/src/problems.rs)在发布、撤题或元数据更新后重读标签与学科，HTTP 按语言筛选。[热门题](../api/src/votes.rs)合并刷新中的投票再推送首帧和后续变化。上述三项可用 Redis 协调并在断线后同步。[科研机构](../api/src/research_org.rs)由各副本本地计时，HTTP 读取贡献汇总并核对可见性。[回执或任职变化](../api/src/research_org/projection.rs)独立更新投影。四项都保留当前的变更处理和停止时取消并等待加载、定时任务的行为。
+
+[宿主](../api/src/main.rs)先绑定端口，再创建应用。Summer 构建成功后还要取回同一个应用组件、装配路由并启动实际工作。构建出错也进入 actor 收回路径。首次停止信号同时通知 HTTP 与公开 WebSocket，重启码 1012，单连接握手限 2 秒，整组排空从首次信号起算 3 秒。HTTP 返回不会延长这个窗口。最后等待业务资源和遥测各自退出。见[启动失败与迟到升级用例](../api/tests/http.rs)。
 
 ### GitHub App 安装的额度与文件读取
 
