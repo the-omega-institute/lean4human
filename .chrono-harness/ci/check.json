@@ -44,6 +44,10 @@
         ],
         "report_path": ".chrono-harness/state/web/check.json"
       },
+      "lab-scripts": {
+        "tests": ["test:lab-script-tests"],
+        "report_path": ".chrono-harness/state/lab-scripts/check.json"
+      },
       "lab-load": {
         "tests": ["test:lab-load-tests"],
         "report_path": ".chrono-harness/state/lab-load/check.json"

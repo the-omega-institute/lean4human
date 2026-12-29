@@ -21,6 +21,7 @@
       "api-tests",
       "web-tests",
       "deploy-spec-tests",
+      "lab-script-tests",
       "lab-load-tests",
       "rust-contract-inventory"
     ],

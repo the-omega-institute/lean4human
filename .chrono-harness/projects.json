@@ -468,6 +468,11 @@
       "language": "rust",
       "tests_for": "api",
       "actions": {
+        "lab_scripts": {
+          "operation": "test.lab-scripts",
+          "tool": "sh",
+          "argv": ["infra/local/lab/test.sh"]
+        },
         "execute": {
           "operation": "test.api",
           "tool": "rustup",
@@ -495,6 +500,7 @@
       },
       "test_groups": {
         "api-tests": "execute",
+        "lab-script-tests": "lab_scripts",
         "rust-contract-inventory": "rust_contract_inventory"
       }
     },
