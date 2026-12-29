@@ -4519,7 +4519,15 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
             {"problemId":older,"title":"Earlier release","subjects":[],"subjectKeys":[],"tags":[{"category":"status","key":"unproved","en":"Awaiting Lean verification","zh":"待 Lean 验证"},{"category":"background","key":"unknown","en":"Literature context unknown","zh":"文献背景待考"}],"literature":{"roles":[]},"voted":false,"voteCount":0}
         ])
     );
-    let next_window = next_snapshot_window(DateTime::now());
+    // Claim the upcoming timer window on both replicas before changing the catalog.
+    let before_publication = next_snapshot_window(DateTime::now());
+    for replica in [&app, &reader] {
+        replica
+            .hot_problems
+            .ask(snapshots::RefreshAt(before_publication))
+            .await
+            .unwrap();
+    }
     let chinese_feed = format!("{feed}?locale=zh");
     let chinese = expect(&app, M::GET, &chinese_feed, &guest, Value::Null, 200).await;
     assert_eq!(chinese["problems"][0]["title"], "新题");
@@ -4646,7 +4654,9 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         .await
         .unwrap();
     app.hot_problems
-        .ask(snapshots::RefreshAt(next_window))
+        .ask(snapshots::RefreshAt(next_snapshot_window(
+            before_publication,
+        )))
         .await
         .unwrap();
     let ranking = expect(&app, M::GET, feed, &guest, Value::Null, 200).await;

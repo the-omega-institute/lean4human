@@ -203,7 +203,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 68a385d426c319cc1172b9acdcf8fc202f569da5f16254ab01bee4290b87813e Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
+    // verus-boundary ea54b0804326aaa4e094a8cdfcfed52108a3fe924bb685af824b28b85e22941a Construct the database and file clients and apply organization_config and separate_webhook_secrets before starting the quota and snapshot actors.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -260,13 +260,6 @@ impl Application {
         let public_stats =
             stats::PublicStats::new(env, store.db.name(), organization_id.as_deref())?;
         let shared = public_stats.enabled();
-        let mut problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)
-            .map_err(|_| "provisioner_config")?;
-        problem_provisioner.public_stats = public_stats.clone();
-        problem_provisioner.configure_file_routes(
-            store.durable_collection("githubFileOwners"),
-            actor_network.clone(),
-        );
         let app_secret = env
             .get("GITHUB_WEBHOOK_SECRET")
             .filter(|key| !key.is_empty());
@@ -282,6 +275,15 @@ impl Application {
         let identity = identity::Verifier::new(env, &store.db, agent_service.as_ref())
             .map_err(|_| "identity_verifier_config")?;
         let paper_files = Arc::new(papers::files::Storage::new(env)?);
+        let catalog_overview = problems::overview_view::LedgerView::new(store.clone(), env)?;
+        // The provisioner may start a quota actor. Finish fallible configuration first.
+        let mut problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)
+            .map_err(|_| "provisioner_config")?;
+        problem_provisioner.public_stats = public_stats.clone();
+        problem_provisioner.configure_file_routes(
+            store.durable_collection("githubFileOwners"),
+            actor_network.clone(),
+        );
         let public_problems = Arc::new(problems::PublicProblems::with_files(paper_files.clone()));
         let problem_votes = Arc::new(votes::ProblemVotes::default());
         let leaderboard_feed = live::Feed::default();
@@ -328,7 +330,7 @@ impl Application {
             actions: permissions::ACTIONS,
             policy_cache: Default::default(),
             identity,
-            catalog_overview: problems::overview_view::LedgerView::new(store.clone(), env)?,
+            catalog_overview,
             leaderboard,
             research_board: research_org::Board::spawn(research_org::Source(store.clone())),
             research_indexes: Default::default(),
@@ -543,14 +545,14 @@ async fn load_application(env: &Settings) -> std::result::Result<App, &'static s
 }
 
 #[tokio::main]
-// verus-boundary 8283ddb51cd54de03d0ef7486c6c639d5f9b029edfb1fc2f6c08a24a07446e17 Sets the process TLS provider, dispatches CLI arguments to serving or repair, validates a single problem ID with the production parser, and reports the outcome.
+// verus-boundary 9441ac9b636c3a0db814f3a960dcb5ad851eb18ca3c69f18c3d6ddf92e07b61d Sets the process TLS provider, dispatches CLI arguments to serving or repair, validates a single problem ID with the production parser, and reports the outcome.
 async fn main() -> std::process::ExitCode {
     // MongoDB and the HTTP stack enable different rustls providers. Select one
     // before either command constructs a client, preserving any existing default.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let arguments: Vec<String> = env::args().skip(1).collect();
     let result = match arguments.as_slice() {
-        [] => serve().await,
+        [] => serve(env::vars().collect()).await,
         [cmd] if cmd == "rebuild-public-evidence" => rebuild_evidence(None).await,
         [cmd, id] if cmd == "rebuild-public-evidence" && problem_ids::valid(id) => {
             rebuild_evidence(Some(id)).await
@@ -597,9 +599,13 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 9dee6010022f721e488ea9fdf91651292c412d806deb83a66928d31cfc38d1e3 Starts the existing server and background workers, including the independent Paper search index preparation, and handles shutdown.
-async fn serve() -> std::result::Result<(), &'static str> {
-    let env = env::vars().collect::<Settings>();
+// verus-boundary 31df6bf43898da94430fe083f282c85bffc33e0af2bf9e49afcb5e31e02d8b24 Bind the Tokio listener using listener_port before loading the application and flush telemetry after the host exits.
+async fn serve(env: Settings) -> std::result::Result<(), &'static str> {
+    let port = runtime_policy::listener_port(env.get("PORT").map(|p| p.parse()))
+        .map_err(|_| "parse_port")?;
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+        .await
+        .map_err(|_| "bind_listener")?;
     provisioning::github::configure_repository_owner(
         env.get("L4H_GITHUB_ORGANIZATION").map(String::as_str),
     )
@@ -607,42 +613,84 @@ async fn serve() -> std::result::Result<(), &'static str> {
     let mut portal = summer::App::new();
     portal.use_config_str(include_str!("../config/app.toml"));
     let telemetry = telemetry::Telemetry::start(&env, &mut portal);
-    let app = match load_application(&env).await {
-        Ok(app) => app,
+    let served = match load_application(&env).await {
+        Ok(app) => {
+            host(
+                listener,
+                app,
+                portal,
+                summer::signal::shutdown_signal("api"),
+            )
+            .await
+        }
         Err(stage) => {
             // Install the configured formatter even when the application cannot start.
-            let built = portal.build().await;
-            telemetry.shutdown().await;
-            built.map_err(|_| "initialize_runtime")?;
-            return Err(stage);
+            portal
+                .build()
+                .await
+                .map_err(|_| "initialize_runtime")
+                .and(Err(stage))
         }
     };
+    telemetry.shutdown().await;
+    served?;
+    tracing::info!(event = "service_stopped");
+    Ok(())
+}
+
+// verus-boundary 27ae3a9e79cdf836b05672681d797ddcb75d3e8b934f4eb91b257c7052342a66 Register the Summer routes and join the application’s Kameo actors and private peer on both startup failure and HTTP shutdown.
+async fn host(
+    listener: tokio::net::TcpListener,
+    app: App,
+    mut portal: summer::app::AppBuilder,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::result::Result<(), &'static str> {
     register_routes(&mut portal, app.clone());
-    let started = async {
-        let runtime = portal.build().await.map_err(|_| "initialize_runtime")?;
-        let api = summer_web::finalize_router(&runtime, "");
-        let port = env
-            .get("PORT")
-            .map_or(Ok(3001), |p| p.parse::<u16>())
-            .map_err(|_| "parse_port")?;
-        let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
-            .await
-            .map_err(|_| "bind_listener")?;
-        let port = listener
-            .local_addr()
-            .map_err(|_| "read_listener_address")?
-            .port();
-        Ok::<_, &'static str>((runtime, api, listener, port))
-    }
-    .await;
-    // A failed start still exports what was recorded so far.
-    let (_runtime, api, listener, port) = match started {
-        Ok(started) => started,
-        Err(stage) => {
-            telemetry.shutdown().await;
-            return Err(stage);
-        }
-    };
+    // The HTTP server and all five worker futures live for the whole service lifetime.
+    let served = Box::pin(run_service(listener, portal, shutdown)).await;
+    // Application::new already owns actors even when Summer cannot build the router.
+    let dispatch = app.paper_dispatch.shutdown(&app).await;
+    let coordinator = app.research_coordinator.shutdown().await;
+    let provisioner = app.problem_provisioner.shutdown().await;
+    app.actor_network.shutdown().await;
+    let stops = tokio::join!(
+        app.leaderboard.stop_gracefully(),
+        app.catalog_taxonomy.stop_gracefully(),
+        app.hot_problems.stop_gracefully(),
+        app.research_board.stop_gracefully(),
+    );
+    tokio::join!(
+        app.leaderboard.wait_for_shutdown(),
+        app.catalog_taxonomy.wait_for_shutdown(),
+        app.hot_problems.wait_for_shutdown(),
+        app.research_board.wait_for_shutdown(),
+    );
+    provisioner.map_err(|_| "stop_github_actors")?;
+    dispatch.map_err(|_| "stop_paper_dispatch")?;
+    coordinator.map_err(|_| "stop_research_coordinator")?;
+    stops.0.map_err(|_| "stop_leaderboard")?;
+    stops.1.map_err(|_| "stop_catalog_taxonomy")?;
+    stops.2.map_err(|_| "stop_hot_problems")?;
+    stops.3.map_err(|_| "stop_research_board")?;
+    served
+}
+
+// verus-boundary d1c4fd732bb6d15005ff2ce77246b2ddf61de4d2d52e87ac7f960b80bc0b4256 Build Summer, serve the registered component through Axum, and run and join the Tokio workers that maintain MongoDB indexes and projections.
+async fn run_service(
+    listener: tokio::net::TcpListener,
+    mut portal: summer::app::AppBuilder,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::result::Result<(), &'static str> {
+    use summer::plugin::ComponentRegistry;
+    let port = listener
+        .local_addr()
+        .map_err(|_| "read_listener_address")?
+        .port();
+    let runtime = portal.build().await.map_err(|_| "initialize_runtime")?;
+    let app = runtime
+        .get_component::<App>()
+        .ok_or("application_component")?;
+    let api = summer_web::finalize_router(&runtime, "");
     let background_app = app.clone();
     let indexes = tokio::spawn(async move {
         match background_app.store.initialize_catalog_indexes().await {
@@ -693,55 +741,21 @@ async fn serve() -> std::result::Result<(), &'static str> {
     let projection_app = app.clone();
     let organization_projection =
         tokio::spawn(async move { research_org::projection::run(&projection_app).await });
-    let publisher = stats::run(&app);
-    tokio::pin!(publisher);
     tracing::info!(event = "service_listening", port);
-    let server = serve_http(
-        listener,
-        api,
-        &app.public_stream_shutdown,
-        summer::signal::shutdown_signal("api"),
-    );
+    let server = serve_http(listener, api, &app.public_stream_shutdown, shutdown);
     let served = tokio::select! {
-        result = server => result,
-        _ = &mut publisher => unreachable!(),
-        _ = provisioning::ProblemProvisioner::run_pending_publishers(&app) => unreachable!(),
-        _ = proofs::run_pending(&app) => unreachable!(),
-        _ = zenodo::run_pending(&app) => unreachable!(),
-        _ = papers::execution::run_pending(&app) => unreachable!(),
+        result = server => result.map_err(|_| "serve_http"),
+        _ = stats::run(&app) => Err("stats_worker_stopped"),
+        _ = provisioning::ProblemProvisioner::run_pending_publishers(&app) => Err("publisher_worker_stopped"),
+        _ = proofs::run_pending(&app) => Err("proof_worker_stopped"),
+        _ = zenodo::run_pending(&app) => Err("zenodo_worker_stopped"),
+        _ = papers::execution::run_pending(&app) => Err("paper_worker_stopped"),
     };
     indexes.abort();
     organization_projection.abort();
     let _ = organization_projection.await;
     let _ = indexes.await;
-    let dispatch = app.paper_dispatch.shutdown(&app).await;
-    let coordinator = app.research_coordinator.shutdown().await;
-    let provisioner = app.problem_provisioner.shutdown().await;
-    app.actor_network.shutdown().await;
-    let stops = tokio::join!(
-        app.leaderboard.stop_gracefully(),
-        app.catalog_taxonomy.stop_gracefully(),
-        app.hot_problems.stop_gracefully(),
-        app.research_board.stop_gracefully(),
-    );
-    tokio::join!(
-        app.leaderboard.wait_for_shutdown(),
-        app.catalog_taxonomy.wait_for_shutdown(),
-        app.hot_problems.wait_for_shutdown(),
-        app.research_board.wait_for_shutdown(),
-    );
-    // Export the last metric and span batches before the process exits.
-    telemetry.shutdown().await;
-    provisioner.map_err(|_| "stop_github_actors")?;
-    dispatch.map_err(|_| "stop_paper_dispatch")?;
-    coordinator.map_err(|_| "stop_research_coordinator")?;
-    stops.0.map_err(|_| "stop_leaderboard")?;
-    stops.1.map_err(|_| "stop_catalog_taxonomy")?;
-    stops.2.map_err(|_| "stop_hot_problems")?;
-    stops.3.map_err(|_| "stop_research_board")?;
-    served.map_err(|_| "serve_http")?;
-    tracing::info!(event = "service_stopped");
-    Ok(())
+    served
 }
 
 // verus-boundary 45da04f8b877672781d81b6d44b12e2cbf3bd4e896a307f29ea5be699faba6db Forwards the shutdown signal to Axum and waits for both HTTP and the public WebSocket drain.
