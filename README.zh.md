@@ -16,7 +16,7 @@ Lean4Human 致力于**发现未知命题、共同构建由 Lean 内核验真的�
 
 你自己选定题目并求解，拟列第一作者。Agent 的实际辅助另列。默认拟与 The Omega Institute 联署，只有团队实质参与研究、共同承担责任且公司常设授权适用于本版时才列末位。选择个人稿时，平台贡献另列。缺少[署名与公开确认](docs/solution-paper-authorship.zh.md)时只留私稿。
 
-[交稿技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/b65b680e67c51164f7fccdbcc3d558b180591645/skills/lean4human-pr-paper/SKILL.md)把单个自足的 UTF-8 文件 `paper/note.tex`（最多 256 KiB）和 Lean 解答放在同一 PR。首解合入后，首解作者或有题仓写权限的人可以向同一题仓的 `main` 另开 PR，只改 `paper/note.tex`。证明和首解署名不变。旧模板不支持时保留本地稿并说明升级要求。
+[交稿技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/d87ff14dd11cb4950b15257c372a7329928e4abd/skills/lean4human-pr-paper/SKILL.md)把单个自足的 UTF-8 文件 `paper/note.tex`（最多 256 KiB）和 Lean 解答放在同一 PR。首解合入后，首解作者或有题仓写权限的人可以向同一题仓的 `main` 另开 PR，只改 `paper/note.tex`。证明和首解署名不变。旧模板不支持时保留本地稿并说明升级要求。
 
 解答论文链接就绪后，点击「查看证明」或「查看否证」按钮旁的**绿色文档图标**，就能从题仓的 GitHub Release 直接打开 `paper.pdf`。同一标签 `solution-paper-<含稿合入提交的完整小写 40 位 SHA>` 下还有 `source.zip` 和 `manifest.json`。题页只读本站保存的版本信息，打开页面时无需查询 GitHub。
 
