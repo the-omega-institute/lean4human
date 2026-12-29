@@ -639,6 +639,176 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
+    async fn public_tree_revision_reaches_the_existing_revision_delivery() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (mut env, db) = mongo_fixture().await;
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let rounds = db.collection::<mongodb::bson::Document>("papers");
+        let id = ObjectId::new();
+        rounds
+            .insert_one(doc! {
+                "_id":id, "owner":"private", "submissionChannel":"proxy",
+                "status":"changes-requested","sourceSha256":"edition","decisionSlot":"original",
+                "contentLicense":"CC-BY-4.0","workSource":{"id":"work","title":"Original"},
+                "treeScope":{"node":"root","public":true,"treeId":ObjectId::new().to_hex(),
+                    "revision":3_i64,"pinnedRoundIds":[]},
+                "findings":[{"status":"confirmed","locator":"private"},{"status":"pending"}]
+            })
+            .await
+            .unwrap();
+        let (frame, _) = research_snapshot(&app).await.unwrap();
+        assert_eq!(
+            frame["revisions"],
+            json!([
+                {"id":id.to_hex(),"status":"changes-requested","confirmed":1}
+            ])
+        );
+        let (items, _) = choices(&app, "other", &["revision".into()], &frame, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(items).unwrap(),
+            json!([
+                {"id":id.to_hex(),"task":"revision","event_id":format!("revision:{id}")}
+            ])
+        );
+        // MongoDB rejects $filter on a malformed evidence list. This must
+        // invalidate the whole snapshot, never silently retire a revision.
+        rounds
+            .update_one(doc! {"_id":id}, doc! {"$set":{"findings":"invalid"}})
+            .await
+            .unwrap();
+        assert!(research_snapshot(&app).await.is_err());
+        rounds
+            .update_one(
+                doc! {"_id":id},
+                doc! {"$set":{"findings":[{"status":"confirmed"}]}},
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            research_snapshot(&app).await.unwrap().0["revisions"],
+            frame["revisions"]
+        );
+        env.insert("PAPER_TREES_DISABLED".into(), "1".into());
+        let paused = crate::Application::new(defaults(), &env).await.unwrap();
+        assert_eq!(
+            research_snapshot(&paused).await.unwrap().0["revisions"],
+            json!([])
+        );
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn mixed_public_revisions_keep_the_exact_current_set_under_concurrent_reads() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (env, db) = mongo_fixture().await;
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let rounds = crate::papers::collection(&app).await.unwrap();
+        app.public_problems
+            .evidence_collection(&app.store)
+            .await
+            .unwrap();
+        let mut rows = Vec::new();
+        let mut current = Vec::new();
+        for group in 0..100 {
+            let source = format!("edition-{group}");
+            let flat = ObjectId::new();
+            let latest = ObjectId::new();
+            for id in [flat, latest] {
+                rows.push(doc!{"_id":id,"sourceSha256":&source,"decisionSlot":&source,"status":"changes-requested"});
+            }
+            current.push(latest.to_hex());
+            let tree = |id: ObjectId| {
+                doc! {
+                    "_id":id,"owner":format!("private-{id}"),"status":"changes-requested",
+                    "decisionSlot":id.to_hex(),"workSource":{"id":"shared","title":"Same title"},
+                    "submissionChannel":"proxy","contentLicense":"CC-BY-4.0",
+                    "treeScope":{"treeId":id.to_hex(),"revision":1_i64,"node":"root","public":true,"pinnedRoundIds":[]}
+                }
+            };
+            // Later generation, lower ID. Independent roots of the same
+            // work survive, while a newer pending or completed round blocks.
+            for blocked in [false, true] {
+                let next = ObjectId::new();
+                let original = ObjectId::new();
+                let mut parent = tree(original);
+                parent
+                    .get_document_mut("treeScope")
+                    .unwrap()
+                    .insert("revision", 9_i64);
+                rows.push(parent);
+                let mut revision = tree(next);
+                revision.extend(
+                    doc! {"submissionChannel":"browser","revisionTree":original.to_hex(),
+                    "revisionDepth":1_i64,"supersedes":original.to_hex()},
+                );
+                if blocked {
+                    revision.insert(
+                        "status",
+                        if group % 2 == 0 {
+                            "pending"
+                        } else {
+                            "completed"
+                        },
+                    );
+                } else {
+                    current.push(next.to_hex());
+                }
+                rows.push(revision);
+            }
+            for case in 0..4 {
+                let mut excluded = tree(ObjectId::new());
+                let scope = excluded.get_document_mut("treeScope").unwrap();
+                match case {
+                    0 => scope.insert("public", false),
+                    1 => scope.insert("pinnedRoundIds", vec![ObjectId::new()]),
+                    2 => scope.insert("node", "chapter"),
+                    _ => match group % 4 {
+                        0 => excluded.insert("submissionChannel", "browser"),
+                        1 => excluded.insert("contentLicense", "private"),
+                        2 => excluded.insert("status", "withdrawn"),
+                        _ => excluded.remove("decisionSlot"),
+                    },
+                };
+                rows.push(excluded);
+            }
+        }
+        assert_eq!(rows.len(), 1000);
+        rounds.insert_many(rows).await.unwrap();
+        current.sort_unstable_by(|a, b| b.cmp(a));
+        let expected = Value::Array(
+            current
+                .iter()
+                .map(|id| json!({"id":id,"status":"changes-requested","confirmed":0}))
+                .collect(),
+        );
+        let read = async || {
+            let mut durations = Vec::new();
+            for _ in 0..4 {
+                let start = std::time::Instant::now();
+                let (frame, _) = research_snapshot(&app).await.unwrap();
+                durations.push(start.elapsed());
+                assert_eq!(frame["revisions"], expected);
+            }
+            durations
+        };
+        let mut samples: Vec<_> = futures_util::future::join_all((0..8).map(|_| read()))
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        samples.sort_unstable();
+        assert_eq!(samples.len(), 32);
+        let p95 = samples[30];
+        eprintln!("1000 mixed rounds, 200 revisions, 8 concurrent readers × 4 snapshots: p95={p95:?}, samples={samples:?}");
+        assert!(p95 < Duration::from_secs(3));
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
     async fn revision_snapshot_reopens_only_for_new_confirmed_evidence_or_a_new_round() {
         use crate::auth::tests::{defaults, mongo_fixture};
         let (env, db) = mongo_fixture().await;

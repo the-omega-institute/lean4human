@@ -8,7 +8,7 @@ import { ResearchAgreement } from './ResearchConsent'
 import { Activity, ArrowDown, ArrowUpRight, BookOpenText, FilePenLine, Library, ListChecks, NotebookPen, UserRound } from 'lucide-react'
 import type { BrowserAccount } from './useBrowserAccount'
 import { PaperAssignments } from './PaperAssignments'
-import { RoundCatalog, RoundRows, TreeReader, WorkCatalog, WorkDetail } from './PaperDirectory'
+import { CurrentRevision, RoundCatalog, RoundRows, TreeReader, WorkCatalog, WorkDetail } from './PaperDirectory'
 import { PaperProgress, PaperStatus } from './PaperProgress'
 import { ConsensusTally, FindingResults, PaperHistory, PublicAlias } from './PaperHistory'
 import { ccBy, LicenseNotice, PaperInventory, PaperSubmission, ResultTarget, RoundProblems } from './PaperInventory'
@@ -389,7 +389,7 @@ function Detail({ locale, subject, id, route, copy, hash }: {
           {actions?.revise && <p>{copy.blockedRevision}</p>}
         </>}
         {paper.moderationReason && <p>{paper.moderationReason}</p>}
-        {(paper.isOwner || paper.canComment) && paper.supersedes && <p><a href={paperHref(locale, { id: paper.supersedes, mine })}>{copy.previousRound}</a></p>}
+        {(paper.isOwner || paper.canComment) && paper.supersedes && <p><a href={paperHref(locale, { id: paper.supersedes, mine, from: route.from })}>{copy.previousRound}</a></p>}
         <RoundProblems paper={paper} results={results} locale={locale} copy={copy} />
         {(results.size > 0 || Boolean(paper.feedback?.length)) && <div className="paper-progress-links">
           {results.size > 0 && <a href="#paper-plan">{copy.itemResults.replace('{count}', String(results.size)).replace('{total}', String(paper.pointCount))}</a>}
@@ -398,10 +398,9 @@ function Detail({ locale, subject, id, route, copy, hash }: {
         {revision === 'loading' && <p role="status">{copy.checkingVersions}</p>}
         {revision === 'unknown' && <p role="alert">{copy.unknownVersion} <a href="#paper-versions">{copy.versions}</a></p>}
         {revision === 'newer' && latest && <p className="paper-progress-links">
-          <a href={paperHref(locale, { id: latest.id })}>{copy.newerVersion} <ArrowUpRight size={15} aria-hidden="true" /></a>
+          <a href={paperHref(locale, { id: latest.id, from: route.from })}>{copy.newerVersion} <ArrowUpRight size={15} aria-hidden="true" /></a>
           <PaperStatus status={latest.status} copy={copy} />
         </p>}
-        {revision === 'current' && <p><strong>{copy.openRevision}</strong> {copy.revisionScope}</p>}
         {revision && (paper.findingResults?.length || paper.revisionFindings?.length) ?
           <p><a href="#revision-findings">{copy.revisionFindings}</a></p> : null}
         {unresolved.length > 0 && <details className="paper-revise" open={unresolved.length <= 3}>
@@ -412,7 +411,10 @@ function Detail({ locale, subject, id, route, copy, hash }: {
             <p>{reason}</p>
           </li>)}</ul>
         </details>}
-        {(!revision || revision === 'current') && (paper.canProposeRevision || (actions?.revise && subject)) && <details className="paper-revise" open={revision === 'current'}>
+        {!error && revision === 'current' &&
+          <CurrentRevision key={paper.id} id={paper.id} locale={locale} copy={copy} comments="#paper-comments" />}
+        {!(paper.status === 'changes-requested' && paper.canComment) &&
+          (paper.canProposeRevision || (actions?.revise && subject)) && <details className="paper-revise">
           <summary>{paper.canProposeRevision ? copy.proposeRevision : copy.revise}</summary>
           <p>{copy.revisionGuide} <a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
           {paper.canComment && <a href="#paper-comments">{copy.comments}</a>}

@@ -1,4 +1,4 @@
-import { paperCommentPrompt, type ResearchTask } from './agentPrompt'
+import { paperCommentPrompt, paperSubmitPrompt, type ResearchTask } from './agentPrompt'
 import { SkillInvocation } from './SkillInvocation'
 import { useLayoutEffect } from 'react'
 import { ChevronDown } from 'lucide-react'
@@ -6,7 +6,7 @@ import { MathText } from './MathText'
 import { LeanCode } from './LeanCode'
 import { navigateTo, type Locale } from './locale'
 import { contributionTermsHref, dispositions, paperHref, type DispositionKind, type PaperRoute } from './paperRoutes'
-import { externalSource, hasPublicProblem, roundProblemItems, type Paper, type PaperPoint, type PlanResult } from './papers'
+import { externalSource, hasPublicProblem, roundProblemItems, type Paper, type PaperPoint, type PlanResult, type PublicRound } from './papers'
 import { problemHref } from './problems'
 import './paperInventory.css'
 
@@ -25,6 +25,19 @@ export function PaperSubmission({ label, prompt, locale, copy }: { label: string
     <p>{copy.submissionConsent}{' '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
     <SkillInvocation locale={locale} label={label} prompt={prompt} />
   </>
+}
+
+export function RevisionSubmission({ row, locale, copy, comments }: {
+  row: PublicRound; locale: Locale; copy: Copy; comments?: string
+}) {
+  const label = 'treeId' in row ? copy.reviseEdition : copy.proposeRevision
+  return <details className="paper-revise" open>
+    <summary>{label}</summary>
+    <p><strong>{copy.openRevision}</strong> {copy.revisionScope}</p>
+    <p>{copy.nextRevision} <a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a>
+      {comments && <> · <a href={comments}>{copy.comments}</a></>}</p>
+    <SkillInvocation locale={locale} label={label} prompt={paperSubmitPrompt(row.id)} />
+  </details>
 }
 
 export function ResultTarget({ kind, target, locale, points, disposition, copy }: {

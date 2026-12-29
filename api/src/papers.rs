@@ -22,6 +22,7 @@ mod works;
 pub(crate) use community::{threshold as review_threshold, HonorRestriction};
 pub(crate) use settings::orcid_reward;
 pub(crate) use supplements::orcid;
+pub(crate) use works::tree::revision_candidates;
 pub(crate) use works::{discovery, FirstPages};
 pub(crate) mod execution;
 use super::*;
@@ -869,6 +870,8 @@ struct Page {
 struct PublicPaperQuery {
     before: Option<String>,
     status: Option<String>,
+    revision_view: Option<String>,
+    round_id: Option<String>,
     #[serde(default)]
     include_counts: bool,
 }
@@ -918,6 +921,7 @@ fn before_filter(before: Option<&str>) -> Result<Document> {
 struct RoundFacet {
     papers: Vec<Document>,
     counts: Vec<StatusCount>,
+    current: i64,
 }
 
 #[derive(Deserialize)]
@@ -927,46 +931,55 @@ struct StatusCount {
     count: i64,
 }
 
-// verus-boundary 25db96ea6904437b973a531a5940f2a1fdda5fb24d7d9fb83e803b287bb817e8 Combines the visible inventory and granted root pipelines and reads the page and requested counts from one MongoDB aggregation.
+// verus-boundary 6dac0b095c5c53ca2b79791fb0a4a36002f7b05441d80af3c11418d0d3e86ea1 Combines the visible inventory and granted root pipelines and reads the page and requested counts from one MongoDB aggregation.
 async fn public_page(
     c: &Collection<Document>,
     selected: Document,
     trees: bool,
     counts: bool,
+    current: bool,
 ) -> Result<RoundFacet> {
-    let mut filter = corrections::public_filter(&["changes-requested"]);
-    if !counts {
-        filter.extend(selected.clone());
-    }
-    let mut pipeline = vec![doc! {"$match":filter}];
-    if trees {
-        let mut roots = works::tree::progress_rows();
-        if !counts {
-            roots.insert(0, doc! {"$match":&selected});
-        }
-        pipeline.push(doc! {"$unionWith":{"coll":"papers","pipeline":roots}});
-    }
+    let full = counts || current;
+    let filter = if full {
+        doc! {}
+    } else {
+        selected.clone()
+    };
+    let mut pipeline = works::tree::catalogue_rows(trees, filter, doc! {});
     let mut fields = summary_projection();
     fields.insert("edition", 1);
-    let mut page = vec![
+    let mut page = if current {
+        works::tree::current_revisions()
+    } else {
+        vec![]
+    };
+    if full {
+        page.push(doc! {"$match":selected});
+    }
+    page.extend([
         doc! {"$sort":{"_id":-1}},
         doc! {"$limit":PAGE as i64 + 1},
         corrections::public_corrections(),
         doc! {"$project":fields},
-    ];
+    ]);
     if !counts {
         pipeline.extend(page);
         let papers = c.aggregate(pipeline).await?.try_collect().await?;
         return Ok(RoundFacet {
             papers,
             counts: vec![],
+            current: 0,
         });
     }
-    page.insert(0, doc! {"$match":selected});
+    let mut revisions = works::tree::current_revisions();
+    revisions.push(doc! {"$count":"total"});
     pipeline.push(doc! {"$facet":{
         "counts":[{"$group":{"_id":"$status","count":{"$sum":1_i64}}}],
+        "revisions":revisions,
         "papers":page
     }});
+    pipeline.push(doc! {"$project":{"counts":1,"papers":1,
+    "current":{"$ifNull":[{"$first":"$revisions.total"},0_i64]}}});
     let facet = c
         .aggregate(pipeline)
         .with_type::<RoundFacet>()
@@ -979,11 +992,24 @@ async fn public_page(
 #[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(
     ("before"=Option<String>, Query, description="Pass the previous nextCursor for the same filter. A null cursor ends pagination."),
     ("status"=Option<String>, Query, description="Select pending, adjudicating, changes-requested, verified, materializing, completed or blocked."),
-    ("includeCounts"=Option<bool>, Query, description="Include statusCounts for all current public rounds, before status and cursor filtering. Each of the seven status keys has an integer count, including zero.")
+    ("revisionView"=Option<String>, Query, description="Set current with status=changes-requested to select only the latest actionable public revisions. Omit for all visible rounds, including older change requests."),
+    ("roundId"=Option<String>, Query, description="With revisionView=current, return this round only if it remains actionable. Use without before. A stale or hidden ID yields an empty page."),
+    ("includeCounts"=Option<bool>, Query, description="Include statusCounts for all visible rounds and currentRevisionCount for actionable revisions. Both totals precede status, cursor and roundId filtering.")
 ),responses((status=200,description="Public submissions in descending round ID order. Each authorized root is one submission, with workId, treeId and revision instead of pointCount. Read it via readPaperWorkTree. Child chapters are not separate rounds. Public execution receipts include edgeCounts for create, local, external and derived edges. Only versioned changes-requested rounds are visible. Superseded rounds are available through version history."),(status=400,description="Invalid query or unsupported status")))]
-// verus-boundary fde385fad15d17787ae7d38a324ecf8ed2e01c7bbacef6cdfc89bb8b0a2c9961 Decodes the verified public phase filter and runs the requested MongoDB query over current visible rounds.
+// verus-boundary eda9edaef354ba64c1ce7886d6a7dc04926e3b6dfa488f4689548c951bb8e345 Decodes the verified public phase filter and runs the requested MongoDB query over current visible rounds.
 async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result<Json<Value>> {
+    let invalid = ApiError(StatusCode::BAD_REQUEST, "invalid_revision_query");
+    let current = publication_policy::paper_tree::revision_view(
+        q.revision_view.as_deref().map(|view| view == "current"),
+        q.status.as_deref() == Some("changes-requested"),
+        q.round_id.is_some(),
+        q.before.is_some(),
+    )
+    .ok_or(invalid)?;
     let mut selected = before_filter(q.before.as_deref())?;
+    if let Some(id) = q.round_id {
+        selected.insert("_id", parse_id(&id).map_err(|_| invalid)?);
+    }
     if let Some(status) = q.status {
         if !revisions::catalog_status(Phase::from_stored(&status)) {
             return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_paper_status"));
@@ -994,7 +1020,7 @@ async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result
         let _read = crate::telemetry::phase("papers", "read");
         let c = collection(&a).await?;
         let trees = publication_policy::paper_tree::tree_access(a.paper_trees_paused, true);
-        public_page(c, selected, trees, q.include_counts).await?
+        public_page(c, selected, trees, q.include_counts, current).await?
     };
     let _prepare = crate::telemetry::phase("papers", "prepare");
     let mut result = summary_page(facet.papers)?;
@@ -1010,6 +1036,7 @@ async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result
         *counts.get_mut(entry.status.as_str()).ok_or(DATA)? = entry.count;
     }
     result["statusCounts"] = json!(counts);
+    result["currentRevisionCount"] = json!(facet.current);
     Ok(Json(result))
 }
 #[derive(Default, Deserialize)]
