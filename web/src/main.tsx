@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { ArrowUpRight, Mail } from 'lucide-react'
@@ -6,7 +6,7 @@ import '@fontsource-variable/mona-sans/wght.css'
 import '@fontsource-variable/geist/wght.css'
 import '@fontsource-variable/inter/wght.css'
 import '@fontsource-variable/inter-tight/wght.css'
-import { ProblemsPage } from './ProblemsPage'
+import { ProblemsPage, useCatalogRequest } from './ProblemsPage'
 import { catalogHref, problemRoute } from './problems'
 import { LeaderboardPage } from './LeaderboardPage'
 import { ResearchOrganizations } from './ResearchOrganizationPages'
@@ -24,14 +24,29 @@ import { Assistant } from './Assistant'
 import { isAppConfig } from './config'
 import type { AppConfig } from './config'
 import { isPortalPath, languageLocation, navigateTo, navigationEvent, pageHref, portalPages, resolveRoute, transparencyHref } from './locale'
-import { contributionTermsHref } from './paperRoutes'
+import { contributionTermsHref, paperPath } from './paperRoutes'
 import type { Locale, Page } from './locale'
 import { messages } from './messages'
 import './styles.css'
 import './navigation.css'
 
 const AgentActivityPage = lazy(() => import('./AgentActivityPage'))
-const PapersPage = lazy(() => import('./PapersPage'))
+const loadPapers = () => import('./PapersPage')
+
+// Mount as soon as the chunk arrives. Waiting for Suspense to replace its
+// fallback also delays the directory's first requests by up to 300 ms.
+function PapersRoute(props: ComponentProps<typeof import('./PapersPage').default>) {
+  const { result } = useCatalogRequest(loadPapers)
+  if (!result || 'error' in result) return <main className="shell" aria-busy={!result}>
+    <h1>{messages(props.locale, 'shell').papers}</h1>
+    {result && <button type="button" onClick={() => location.reload()}>{messages(props.locale, 'home').retry}</button>}
+  </main>
+  const PapersPage = result.data.default
+  // A late session response must not restart the anonymous landing page.
+  const directory = props.route && paperPath(props.route) === '/papers'
+  const subject = directory ? null : props.account.session?.user?.subject ?? null
+  return <PapersPage key={JSON.stringify([subject, props.route?.draft ? 'draft' : props.locale])} {...props} />
+}
 
 const languageKey = 'chrono-app:language'
 const contactEmail = 'contact@lean4human.org'
@@ -184,7 +199,7 @@ function Application() {
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
       : page === 'problems' ? <ProblemsPage account={account} locale={locale} url={new URL(location.href)} />
-      : page === 'papers' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{t.papers}</h1></main>}><PapersPage key={JSON.stringify([subject, route.paper?.draft ? 'draft' : locale])} locale={locale} account={account} route={route.paper} hash={location.hash} /></Suspense>
+      : page === 'papers' ? <PapersRoute locale={locale} account={account} route={route.paper} hash={location.hash} />
       : page === 'account/agent-activity' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{title}</h1></main>}>
         <AgentActivityPage locale={locale} account={account} navigation={shell.navigation} /></Suspense>
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} subject={account.confirmedSubject} />

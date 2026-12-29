@@ -870,6 +870,83 @@ async fn directory_tail_contention() {
 }
 
 #[tokio::test]
+#[ignore = "requires isolated TEST_MONGODB_URI with profiling"]
+async fn directory_skips_off_page_receipts_but_still_checks_each_pin() {
+    let (app, _server) = fixture_on(mongo_settings()).await;
+    let db = &app.store.db;
+    seed(&app, 0, 512).await;
+    let problems = db.collection::<Document>("proofProblems");
+    problems
+        .update_many(doc! {}, doc! {"$set":{"publishedAt":DateTime::now()}})
+        .await
+        .unwrap();
+    let papers = db.collection::<Document>("papers");
+    let root = ObjectId::parse_str("670000000000000000000000").unwrap();
+    let child = ObjectId::new();
+    papers.insert_many([
+        doc! {"_id":root,"title":"Older edition","submissionChannel":"proxy","contentLicense":"CC-BY-4.0",
+            "status":"verified","treeScope":{"node":"root","treeId":"older","revision":1_i64,
+                "public":true,"pinnedRoundIds":[child]}},
+        doc! {"_id":child,"contentLicense":"CC-BY-4.0","status":"verified","treeScope":{"node":"chapter"}}
+    ]).await.unwrap();
+    let headers = HeaderMap::new();
+    let read = || expect(&app, M::GET, WORKS, &headers, Value::Null, 200);
+    let page = read().await;
+    assert_eq!(page["total"], 513);
+    assert!(page["works"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|w| w["treeCount"].is_null()));
+
+    // Hold the sources and page constant. Adding ready targets to a later
+    // edition must not add document reads to the first page.
+    let (before, empty) = profiled(db, read()).await;
+    let receipts = (0..512)
+        .map(|i| {
+            doc! {"kind":"local",
+            "problemId":format!("L4H-20261211-145831-{i:06X}-DistinctArticle")}
+        })
+        .collect::<Vec<_>>();
+    papers
+        .update_one(doc! {"_id":child}, doc! {"$set":{"planResults":receipts}})
+        .await
+        .unwrap();
+    let (after, filled) = profiled(db, read()).await;
+    assert_eq!(before, page);
+    assert_eq!(after, page);
+    let examined = |reads: &[Document]| {
+        let row = reads
+            .iter()
+            .find(|r| {
+                r.get_document("command")
+                    .and_then(|c| c.get_str("aggregate"))
+                    .ok()
+                    == Some("proofProblems")
+            })
+            .unwrap();
+        let n = row.get("docsExamined").unwrap();
+        n.as_i64().or_else(|| n.as_i32().map(i64::from)).unwrap()
+    };
+    println!("off_page empty={} filled={}", json!(empty), json!(filled));
+    // Bring the very same edition onto the first page.
+    problems
+        .update_many(doc! {}, doc! {"$unset":{"publishedAt":1}})
+        .await
+        .unwrap();
+    let first = read().await;
+    assert_eq!(first["works"][0]["treeCount"], 1);
+    assert_eq!(first["works"][0]["problemCounts"]["unproved"], 512);
+    papers
+        .update_one(doc! {"_id":child}, doc! {"$set":{"status":"withdrawn"}})
+        .await
+        .unwrap();
+    assert_eq!(read().await["total"], 512);
+    db.drop().await.unwrap();
+    assert_eq!(examined(&filled), examined(&empty));
+}
+
+#[tokio::test]
 #[ignore = "requires isolated TEST_MONGODB_URI"]
 async fn directory_index_recovers_without_republishing_hidden_works() {
     let (app, _server) = fixture_on(mongo_settings()).await;
