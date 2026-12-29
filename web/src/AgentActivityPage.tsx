@@ -165,6 +165,7 @@ export default function AgentActivityPage({ locale, account, navigation }: {
       <h1 id="account-heading" tabIndex={-1} ref={heading}>{copy.activityTitle}</h1>
     </header>
     {navigation}
+    <p className="activity-privacy">{copy.activityGuide}</p>
     {notice && <p role="status">{copy[notice]}</p>}
     {session?.user && !error && !leaving && <Fragment key={session.user.subject}>
       {!checkingSession && <p className="activity-privacy">{copy.accountId} <bdi><code>{session.user.subject}</code></bdi> · {copy.activityPrivacy}</p>}

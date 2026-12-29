@@ -2,6 +2,38 @@
 
 [English](brand-audit-and-strategy.md) · **简体中文**
 
+## HAL-Ω
+
+**认识 HAL-Ω，你的自主科研伙伴。** Lean4Human 是 The Omega Institute 的科研平台。HAL-Ω 是这里的助手，展开为 Humanity’s Autonomous Logician（人类的自主逻辑学家）。研究者选择范围并对贡献负责。首次展示带上 Lean4Human，随后可说 HAL。正式字形用 ASCII 连字符与希腊大写 Ω。读屏和语音用 HAL Omega，中文读 HAL 欧米伽。只有新的纯 ASCII 展示别名用 `hal-omega`。
+
+| 首见 | 短称 | 操作 | 遇到问题时 |
+| --- | --- | --- | --- |
+| Lean4Human 的 HAL-Ω 站内助手 | HAL Chat | 打开题库，切换为中文 | 未获该服务授权。请在 NyxID 核对连接，仍可浏览公开页面。 |
+| 与 Lean4Human 的 HAL-Ω 做研究 | HAL Research | 选择只写私稿，预览并复制目标 | 没有读到你的授权范围。请重新读取，再核对目标。 |
+| 从 HAL-Ω 入口查看 Lean4Human 技能 | 技能安装说明 | 在 Claude Code 或 Codex CLI 中安装指定技能，发出执行请求 | 更新未通过验证。沿用可用版本，若没有可用版本请先核实官方来源。 |
+| 查看 Lean4Human 的 HAL-Ω 相关记录 | HAL Activity | 打开本人的活动与回执，核对原提交 | 站内暂未查到回执。请查看执行工具里的私稿或原请求号。 |
+
+站内聊天只能使用当前开放的工具。外部技能由用户选定的宿主执行。两处不能假定共用记忆、模型或权限。登录、连接服务或复制目标都不会启动研究。保留 NyxID、Agent Key、Nyx Assistant SDK、Claude Code、Codex CLI、实际模型、原技能名及 `/goal`。HAL-Ω 不能替代作者、发现者、签署主体或授权来源。
+
+### 如何说明证据
+
+「在获得证明之前，我会保持怀疑。」每次回答说清依据和下一步。
+
+- 缺证。「摘要提到这个定理，但我没找到原文中的假设。请提供论文的对应页。」
+- 反例。「原命题允许零。代入零后严格不等式不成立，我会对照冻结的 Lean 目标验证。」
+- 撤回。「原文第三节要求正数。零不在范围内，我撤回之前的反例，按这个条件重新核对。」
+- 待回执。「原 PR 显示已提交，还没有内核检查结果。请从这次提交的检查页核对，暂不重交。」
+
+### 版式与复核
+
+沿用[主题](../web/src/theme.css)的深墨底与 Inter Tight、Inter 和中文系统字体。字标整词换行，只将 Ω 点金。纯图形标志提供可访问名称 HAL Omega，不用电影单眼造型。超过 760 px 时左栏介绍、右栏操作，窄屏按此顺序叠放。键盘焦点用金色 2 px 轮廓并外移 3 px，触控主操作至少 44 px 高。静止画面能读全信息，状态同时用文字表示。
+
+按 WCAG sRGB 相对亮度计算，面板 `#13151a` 上正文 `#f5f2eb`、次文 `#aca89e`、链接和焦点 `#e7c278` 的对比度依次为 16.33、7.70、10.77 比 1。渐变最亮端约 `#282626`，三者最低 6.34 比 1。按钮 `#d4a24c` 上的深墨字 `#0b0c0f` 为 8.45 比 1。普通文字至少 4.5 比 1，交互图形至少 3 比 1。
+
+[产品验收](../spec/catalog.zh.md) · [首页组件](../web/src/AgentQuickstart.tsx) · [界面草图](https://github.com/the-omega-institute/lean4human/issues/2240#issuecomment-8185513835) · [技能仓负责安装、运行和更新](https://github.com/the-omega-institute/lean4human-agent-skills) · [分阶段验收](https://github.com/the-omega-institute/lean4human/issues/2239)
+
+## 原版审计
+
 本报告基于开源专业品牌方法论体系 [Brand-building-skills](https://github.com/arnabbagxd/Brand-building-skills)（`brand-audit`、`brand-strategy`、`brand-story`、`brand-positioning`、`brand-messaging`、`brand-manifesto`、`brand-identity`）与 [copywriting](https://github.com/coreyhaines31/marketingskills/blob/main/skills/copywriting/SKILL.md) 三问检验（画面感、可证伪性、竞品替换测试）完成，对照 `the-omega-institute/lean4human` 当前主干（`9f4d51d`）、生产题库接口（`lean4human.org`）以及上游题仓模板 `the-omega-institute/lean4human-prover-template` 逐页审计，为“让网站把故事讲起来——数学发现是掘金，会铭刻发现者的名字”提供战略、文案与视觉落地的唯一权威蓝本。
 
 ---
