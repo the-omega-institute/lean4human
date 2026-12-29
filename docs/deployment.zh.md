@@ -23,7 +23,7 @@
 
 ## 合并后自动部署
 
-把短期 `feature/*` 的 PR 提到长期 `integration/*`，例如 `integration/team/site`。PR 按合并提交的双亲检查。首次推送以事件中默认分支的可见提交为基线，之后按推送前后提交检查。集成推送只运行检查。转入 `dev` 时重新核验变更，只有 `dev` 和 `main` 的推送分别有资格更新预发布和生产环境。
+从 `feature/*` 向集成目标 `integration/*` 提交 PR，例如 `integration/team/site`。PR 按合并提交的双亲检查。首次推送以事件中默认分支的可见提交为基线，之后按推送前后提交检查。集成推送只运行检查。转入 `dev` 时重新核验变更，只有 `dev` 和 `main` 的推送分别有资格更新预发布和生产环境。
 
 在 PR 页核对目标分支和最新提交。打开同次 **Publish Nyx app** 运行，确认 `files / check` 和汇总 `check` 成功，再核对该提交的 `Template contract authorization`。集成推送的汇总名是 `App checks`，`publish` 和 `deploy` 应跳过。若授权缺失，按[契约流程](../spec/template-contract.zh.md#授权和发布顺序)处理，不能把推送的结果当作 PR 授权。
 

@@ -23,7 +23,7 @@ Open the `url` from the create or update response. Run the Summary’s status co
 
 ## Deploy on merge
 
-Open short-lived `feature/*` PRs against a long-lived `integration/*` branch such as `integration/team/site`. PR checks use both merge parents. The first push compares against the visible tip of the event's default branch. Subsequent pushes use the before and after commits. Integration pushes run checks only. The PR into `dev` checks the changes again. Only pushes to `dev` and `main` can update staging and production respectively.
+Open a PR from `feature/*` to an `integration/*` branch such as `integration/team/site`. PR checks use both merge parents. The first push compares against the visible tip of the event's default branch. Subsequent pushes use the before and after commits. Integration pushes run checks only. The PR into `dev` checks the changes again. Only pushes to `dev` and `main` can update staging and production respectively.
 
 Confirm the target and latest commit on the PR. In the same **Publish Nyx app** run, verify that `files / check` and the aggregate `check` succeeded. Check `Template contract authorization` on that commit separately. An integration push reports `App checks` and should skip `publish` and `deploy`. If authorization is missing, follow the [contract procedure](../spec/template-contract.zh.md#授权和发布顺序). A push result cannot authorize a PR.
 
