@@ -61,27 +61,6 @@
 .agent-command-hint { margin-top: 12px; color: var(--muted); font-size: .8125rem; line-height: 1.6; }
 .agent-workspace .skill-invocation { margin-top: 8px; }
 .agent-command-hint a { color: var(--text-accent); text-decoration: underline; }
-.direct-delivery, .direct-delivery label {
-  display: flex;
-  gap: 6px 12px;
-  flex-wrap: wrap;
-  align-items: center;
-  min-width: 0;
-  font-size: .875rem;
-}
-.direct-delivery { margin-top: 12px; }
-.direct-delivery select {
-  max-width: 100%;
-  min-height: 40px;
-  padding: 6px 8px;
-  color: var(--fg);
-  background: var(--bg);
-  font: inherit;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-}
-.direct-delivery a { color: var(--text-accent); text-decoration: underline; }
-.direct-delivery + .agent-command-hint { margin-top: 6px; }
 .agent-workspace .skill-invocation pre { font-size: .8125rem; }
 .agent-workspace > .skill-invocation pre { max-height: 12rem; overflow: auto; }
 .agent-workspace .skill-invocation-actions { margin-top: 10px; }
@@ -152,12 +131,14 @@
 .research-entry, .research-entry > :is(button, a), .research-scope-bar, .research-dialog footer {
   display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .65rem;
 }
+.research-entry .research-interest { color: var(--fg); font-size: .875rem; cursor: pointer; }
+.research-entry .primary-button { margin-inline-start: auto; }
 .research-entry, .research-dialog header a { color: var(--muted); font-size: .8125rem; }
-.research-entry button, .research-scope-bar button {
+.research-entry button:not(.primary-button), .research-scope-bar button {
   padding: .25rem 0; background: transparent; border: none; color: var(--text-accent); font-weight: 600;
 }
 .research-entry > :is(button, a) { min-height: 34px; gap: .4rem; font-weight: 600; }
-.research-entry button:not(:disabled):hover, .research-entry a:hover, .research-scope-bar button:hover { text-decoration: underline; }
+.research-entry button:not(.primary-button):not(:disabled):hover, .research-entry a:hover, .research-scope-bar button:hover { text-decoration: underline; }
 html:has(.research-dialog[open]) { overflow: hidden; }
 .research-dialog {
   --gutter: clamp(1rem, 3vw, 1.6rem);
