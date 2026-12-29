@@ -267,7 +267,7 @@ test('historical PDFs bind to the public work and exact edition, never infer mis
   assert.equal(catalogUrl('https://evil.example/',work),undefined)
 })
 import { progressChanged, reviewActivity, submissionGroup, treePage } from './papers.ts'
-import { byteRange, excerpt, textReading, privateLocations, reading, rotateRect, type ReadingLocation, type Rect } from './paperLocations.ts'
+import { byteRange, excerpt, sourceLines, textReading, privateLocations, reading, rotateRect, type ReadingLocation, type Rect } from './paperLocations.ts'
 
 test('PDF publishing requires explicit server support while text editing remains available', () => {
   const data = { treeId:'t', revision:1, node:'root', locationRevision:0, locations:[] }
@@ -319,6 +319,23 @@ test('sidebar follows nested and adjacent markers without renumbering or changin
   assert.deepEqual(notes.map(row => locations.indexOf(row) + 1), [2,3,1,4])
   assert.deepEqual(textReading(text, [pdfOnly]).notes, [])
   assert.deepEqual(textReading('', locations), {parts:null, notes:[outer, inner, sameEnd, adjacent]})
+})
+
+test('source lines keep manuscript whitespace and UTF-8 highlights across overlapping and adjacent citations', () => {
+  const text = '甲\r\n\r\n\t<x>  😀\nend\r'
+  const location = (id: string, start: number, end: number): ReadingLocation =>
+    ({ id, text: { start, end }, problemId: 'p', locator: '§1' })
+  const a = location('a', 0, 4) // Ends inside CRLF.
+  const b = location('b', 7, 17)
+  const c = location('c', 11, 21)
+  const d = location('d', 17, 18)
+  const { parts } = textReading(text, [a,b,c,d])
+  assert.ok(parts)
+  const lines = sourceLines(parts)
+  assert.deepEqual(lines.map(line => line.runs.map(run => run.body).join('')), ['甲', '', '\t<x>  😀', 'end', ''])
+  assert.deepEqual(lines.map(line => line.markers.map(m => m.id)), [['a'], [], ['b','d'], ['c'], []])
+  assert.deepEqual(lines[2].runs.map(run => run.ids), [['b'], ['b','c']])
+  assert.deepEqual(lines[3].runs[0].ids, ['c'])
 })
 
 test('PDF links accept only application files or the public paper bucket', () => {
@@ -884,6 +901,33 @@ async function paperRenderer(t: TestContext) {
   t.after(() => vite.close())
   return vite
 }
+
+test('text chapters default to literal source, keep actual formulas typeset and leave PDF controls alone', async t => {
+  const vite = await paperRenderer(t)
+  const { TreeSection } = await vite.ssrLoadModule('/src/PaperDirectory.tsx')
+  const { default: copy } = await vite.ssrLoadModule('/src/messages/en/papers.json')
+  Object.defineProperty(globalThis, 'location', { value: new URL('https://example.org/'), configurable: true })
+  Object.defineProperty(globalThis, 'history', { value: { state: null }, configurable: true })
+  t.after(() => { Reflect.deleteProperty(globalThis, 'location'); Reflect.deleteProperty(globalThis, 'history') })
+  const { treeId, workId, revision } = fixedRoot
+  const root = { title: 'Source', key: 'root', status: 'verified', children: [], revision, pointCount: 0 }
+  const render = (text: string | null, reading?: unknown) => renderToStaticMarkup(createElement(TreeSection, {
+    locale: 'en', copy, route: { treeId, workId, revision }, data: {
+      nodes: [root], node: 'root', rootStatus: root.status, text, reading, points: [],
+      metrics: { coverage: { missing: [] }, points: {}, problems: {} },
+    },
+  }))
+  const literal = render('echo $HOME\n  <a>\t😀')
+  assert.ok(literal.includes('echo $HOME') && literal.includes('  &lt;a&gt;\t😀'))
+  assert.ok(literal.includes(copy.readingWrap))
+  const math = render('Consider $x+1$.')
+  assert.ok(math.includes(copy.readingRaw) && !math.includes(copy.readingWrap))
+  const broken = render('甲', { locations: [{ id: 'a', problemId: 'p', text: { start: 1, end: 2 } }],
+    problems: [{ problemId: 'p', title: 'Test', status: 'unproved' }] })
+  assert.ok(broken.includes(copy.readingMissing) && broken.includes('甲') && broken.includes('Test'))
+  const pdf = render(null, { locations: [], problems: [], pdf: { url: '/api/paper-files/' + 'a'.repeat(64), pageCount: 2 } })
+  assert.ok(pdf.includes(copy.pdfNext) && !pdf.includes(copy.readingRaw))
+})
 
 test('paper catalogues keep submission outside the short agreement and open the full terms on a direct link', async t => {
   const vite = await paperRenderer(t)

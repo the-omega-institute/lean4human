@@ -469,11 +469,11 @@ export function TreeSection({ data, route, locale, copy, inline }: TreeProps & {
           <summary>{copy.originalDigest}</summary><p>{source.sourceUrl
           ? <a href={source.sourceUrl} target="_blank" rel="noreferrer">{copy.original} {source.edition} ↗</a>
           : copy.treeSourceUnavailable}{' '}<code>{source.sourceSha256}</code></p></details>}
-        {annotated && data.reading ? <ChapterReading data={data.reading} text={data.text} copy={copy} locale={locale} chapter={!!inline}
-          collapse={Boolean(inline && data.reading.pdf && (!data.reading.locations.length || route.point || route.after ||
+        {annotated || data.text ? <ChapterReading data={data.reading ?? { locations: [], problems: [] }} text={data.text} copy={copy} locale={locale} chapter={!!inline}
+          collapse={Boolean(inline && data.reading?.pdf && (!data.reading.locations.length || route.point || route.after ||
             route.pending || route.disposition || location.hash === '#work-entries'))}
           chapterLink={link({ disposition: undefined, pending: undefined })} />
-          : data.text ? <MathText text={data.text} /> : <small>{copy.treeNoText}</small>}
+          : <small>{copy.treeNoText}</small>}
         {current.children.length > 0 ? <>
           <h3>{copy.draftChildren}</h3>
           <ol>{current.children.map(key => {

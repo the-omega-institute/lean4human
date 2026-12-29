@@ -85,10 +85,16 @@ export type Rect = z.infer<typeof rect>
 const utf8 = new TextEncoder()
 const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
+const formulas = /(?<!\\)(\$\$?)(?:\\.|(?!\1)[^\\])*\1|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)/g
+
+export function hasTextFormula(text: string) {
+  return !text.matchAll(formulas).next().done
+}
+
 // The textarea uses UTF-16 with LF line endings. Addresses refer to the exact UTF-8 input.
 export function byteRange(raw: string, first: number, last: number) {
   const normal = raw.replace(/\r\n?/g, '\n')
-  for (const m of normal.matchAll(/(?<!\\)(\$\$?)(?:\\.|(?!\1)[^\\])*\1|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)/g)) {
+  for (const m of normal.matchAll(formulas)) {
     const end = m.index + m[0].length
     if (m.index < first && first < end) first = m.index
     if (m.index < last && last < end) last = end
@@ -136,6 +142,26 @@ function fragments(text: string, locations: ReadingLocation[]) {
     for (const item of starts.get(start) ?? []) active.add(item.id)
     return { start, body: decode.decode(bytes.subarray(start,end)), ids: [...active], markers: ends.get(end) ?? [] }
   })
+}
+
+// Split only after applying byte ranges. A citation can end between CR and LF,
+// or include a line ending, in which case its marker belongs to the line it ends.
+export function sourceLines(parts: ReturnType<typeof fragments>) {
+  type Line = { runs: { body: string; ids: string[] }[]; markers: ReadingLocation[] }
+  const lines: Line[] = [{ runs: [], markers: [] }]
+  let afterCR = false
+  for (const { body, ids, markers } of parts) {
+    for (const [token] of body.matchAll(/[^\r\n]+|\r\n?|\n/g)) {
+      if (token === '\r' || token === '\n' || token === '\r\n') {
+        if (!(afterCR && token === '\n')) lines.push({ runs: [], markers: [] })
+      } else {
+        lines.at(-1)!.runs.push({ body: token, ids })
+      }
+      afterCR = token === '\r'
+    }
+    if (markers.length) lines.at(/[\r\n]$/.test(body) ? -2 : -1)!.markers.push(...markers)
+  }
+  return lines
 }
 
 export function rotateRect(rect: Rect, degrees: number): Rect {
