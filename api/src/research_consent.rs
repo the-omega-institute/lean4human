@@ -8,7 +8,7 @@ use utoipa::ToSchema;
 
 pub(crate) const PATH: &str = "/api/v1/account/research-consent";
 const COLLECTION: &str = "researchConsent";
-const VERSION: &str = "2026-12-29.1";
+const VERSION: &str = "2026-12-30.1";
 const TERMS: &str = include_str!("research-agreement.json");
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "research_consent_changed");
 const CORRUPT: ApiError = ApiError(

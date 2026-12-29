@@ -121,7 +121,7 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 
 联署稿在 TeX 末行写一行 `% Lean4Human-Zenodo-v1 ` 和一个 JSON 对象。字段为 `title`、`abstract`、按序的个人 `authors`、`project_contribution` 和 `ai_use`。个人写 `given`、`family`、`contribution`，可选 `orcid` 和 `affiliation`。姓名和 iD 为自报信息。这条声明提出[联署归档申请](../docs/solution-paper-authorship.zh.md)。个人稿和只交文件的稿件省略声明。
 
-**GitHub 委托。** 原 PR 投稿人取得全体作者对本版定稿、责任、公开字段、CC BY 4.0 和上传的有效许可后，在原 PR 单独评论一行 `/lean4human authorize-doi <PR head SHA> <私存依据 SHA-256>`。技能可用原投稿人身份在已授权范围内完成这一步，无需本人再操作。使用小写十六进制，可附标准工作事件。改稿后重新核对依据。保留原评论，编辑过的授权无效，互相矛盾的摘要会暂停归档。核对时读取原 PR 评论，最多十页各 100 条，超出范围时暂停。本人可在原 PR 单独评论 `/lean4human withdraw-doi`。平台在读取审核详情、审批与每次外发前核对原渠道，观测到撤回即持久停止，公开题页显示本版状态。已交给外部的操作只核对，已发表的工作通过题页联系入口处理更正。请勿在题仓或 DOI 元数据放入私人证件、签字或授权原文。
+**GitHub 委托。** 原 PR 投稿人核实各作者的授权覆盖本版定稿、结论、署名、公开字段、CC BY 4.0 和归档后，在原 PR 单独评论一行 `/lean4human authorize-doi <PR head SHA> <私存依据 SHA-256>`。技能可用原投稿人身份在已授权范围内完成这一步，无需本人再操作。使用小写十六进制，可附标准工作事件。改稿后重新核对依据。保留原评论，编辑过的授权无效，互相矛盾的摘要会暂停归档。核对时读取原 PR 评论，最多十页各 100 条，超出范围时暂停。本人可在原 PR 单独评论 `/lean4human withdraw-doi`。平台在读取审核详情、审批与每次外发前核对原渠道，观测到撤回即持久停止，公开题页显示本版状态。已交给外部的操作只核对，已发表的工作通过题页联系入口处理更正。请勿在题仓或 DOI 元数据放入私人证件、签字或授权原文。
 
 **账号委托。** 首解账号待 Release 就绪，按顺序提交 `POST /api/v1/account/zenodo-editions` 与 `POST /api/v1/account/zenodo-submissions`。前一项含 `work`、`evidence` 和持续授权版本 `consentRevision`，返回 `edition`。独立单篇授权用 `singleEdition:true`，不与持续版本并用，不可由持续授权失败自动改来。后一项传入最多 100 项 `editions`，返回 `batch`。通过同路径 GET 查看状态，`zenodo-editions/withdraw` 用原 edition 撤回，仍保留公开历史。任何旧客户端都必须经过逐版审核。
 
