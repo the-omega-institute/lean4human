@@ -9,8 +9,8 @@ ARG SOURCE_REPOSITORY
 RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:stable-alpine
-COPY web/nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /app/web/dist/ /usr/share/nginx/html/
+COPY --chmod=0444 web/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build --chmod=a=rX /app/web/dist/ /usr/share/nginx/html/
 USER 101:101
 EXPOSE 8080
 # The chrono-cd Service selects a ready pod on each new connection. No peer
