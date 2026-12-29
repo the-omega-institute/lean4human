@@ -1,4 +1,4 @@
-import { researchScopes, type ResearchScope } from './agentPrompt.ts'
+import { researchScopes, validResearchScopes, type ResearchScope } from './agentPrompt.ts'
 import agreement from '../../api/src/research-agreement.json' with { type: 'json' }
 import { z } from 'zod'
 import { pageHref, type Locale } from './locale.ts'
@@ -70,6 +70,22 @@ export function signInHref(locale: string, returnTo?: 'agent-activity'): string 
   const params = new URLSearchParams({ lang: locale })
   if (returnTo) params.set('returnTo', returnTo)
   return '/api/auth/nyxid/login?' + params
+}
+
+// Only remember where to resume in this tab. A login never supplies consent.
+const researchLogin = 'lean4human:research-login'
+
+export function rememberResearchLogin() {
+  try { sessionStorage.setItem(researchLogin, String(Date.now())) } catch { /* Manual return still works. */ }
+}
+
+export function takeResearchLogin() {
+  try {
+    const started = Number(sessionStorage.getItem(researchLogin))
+    sessionStorage.removeItem(researchLogin)
+    const elapsed = Date.now() - started
+    return started > 0 && elapsed >= 0 && elapsed < 15 * 60_000
+  } catch { return false }
 }
 
 export function authNotice(marker: string | null): string {
@@ -616,6 +632,7 @@ const consent = decision.extend({
   history: z.array(decision),
 }).refine(value => {
   const last = value.history.at(-1)
+  if (value.scopes.length && !validResearchScopes(value.scopes)) return false
   if (value.revision !== value.history.length) return false
   if (!last) return value.changedAt === null && !value.scopes.length
   if (last.revision !== value.revision || last.changedAt !== value.changedAt) return false
