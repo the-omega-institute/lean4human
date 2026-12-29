@@ -7,7 +7,125 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn port_errors_precede_application_initialization() {
+    let occupied = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let port = occupied.local_addr().unwrap().port().to_string();
+    for (input, expected) in [("65536", "parse_port"), (port.as_str(), "bind_listener")] {
+        // Loading this application before binding would report read_config instead.
+        let env = crate::Settings::from([
+            ("PORT".into(), input.into()),
+            ("APP_CONFIG_PATH".into(), "missing-before-bind.json".into()),
+        ]);
+        assert_eq!(crate::serve(env).await, Err(expected));
+    }
+}
+
+async fn host_cycle(fail_build: bool) {
+    use std::{sync::Arc, time::Duration};
+    use summer::{
+        event::{AppBuiltEvent, AppEventSubscriber},
+        plugin::ComponentRegistry,
+    };
+    use tokio::{net::TcpListener, sync::oneshot};
+
+    // Keep one loopback endpoint reserved and silent so no local database can be touched.
+    let database = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let settings = crate::Settings::from([(
+        "MONGODB_URI".into(),
+        format!("mongodb://{}/host_test", database.local_addr().unwrap()),
+    )]);
+    let app = crate::Application::new(crate::auth::tests::defaults(), &settings)
+        .await
+        .unwrap();
+    let mut portal = summer::App::new();
+    portal.use_config_str(include_str!("../config/app.toml"));
+    let expected = Arc::downgrade(&app);
+    portal.listen_app::<AppBuiltEvent, _, _>(move |_, runtime| {
+        let registered = runtime.get_component::<App>().unwrap();
+        assert!(Arc::ptr_eq(&registered, &expected.upgrade().unwrap()));
+        assert!(runtime.has_component::<axum::Router>());
+        async move {
+            if fail_build {
+                return Err(std::io::Error::other("injected build failure").into());
+            }
+            Ok(())
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let server = crate::host(listener, app.clone(), portal, async {
+        stopped.await.unwrap();
+    });
+    let client = async {
+        if !fail_build {
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(format!("http://{address}/api/app"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.json::<Value>().await.unwrap()["name"], "Studio");
+            stop.send(()).unwrap();
+        }
+    };
+    let ((result, ()), logs) = tokio::time::timeout(
+        Duration::from_secs(12),
+        crate::logging::tests::capture(async { tokio::join!(server, client) }),
+    )
+    .await
+    .expect("host did not finish");
+    assert_eq!(
+        result,
+        if fail_build {
+            Err("initialize_runtime")
+        } else {
+            Ok(())
+        }
+    );
+    for event in ["service_listening", "zenodo_retry_worker_started"] {
+        assert_eq!(
+            logs.iter()
+                .filter(|line| line["fields"]["event"] == event)
+                .count(),
+            usize::from(!fail_build),
+            "{event}"
+        );
+    }
+    assert_eq!(*app.public_stream_shutdown.borrow(), !fail_build);
+    assert!(!app.leaderboard.is_alive());
+    assert!(!app.catalog_taxonomy.is_alive());
+    assert!(!app.hot_problems.is_alive());
+    assert!(!app.research_board.is_alive());
+    assert!(tokio::net::TcpStream::connect(address).await.is_err());
+}
+
+#[tokio::test]
+async fn host_stops_snapshot_actors_after_summer_build_failure() {
+    host_cycle(true).await;
+}
+
+#[tokio::test]
+async fn host_serves_registered_application_then_stops_workers_and_listener() {
+    host_cycle(false).await;
+}
+
+#[tokio::test]
 async fn restart_waits_for_an_upgrade_registered_during_http_shutdown() {
+    late_upgrade(false).await;
+}
+
+#[tokio::test]
+async fn restart_budget_starts_at_the_signal_even_for_a_late_silent_upgrade() {
+    tokio::time::timeout(std::time::Duration::from_millis(3750), late_upgrade(true))
+        .await
+        .expect("HTTP completion restarted the WebSocket drain budget");
+}
+
+async fn late_upgrade(silent: bool) {
     use axum::{extract::ws::WebSocketUpgrade, routing::get, Router};
     use futures_util::{SinkExt, StreamExt};
     use std::{sync::Arc, time::Duration};
@@ -32,6 +150,9 @@ async fn restart_waits_for_an_upgrade_registered_during_http_shutdown() {
             // Hold the HTTP upgrade until shutdown has started, without registering a receiver.
             resume.notified().await;
             assert!(*signal.borrow());
+            if silent {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
             crate::live::Feed::default().upgrade(
                 ws,
                 &Arc::new(Semaphore::new(1)),
@@ -40,9 +161,11 @@ async fn restart_waits_for_an_upgrade_registered_during_http_shutdown() {
             )
         }),
     );
+    let (mark, started) = tokio::sync::oneshot::channel();
     let mut server = tokio::spawn(async move {
         crate::serve_http(listener, routes, &streams, async move {
             stopping.notified().await;
+            mark.send(tokio::time::Instant::now()).unwrap();
             ready.notify_one();
         })
         .await
@@ -55,16 +178,24 @@ async fn restart_waits_for_an_upgrade_registered_during_http_shutdown() {
     assert!(
         matches!(frame, Some(Ok(Message::Close(Some(close)))) if close.code == CloseCode::Restart)
     );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut server)
+    if silent {
+        // Keep the reply queued past the remaining second of the group's drain budget.
+        server.await.unwrap();
+        assert!(started.await.unwrap().elapsed() >= Duration::from_secs(3));
+        socket.flush().await.unwrap();
+        assert!(socket.next().await.is_none());
+    } else {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut server)
+                .await
+                .is_err()
+        );
+        socket.flush().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), server)
             .await
-            .is_err()
-    );
-    socket.flush().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(1), server)
-        .await
-        .unwrap()
-        .unwrap();
+            .unwrap()
+            .unwrap();
+    }
 }
 
 #[tokio::test]

@@ -1,8 +1,9 @@
 name: Publish Nyx app
 on:
   pull_request:
+    branches: [main, dev, 'integration/**']
   push:
-    branches: [main, dev]
+    branches: [main, dev, 'integration/**']
   workflow_dispatch:
     inputs:
       candidate:
@@ -36,6 +37,7 @@ permissions:
 
 jobs:
   select:
+    if: github.event.deleted != true
     permissions:
       actions: read
       contents: read
@@ -114,6 +116,7 @@ jobs:
           DESTINATION: ${{ steps.target.outputs.destination }}
           RELEASE_MODE: ${{ steps.source.outputs.mode }}
           BEFORE: ${{ github.event.before }}
+          CREATED: ${{ github.event.created }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
@@ -147,6 +150,10 @@ jobs:
               base=$(git rev-parse HEAD^1)
             else
               base=$BEFORE
+              if [[ "$GITHUB_REF" == refs/heads/integration/* && "$base" =~ ^0+$ ]]; then
+                test "$CREATED" = true
+                base=$(git rev-parse "refs/remotes/origin/$DEFAULT_BRANCH^{commit}")
+              fi
             fi
             if [[ ! "$base" =~ ^0+$ ]]; then
               if ! git cat-file -e "$base^{commit}"; then
@@ -213,7 +220,7 @@ jobs:
     uses: ./.github/workflows/deploy-check.yml
   check:
     name: ${{ github.event_name == 'pull_request' && 'check' || 'App checks' }}
-    if: always()
+    if: always() && github.event.deleted != true
     needs: [select, files, web, api, spec]
     runs-on: ubuntu-24.04
     steps:
