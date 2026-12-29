@@ -460,6 +460,9 @@ AI <-> research-watch 0.8.0 <-> 核对代次后投递 <--- researchDeliveries
 
 `lean4human/paper-inventories`
 
+- [公开退修 #2257](https://github.com/the-omega-institute/lean4human/issues/2257) 允许任意参与者直接接手并以本人身份重投。普通清单按原件 SHA-256 合并，有在审或已执行等公开非退修轮次时退出推荐。树稿只取公开根，复查全部固定章节，沿跨树修订链取最新有效版，按代数、修订号和轮次降序判定。私稿、已撤销的授权和子章不进入候选。保留原件、署名与独立核验。[树稿接手规则](paper-tree.zh.md)
+- 目录、详情和科研推荐使用同一候选集。公开目录的 `status=changes-requested&revisionView=current` 按当前可接手稿分页，省略视图时仍按所有可见轮次分页。精确查询 `roundId` 仅能用于当前视图且不能带游标。先判当前版本再过滤，失效轮次返回空页。`includeCounts=true` 同时返回全站可接手数 `currentRevisionCount` 和原有七阶段轮数 `statusCounts`。推荐沿用 `revision:R`，按轮次查出正确的普通清单或固定章节地址。
+
 [递归 Paper 的设计和验收样本](paper-tree.zh.md)对应[路线图 #1295](https://github.com/the-omega-institute/lean4human/issues/1295)，已随[第 156 代发布](https://github.com/the-omega-institute/lean4human/issues/1369)。整篇投稿和分章投稿均可使用。
 
 - [新稿原作与分章核验](../docs/paper-inventories.zh.md#核对新稿的原作与分章)沿用独立核验共识。外部作品按原作与固定版本组织，逐条注明位置。长篇沿自然章节划分，同一叶子可容纳多个条目。核验者查实第三方摘录冒充原作或同一作品被机械逐题拆投时，应报告具体疑点。独立复核确认后退修。独立单题原作、原生网页和有依据的单条章节仍可通过。文件名、格式或条目数量均不能单独决定结论。保持既有投稿合同和历史结果，不追溯重评。[#1724](https://github.com/the-omega-institute/lean4human/issues/1724)

@@ -5,8 +5,8 @@ import { EdgeBreakdown } from './EdgeBreakdown'
 import { countText, edgeTotal, shownEdges } from './knowledgeEdges'
 import { messages } from './messages'
 import { contributionTermsHref, dispositions, paperHref, paperReturnHref, paperRoundHref, roundStatuses, treePath, treeRoundAnchor, workProblemStatuses, workStatusHref, type PaperDirectoryRoute, type PaperTreeRoute } from './paperRoutes'
-import { countedPaperList, paperDetail, paperRequest, paperWorkDetail, paperWorks, reviewActivity, treePage, type PaperWorkDetail, type PublicRound, type TreePage } from './papers'
-import { LicenseNotice, PaperInventory } from './PaperInventory'
+import { countedPaperList, currentRevisionList, paperDetail, paperRequest, paperWorkDetail, paperWorks, readCurrentRevision, reviewActivity, treePage, type PaperWorkDetail, type PublicRound, type TreePage } from './papers'
+import { LicenseNotice, PaperInventory, RevisionSubmission } from './PaperInventory'
 import { MathText } from './MathText'
 import { PaperReading } from './PaperReading'
 import { archiveReading, catalogUrl, readingTarget } from './paperLocations'
@@ -94,7 +94,8 @@ export function RoundRows({ rounds, locale, copy, mine = false, from }: Props & 
           <span className="paper-record-meta" id={'paper-meta-' + row.id}><PaperStatus status={row.status} copy={copy} />
             {fixed ? <span>{copy.draftVersion} {row.revision}</span>
               : <span>{row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</span>}
-            {!fixed && !mine && row.status === 'changes-requested' && <span>{copy.revisionDirectory}</span>}
+            {!mine && row.status === 'changes-requested' &&
+              <span>{from?.view === 'rounds' && from.revisionView ? copy.currentRevisions : copy.revisionDirectory}</span>}
           </span>
           {edges && <EdgeBreakdown id={'paper-edges-' + row.id} counts={edges} locale={locale} variant="pills" />}
         </div>
@@ -179,16 +180,31 @@ function ReviewActivity({ locale, copy }: Props) {
   </section>
 }
 
+const revisions = { view: 'rounds', status: 'changes-requested' } as const
+const currentRevisions = { ...revisions, revisionView: 'current' } as const
+
+export function RevisionFilters({ locale, copy, current, total, route }: Props & {
+  current?: number; total: number; route?: Route<'rounds'>
+}) {
+  return <>
+    {current !== undefined && <a aria-current={route?.revisionView ? 'page' : undefined}
+      href={directoryHref(locale, currentRevisions)}>{copy.currentRevisions} <b>{current.toLocaleString(locale)}</b></a>}
+    <a aria-current={route?.status === revisions.status && !route.revisionView ? 'page' : undefined}
+      href={directoryHref(locale, revisions)}>{copy.revisionHistory} <b>{total.toLocaleString(locale)}</b></a>
+  </>
+}
+
 function ProgressStrip({ locale, copy }: Props) {
-  return <PublicPage intervalMs={30_000} restore={false} path="/api/v1/papers?includeCounts=true" schema={countedPaperList} copy={copy}>{({ statusCounts }, received) => {
+  return <PublicPage intervalMs={30_000} restore={false} path="/api/v1/papers?includeCounts=true" schema={countedPaperList} copy={copy}>{({ statusCounts, currentRevisionCount }, received) => {
     const reviewing = statusCounts.pending + statusCounts.adjudicating
-    const live = roundStatuses.filter(key => key !== 'completed' && statusCounts[key] > 0)
+    const live = roundStatuses.filter(key => key !== 'completed' && key !== revisions.status && statusCounts[key] > 0)
     return <div className="paper-progress-strip">
       <a href={directoryHref(locale, { view: 'rounds' })}><Activity aria-hidden="true" size={17} />{copy.roundsTab}</a>
       {!reviewing && <span>{copy.noPublicReview}</span>}
       {live.map(status => <a key={status} href={directoryHref(locale, { view: 'rounds', status })}>
         {copy[status]} <b>{statusCounts[status].toLocaleString(locale)}</b>
       </a>)}
+      <RevisionFilters locale={locale} copy={copy} current={currentRevisionCount} total={statusCounts[revisions.status]} />
       {!reviewing && statusCounts.completed > 0 && <a href={directoryHref(locale, { view: 'rounds', status: 'completed' })}>
         {copy.completedRounds} <ArrowRight aria-hidden="true" size={15} />
       </a>}
@@ -283,19 +299,24 @@ export function WorkCatalog({ route, locale, copy, subject }: Props & { route: R
 export function RoundCatalog({ route, locale, copy }: Props & { route: Route<'rounds'> }) {
   const params = new URLSearchParams({ includeCounts: 'true' })
   if (route.status) params.set('status', route.status)
+  if (route.revisionView) params.set('revisionView', route.revisionView)
   if (route.before) params.set('before', route.before)
+  const schema = route.revisionView ? currentRevisionList : countedPaperList
   return <>
     <ReviewActivity locale={locale} copy={copy} />
-    <PublicPage key={params.toString()} intervalMs={30_000} path={'/api/v1/papers?' + params} schema={countedPaperList} copy={copy}>{(data, received) => <>
+    <PublicPage key={params.toString()} intervalMs={30_000} path={'/api/v1/papers?' + params} schema={schema} copy={copy}>{(data, received) => <>
       <div className="paper-progress-strip">
         <strong><Activity size={17} aria-hidden="true" />{copy.publicRounds}</strong>
         <Observation received={received} locale={locale} copy={copy} />
       </div>
       <nav className="directory-filters" aria-label={copy.roundStatusFilter}>
         <a aria-current={!route.status ? 'page' : undefined} href={directoryHref(locale, { view: 'rounds' })}>{copy.allRounds} <b>{Object.values(data.statusCounts).reduce((sum, n) => sum + n, 0)}</b></a>
-        {roundStatuses.map(status => <a key={status} aria-current={route.status === status ? 'page' : undefined}
-          href={directoryHref(locale, { view: 'rounds', status })}>{copy[status]} <b>{data.statusCounts[status]}</b></a>)}
+        {roundStatuses.map(status => status === revisions.status
+          ? <RevisionFilters key={status} locale={locale} copy={copy} route={route} current={data.currentRevisionCount} total={data.statusCounts[status]} />
+          : <a key={status} aria-current={route.status === status ? 'page' : undefined}
+            href={directoryHref(locale, { view: 'rounds', status })}>{copy[status]} <b>{data.statusCounts[status]}</b></a>)}
       </nav>
+      {route.status === revisions.status && <p>{route.revisionView ? copy.currentRevisionHint : copy.revisionHistoryHint}</p>}
       {data.papers.length ? <LiveRoundRows rounds={data.papers} locale={locale} copy={copy} route={route} /> : <p>{copy.noRounds}</p>}
       <PageLinks first={route.before && directoryHref(locale, { ...route, before: undefined })}
         next={data.nextCursor ? directoryHref(locale, { ...route, before: data.nextCursor }) : undefined} copy={copy} />
@@ -317,6 +338,31 @@ function LiveRoundRows({ rounds, locale, copy, route }: Props & { rounds: Public
 }
 
 
+export function CurrentRevision({ locale, copy, id, tree, comments }: Props & {
+  id: string; tree?: PaperTreeRoute; comments?: string
+}) {
+  const [result, setResult] = useState<PublicRound | null | 'error'>()
+  const { workId, treeId, revision } = tree ?? {}
+  const read = useCallback(async (signal: AbortSignal) => {
+    try {
+      const edition = workId && treeId && revision ? { workId, treeId, revision } : undefined
+      const row = await readCurrentRevision(id, signal, edition)
+      if (!signal.aborted) setResult(row)
+    } catch (error) {
+      if (signal.aborted) return
+      setResult('error')
+      throw error
+    }
+  }, [id, workId, treeId, revision])
+  const retry = usePaperRefresh(read)
+  if (result === undefined) return <p role="status">{copy.checkingVersions}</p>
+  if (result === 'error') return <p role="alert">{copy.unknownVersion}{' '}
+    <button className="secondary-button" onClick={retry}><RefreshCw size={16} aria-hidden="true" />{copy.retry}</button>
+  </p>
+  if (!result) return <p>{copy.pastRevision} <a href={directoryHref(locale, currentRevisions)}>{copy.currentRevisions}</a></p>
+  return <RevisionSubmission row={result} locale={locale} copy={copy} comments={comments} />
+}
+
 type TreeProps = Props & { route: PaperTreeRoute; inline?: { work: Route<'work'>; submission: string } }
 
 export function TreeReader({ route, locale, copy, inline }: TreeProps) {
@@ -336,7 +382,7 @@ export function TreeReader({ route, locale, copy, inline }: TreeProps) {
   </>
 }
 
-function TreeSection({ data, route, locale, copy, inline }: TreeProps & { data: TreePage }) {
+export function TreeSection({ data, route, locale, copy, inline }: TreeProps & { data: TreePage }) {
   const index = new Map(data.nodes.map(n => [n.key, n]))
   const current = index.get(data.node)!
   const root = index.get('root')!
@@ -384,11 +430,17 @@ function TreeSection({ data, route, locale, copy, inline }: TreeProps & { data: 
       {!inline && <h1>{root.title}</h1>}
       <p>{copy.draftPinned} {route.revision} · <PaperStatus status={data.rootStatus} copy={copy} />
         {inline && current === root && current.pages && ' · ' + copy.treePages + ' ' + current.pages.join('–')}</p>
+      {data.previousEdition && <p><a href={paperHref(locale, { tree: { ...data.previousEdition, from: route.from ?? inline?.work } })}>
+        {copy.previousRound} · {copy.draftVersion} {data.previousEdition.revision}
+      </a></p>}
       {data.rootStatus === 'changes-requested' && Boolean(data.revisionLocations?.length) &&
         <details className="reader-gaps" open>
           <summary>{copy.revisionFindings}</summary>
           <ul>{data.revisionLocations?.map((location, i) => <li key={i}>{location}</li>)}</ul>
         </details>}
+      {data.rootStatus === 'changes-requested' && (root.roundId
+        ? <CurrentRevision key={root.roundId} id={root.roundId} tree={route} locale={locale} copy={copy} />
+        : <p role="alert">{copy.unknownVersion}</p>)}
       <details className="reader-summary" open={annotated ? undefined : true}>
       <summary>{copy.treeTotals}</summary>
       {!inline && <p>{copy.sourceUnconfirmed}</p>}
@@ -556,6 +608,9 @@ function WorkSubmissions({ route, locale, copy, data }: Props & { route: Route<'
                 <a href={paperHref(locale, { id: paper.id, from: route })}>{copy.timeline}</a>
               </p>
               <LicenseNotice value={paper.contentLicense} copy={copy} locale={locale} />
+              {paper.status === 'changes-requested' && paper.canComment && paper.canProposeRevision &&
+                <CurrentRevision key={paper.id} id={paper.id} locale={locale} copy={copy}
+                  comments={paperHref(locale, { id: paper.id, from: route }) + '#paper-comments'} />}
               <PaperInventory paper={paper} results={new Map(paper.planResults?.map(r => [r.locator, r]))}
                 locale={locale} copy={copy} route={{ directory: route }} hash={location.hash} />
             </> : <p role="alert">{copy.workUnavailable}</p>}</PublicPage>}
