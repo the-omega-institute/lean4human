@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ShieldCheck, Square, SquareCheck } from 'lucide-react'
 import agreement from '../../api/src/research-agreement.json'
 import {
-  readResearchConsent, saveResearchConsent, signInHref,
+  readResearchConsent, rememberResearchLogin, saveResearchConsent, signInHref,
   type ResearchDecision,
 } from './account'
-import { buildAgentParticipationPrompt, researchScopes, type ResearchScope } from './agentPrompt'
+import { buildAgentParticipationPrompt, researchScopes, validResearchScopes, type ResearchScope } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
 import { messages } from './messages'
 import { SkillInvocation } from './SkillInvocation'
@@ -25,7 +25,7 @@ export function ResearchAgreement({ locale }: { locale: Locale }) {
   </>
 }
 
-type Props = { locale: Locale; subject?: string; home?: boolean }
+type Props = { locale: Locale; subject?: string | null; home?: boolean }
 
 export function ResearchConsent({ locale, subject, home }: Props) {
   const copy = messages(locale, 'home')
@@ -38,6 +38,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const trigger = useRef<HTMLButtonElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const [adjust, setAdjust] = useState(false)
+  const [interested, setInterested] = useState(false)
   const [record, setRecord] = useState<ResearchDecision>()
   const [draft, setDraft] = useState<ResearchScope[]>([...researchScopes])
   const [confirmed, setConfirmed] = useState(false)
@@ -76,9 +77,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const changed = !record || JSON.stringify(record.scopes) !== JSON.stringify(draft)
   const full = draft.length === researchScopes.length
   const selected = (scope: ResearchScope) => draft.includes(scope)
-  const valid = selected('research') && (!selected('joint') || selected('paper')) &&
-    (!selected('github') || selected('identity') && selected('transfer') && selected('paper')) &&
-    (!selected('zenodo') || selected('github') && selected('joint'))
+  const valid = validResearchScopes(draft)
   const current = active ? record.scopes : []
   const time = (at: number) => formatEventTime(locale, new Date(at).toISOString())
 
@@ -115,6 +114,15 @@ export function ResearchConsent({ locale, subject, home }: Props) {
     dialog.current?.showModal()
     if (body.current) body.current.scrollTop = 0
   }
+
+  useEffect(() => {
+    if (!home || !ready) return
+    const url = new URL(location.href)
+    if (url.searchParams.get('research') !== 'confirm') return
+    url.searchParams.delete('research')
+    history.replaceState(history.state, '', url)
+    if (!active) openTerms()
+  }, [home, ready, active])
 
   const recover = <span role="alert">{copy.researchUnknown}{' '}
     <button ref={retry} type="button" onClick={() => setAttempt(n => n + 1)}>{copy.researchRead}</button>
@@ -168,19 +176,28 @@ export function ResearchConsent({ locale, subject, home }: Props) {
 
   if (home) return <section className="research-consent research-home" aria-label={copy.researchMandate}>
     <div className="research-entry">
-      {!subject ? <a href={signInHref(locale)}>{copy.researchSignin}</a>
+      {subject === null ? <>
+        <label className="research-interest">
+          <input type="checkbox" checked={interested} onChange={event => setInterested(event.currentTarget.checked)} />
+          {copy.researchInterest}
+        </label>
+        <a href={termsHref(locale)} target="_blank" rel="noreferrer">{copy.agentTerms}</a>
+        <button type="button" className="primary-button" disabled={!interested} onClick={() => {
+          rememberResearchLogin()
+          location.assign(signInHref(locale))
+        }}>{copy.researchSignin}</button>
+      </> : subject === undefined ? <span role="status">{copy.researchChecking}</span>
         : status === 'unknown' ? recover
         : active ? <a ref={manage} href={pageHref(locale, 'account/settings') + '#research-consent'}>
           <SquareCheck size={17} aria-hidden="true" />{copy.researchEnabled}</a>
         : <button ref={trigger} type="button" aria-haspopup="dialog" disabled={!ready} onClick={openTerms}>
           <Square size={17} aria-hidden="true" />{busy ? copy.researchChecking : copy.researchOpen}</button>}
-      {!active && <span>{copy.researchRestricted}</span>}
     </div>
     {editor}
-    <SkillInvocation locale={locale} label={copy.agentModeResearch}
+    {active && <SkillInvocation locale={locale} label={copy.agentModeResearch}
       copyAfterSave={status === 'saved' ? record?.revision : undefined}
       prompt={{ ...buildAgentParticipationPrompt('research'), researchScopes: current,
-        site: typeof window === 'undefined' ? undefined : window.location.origin }} />
+        site: typeof window === 'undefined' ? undefined : window.location.origin }} />}
   </section>
 
   return <section id="research-consent" tabIndex={-1} className="account-card research-consent" aria-labelledby="research-consent-heading">

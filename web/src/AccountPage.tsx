@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { BookOpen, ArrowUpRight, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
-import { authNotice, cliServicePrompt, githubNotice, readZenodoSubmissions, signInHref, type GitHubAccountStatus, type ZenodoBatch } from './account'
+import { authNotice, cliServicePrompt, githubNotice, readZenodoSubmissions, signInHref, takeResearchLogin, type GitHubAccountStatus, type ZenodoBatch } from './account'
 import { SkillInvocation } from './SkillInvocation'
 import { AccountHonors } from './AccountHonors'
 import { GitHubAccount } from './GitHubAccount'
@@ -11,7 +11,7 @@ import type { AppConfig } from './config'
 import type { BrowserAccount } from './useBrowserAccount'
 
 import { messages, oauthSetupHref } from './messages'
-import { pageHref } from './locale'
+import { agentQuickstartId, navigateTo, pageHref } from './locale'
 import { archiveProgress, paperRecord, problemHref } from './problems'
 import { PublicationHelp } from './PublicationHelp'
 import type { AccountPage, Locale } from './locale'
@@ -149,6 +149,13 @@ export function Account({ page, title, navigation, config, locale, account, serv
     })
   }, [])
   const binding = session?.user && github?.subject === session.user.subject ? github : null
+
+  useEffect(() => {
+    if (page !== 'account' || (!session && !error && !notice)) return
+    if (takeResearchLogin() && subject && !notice && !location.search && !location.hash) {
+      navigateTo(pageHref(locale, 'home') + '?research=confirm#' + agentQuickstartId)
+    }
+  }, [page, locale, session, error, notice, subject])
 
   useEffect(() => {
     const url = new URL(location.href)
