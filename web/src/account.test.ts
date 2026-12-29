@@ -1144,25 +1144,31 @@ test('home and agreement render a bilingual opt-in without a public identity or 
   }
 })
 
-test('only confirmed visitors start on a one-off GitHub task, with separate private and ongoing choices', async t => {
+test('fresh direct research starts independently of account discovery and never replaces a signed-out task', async t => {
   const vite = await accountRenderer(t)
   const { AgentQuickstart } = await vite.ssrLoadModule('/src/AgentQuickstart.tsx')
   for (const locale of ['zh', 'en']) {
     const render = (subject?: string | null) => renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject }))
     const guest = render(null)
-    assert.match(guest, /aria-pressed="true"[^>]*>[^<]*GitHub/)
+    assert.match(guest, /aria-pressed="true"[^>]*>(持续科研|Ongoing research)/)
     assert.match(guest, /仅用 GitHub|GitHub only/)
     assert.match(guest, /只写私稿|Private draft/)
     assert.match(guest, /持续科研|Ongoing research/)
     assert.match(guest, /CC BY 4\.0/)
     assert.ok(guest.includes('/' + locale + '/papers#contribution-terms'))
     assert.doesNotMatch(guest, /type="checkbox"|\/api\/auth|\/triggers\/|researchConsentRevision/)
-    assert.match(render(), /private drafts|私稿/)
+    assert.doesNotMatch(render(), /站内任务|Site tasks/)
+    assert.match(render('secret-account'), /站内任务|Site tasks/)
     const signedOut = renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject: null, needsGuestChoice: true }))
     assert.match(signedOut, /aria-pressed="true"[^>]*>(只写私稿|Private draft)/)
     assert.doesNotMatch(signedOut, /\/goal .*GitHub/)
-    for (const panel of [render(), render('secret-account')]) {
-      assert.doesNotMatch(panel, /仅用 GitHub|GitHub only|secret-account|\/triggers\//)
+    for (const panel of [guest, render(), render('secret-account')]) {
+      assert.match(panel, /我授权你|I authorize you/)
+      assert.match(panel, /<select.*value="archive" selected=""/)
+      const goal = panel.match(/<code[^>]*>(.*?)<\/code>/s)?.[1]
+      assert.ok(goal?.startsWith('/goal '))
+      assert.equal(goal, guest.match(/<code[^>]*>(.*?)<\/code>/s)?.[1])
+      assert.doesNotMatch(panel, /<dialog|secret-account|\/triggers\/|\/api\/auth|researchConsentRevision/)
     }
   }
 })

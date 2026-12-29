@@ -131,19 +131,47 @@ test('canonical site URL falls back for malformed URLs and values that are not H
   ]) assert.equal(canonicalSiteUrl('/en/problems', origin), canonicalSiteUrl('/en/problems'), origin)
 })
 
-test('safe default and verified goals are scoped to site and cannot launch an unscoped CMA trigger', () => {
+test('a direct continuous mandate names permitted actions without inheriting account state', () => {
+  const site = 'https://example.org'
+  for (const copy of [en, zh]) {
+    const task = { ...buildAgentParticipationPrompt('research'), site, route: 'direct' } as const
+    const goal = buildGoalPrompt({ ...task, delivery: 'archive' }, copy)
+    assert.ok(goal.text.includes(site + copy.agentAgreementPath))
+    assert.equal(goal.cmaHref, 'https://cma.nyxid.ai/')
+    for (const requirement of [/我授权你|I authorize you/, /仅用 GitHub|GitHub only/,
+      /下一项|next task/, /Lean 4/, /CC BY 4\.0/, /The Omega Institute/, /Zenodo/, /DOI/,
+      /指定的署名|byline I specify/, /定稿|final version/]) assert.match(goal.text, requirement)
+    assert.doesNotMatch(goal.text, /不授予权限|我已一次授权|交集|grants no rights|current mandate|research,|\{scopes\}|NyxID|原站|marker|归档标记/)
+    const privateOnly = buildGoalPrompt({ ...task, delivery: 'draft' }, copy)
+    assert.match(privateOnly.text, /私稿|private drafts/)
+    assert.doesNotMatch(privateOnly.text, /CC BY|The Omega|Zenodo|DOI/)
+    assert.deepEqual(buildGoalPrompt(task, copy), privateOnly)
+    const proof = buildGoalPrompt({ ...task, delivery: 'proof' }, copy)
+    assert.match(proof.text, /paper=lean/)
+    assert.doesNotMatch(proof.text, /指定的署名|byline I specify|The Omega|Zenodo|DOI/)
+    const paper = buildGoalPrompt({ ...task, delivery: 'paper' }, copy)
+    assert.match(paper.text, /指定的署名|byline I specify/)
+    assert.doesNotMatch(paper.text, /The Omega|Zenodo|DOI/)
+    const joint = buildGoalPrompt({ ...task, delivery: 'joint' }, copy)
+    assert.match(joint.text, /The Omega Institute/)
+    assert.doesNotMatch(joint.text, /Zenodo|DOI/)
+    const stale = { ...task, delivery: 'archive', researchScopes: [] } as const
+    assert.doesNotMatch(buildGoalPrompt(stale, copy).text, /CC BY|Zenodo|DOI/)
+  }
+})
+
+test('private defaults and portal-only goals preserve narrower uses without scope codes', () => {
   for (const copy of [en, zh]) {
     const task = buildAgentParticipationPrompt('research')
     const basic = buildGoalPrompt(task, copy)
     const verified = buildGoalPrompt({ ...task, researchScopes: ['research', 'inventory'] }, copy)
     assert.match(basic.text, /私稿|private drafts/)
     assert.doesNotMatch(basic.text, /inventory|已授权/)
-    assert.match(verified.text, /research, inventory/)
-    assert.doesNotMatch(verified.text, /identity,|github,|zenodo,/)
+    assert.match(verified.text, /提交成果清单|submit inventories/i)
+    assert.doesNotMatch(verified.text, /research, inventory|The Omega|Zenodo|DOI/)
     for (const goal of [basic, verified]) {
       assert.match(goal.text, /#contribution-terms/)
-      assert.match(goal.text, /DOI/)
-      assert.match(goal.text, /核实|verify/i)
+      assert.match(goal.text, /站内|site account/i)
       assert.doesNotMatch(goal.cmaHref ?? '', /triggers/)
     }
   }

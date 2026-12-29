@@ -524,12 +524,16 @@ export default function PapersPage({ locale, account, route, hash }: {
     {!mine && !nominations && <PaperRules locale={locale} copy={copy} />}
     {!mine && !nominations && <section className="contribution-terms" aria-labelledby="contribution-terms">
       <h2 id="contribution-terms" tabIndex={-1}>{copy.contributionTerms}</h2>
-      <p>{copy.topicTaskTerms}</p>
-      <ResearchAgreement locale={locale} />
-      <p>{copy.grantTerms}{' '}<a href={ccBy}>{copy.licenseText}</a></p>
-      <p>{copy.reuseTerms}</p>
-      <p>{copy.creditTerms}</p>
-      <p>{copy.sourceTerms}</p>
+      <p>{copy.contributionSummary}</p>
+      <details open={hash === '#contribution-terms'}>
+        <summary>{copy.fullAgreement}</summary>
+        <p>{copy.topicTaskTerms}</p>
+        <ResearchAgreement locale={locale} />
+        <p>{copy.grantTerms}{' '}<a href={ccBy}>{copy.licenseText}</a></p>
+        <p>{copy.reuseTerms}</p>
+        <p>{copy.creditTerms}</p>
+        <p>{copy.sourceTerms}</p>
+      </details>
     </section>}
     {!mine && !nominations && <div className="paper-catalog-actions">
       <section className="paper-skill-panel" id="paper-submit" aria-labelledby="paper-submit-title">

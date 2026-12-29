@@ -228,6 +228,9 @@
 }
 .contribution-terms { max-inline-size: 72ch; line-height: 1.6; }
 .contribution-terms p { margin-block: .65rem; }
+.contribution-terms details { margin-block: 0; }
+.contribution-terms summary { width: fit-content; min-height: 44px; padding-block: .6rem; color: var(--text-accent); }
+.contribution-terms summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (max-width: 48rem) {
   .paper-rules dl { grid-template-columns: minmax(0, 1fr); }
 }
