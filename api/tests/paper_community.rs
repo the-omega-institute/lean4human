@@ -1184,6 +1184,269 @@ async fn tree_votes_are_account_bound_and_children_cannot_approve_an_incomplete_
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn public_revision_requires_a_live_matching_root_and_keeps_its_source() {
+    let (app, _s) = fixture_on(mongo_settings()).await;
+    let base = "/api/v1/account/paper-trees";
+    let source =
+        json!({"sourceUrl":"https://paper.example/edition.pdf","sourceSha256":"a".repeat(64)});
+    let identity = "https://doi.org/10.1216/rmj-1985-15-2-353";
+    let draft = json!({"requestId":uuid::Uuid::new_v4().to_string(),"expectedRevision":0,"freeze":true,
+        "paperIdentity":identity,"nodes":[{"key":"root","title":"Chapter","pages":[1,2]}],
+        "source":source,"pdfSha256":"a".repeat(64),"contentLicense":"CC-BY-4.0"});
+    let saved = expect(&app, M::POST, base, &agent("reviser"), draft, 200).await;
+    let tree = saved["treeId"].as_str().unwrap();
+    let path = format!("{base}/{tree}/reviews");
+    let parent = ObjectId::new();
+    let work = auth::sha256("doi:10.1216/rmj-1985-15-2-353");
+    let rows = crate::papers::collection(&app).await.unwrap();
+    let original = doc! {"_id":parent,"owner":"old","status":"changes-requested","decisionSlot":"previous",
+    "submissionChannel":"proxy","workSource":{"id":&work,"title":"Chapter"},
+    "paperIdentity":identity,"contentLicense":"CC-BY-4.0","reviewAuthors":["old","older"],
+    "treeScope":{"node":"root","public":true,"treeId":"first","revision":2_i64,"pinnedRoundIds":[],
+        "source":mongodb::bson::serialize_to_document(&source).unwrap(),"reviewDigest":"b".repeat(64)}};
+    rows.insert_one(&original).await.unwrap();
+    let next = json!({"node":"root","revision":1,"public":true,"supersedes":parent.to_hex()});
+    for change in [
+        doc! {"treeScope.public":false},
+        doc! {"treeScope.node":"child"},
+        doc! {"treeScope.pinnedRoundIds":[ObjectId::new()]},
+        doc! {"status":"withdrawn"},
+        doc! {"status":"verified"},
+        doc! {"status":"pending"},
+        doc! {"submissionChannel":"browser"},
+        doc! {"treeScope.source.sourceSha256":"c".repeat(64)},
+        doc! {"treeScope.source.sourceUrl":"https://paper.example/other.pdf"},
+        doc! {"paperIdentity":"https://doi.org/10.1234/other"},
+    ] {
+        rows.update_one(doc! {"_id":parent}, doc! {"$set":&change})
+            .await
+            .unwrap();
+        let response = expect(&app, M::POST, &path, &agent("reviser"), next.clone(), 409).await;
+        assert_eq!(response["error"], "paper_review_changed", "{change}");
+        rows.replace_one(doc! {"_id":parent}, &original)
+            .await
+            .unwrap();
+    }
+    let mut supplement = next.clone();
+    supplement["supplementOf"] = json!(parent.to_hex());
+    expect(&app, M::POST, &path, &agent("reviser"), supplement, 409).await;
+    assert_eq!(rows.count_documents(doc! {}).await.unwrap(), 1);
+    let writer = browser(&app, "reviser", None);
+    let first = expect(&app, M::POST, &path, &writer, next.clone(), 200).await;
+    assert_eq!(first["supersedes"], parent.to_hex());
+    let id = ObjectId::parse_str(first["id"].as_str().unwrap()).unwrap();
+    let stored = rows.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    assert_eq!(stored.get_array("reviewAuthors").unwrap().len(), 3);
+    assert_eq!(
+        stored
+            .get_document("workSource")
+            .unwrap()
+            .get_str("id")
+            .unwrap(),
+        work
+    );
+    let visible = format!("/api/v1/paper-works/{work}/trees/{tree}/1?locale=en");
+    let result = expect(&app, M::GET, &visible, &HeaderMap::new(), Value::Null, 200).await;
+    assert_eq!(result["paperIdentity"], identity);
+    assert_eq!(result["source"]["sourceSha256"], source["sourceSha256"]);
+    assert_eq!(result["previousEdition"]["revision"], 2);
+    // The adopter can continue on the same tree after another return. Rebuilding
+    // work metadata must not silently detach the new revision from the work.
+    rows.update_one(
+        doc! {"_id":id},
+        doc! {"$set":{"status":"changes-requested"}},
+    )
+    .await
+    .unwrap();
+    let newer = json!({"treeId":tree,"requestId":uuid::Uuid::new_v4().to_string(),"expectedRevision":1,"freeze":true,
+        "paperIdentity":identity,"nodes":[{"key":"root","title":"Chapter","pages":[1,3]}],
+        "source":source,"pdfSha256":"a".repeat(64),"contentLicense":"CC-BY-4.0"});
+    expect(&app, M::POST, base, &writer, newer, 200).await;
+    let body = json!({"revision":2,"node":"root","public":true});
+    let later = expect(&app, M::POST, &path, &writer, body.clone(), 200).await;
+    assert_eq!(later["supersedes"], first["id"]);
+    assert_eq!(
+        expect(&app, M::POST, &path, &writer, body, 200).await["id"],
+        later["id"]
+    );
+    let child = rows
+        .find_one(doc! {"supersedes":id.to_hex()})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.get_i64("revisionDepth").unwrap(), 2);
+    assert_eq!(child.get_str("revisionTree").unwrap(), "first");
+    assert_eq!(child.get_array("reviewAuthors").unwrap().len(), 3);
+    crate::papers::work_sources::reconcile(&app.store, true, None)
+        .await
+        .unwrap();
+    let page = expect(
+        &app,
+        M::GET,
+        &format!("/api/v1/paper-works/{work}/trees/{tree}/2?locale=en"),
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(page["supersedes"], first["id"]);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_revision_races_across_replicas_and_restarts_without_the_author() {
+    let config = mongo_settings();
+    let (app, _s) = fixture_on(config.clone()).await;
+    let (peer, _p) = fixture_on(config.clone()).await;
+    let base = "/api/v1/account/paper-trees";
+    let draft = async |who: &str, text: &str| {
+        let body = json!({"requestId":uuid::Uuid::new_v4().to_string(),"expectedRevision":0,"freeze":true,
+            "nodes":[{"key":"root","title":"Identity"}],"edit":{"node":"root","text":text},
+            "contentLicense":"CC-BY-4.0"});
+        let tree = expect(&app, M::POST, base, &agent(who), body, 200).await;
+        tree["treeId"].as_str().unwrap().to_owned()
+    };
+    let url = |tree: &str| format!("{base}/{tree}/reviews");
+    let old = draft("initial", "Adding zero preserves any natural number.").await;
+    let submit = json!({"node":"root","revision":1,"public":true});
+    let first = expect(
+        &app,
+        M::POST,
+        &url(&old),
+        &agent("initial"),
+        submit.clone(),
+        200,
+    )
+    .await;
+    let parent = first["id"].as_str().unwrap();
+    let task = async |a: &App, who: &str| {
+        expect(
+            a,
+            M::POST,
+            &format!("{CLAIM}?trees=true"),
+            &agent(who),
+            Value::Null,
+            200,
+        )
+        .await
+    };
+    let vote = |task: &Value| {
+        let mut body = ballot(task);
+        body["reviewDigest"] = task["paper"]["treeScope"]["reviewDigest"].clone();
+        body
+    };
+    let mut objection = vote(&task(&app, "finder").await);
+    objection["complete"] = json!(false);
+    objection["findings"] = json!([{"locator":"Root, sentence 1","claim":"The side of addition is unclear.",
+        "evidence":"The first sentence gives no order of the operands."}]);
+    expect(&app, M::POST, CAST, &agent("finder"), objection, 200).await;
+    let witness = task(&app, "witness").await;
+    let mut confirmation = vote(&witness);
+    confirmation["complete"] = json!(false);
+    confirmation["responses"] = json!([{"id":witness["pendingFindings"][0]["id"],"verdict":"confirmed",
+        "evidence":"The pinned sentence does not specify left or right."}]);
+    expect(&peer, M::POST, CAST, &agent("witness"), confirmation, 200).await;
+    let anon = HeaderMap::new();
+    let history = format!("{PAPERS}?status=changes-requested&includeCounts=true");
+    let current = format!("{history}&revisionView=current&roundId={parent}");
+    let page = expect(&app, M::GET, &current, &anon, Value::Null, 200).await;
+    assert_eq!(page["currentRevisionCount"], 1);
+    assert_eq!(page["papers"][0]["id"], parent);
+    let work = auth::sha256(&format!("paper-tree/{old}"));
+    let detail = |tree: &str| format!("/api/v1/paper-works/{work}/trees/{tree}/1?locale=en");
+    let original = expect(&app, M::GET, &detail(&old), &anon, Value::Null, 200).await;
+    assert_eq!(original["revisionLocations"], json!(["Root, sentence 1"]));
+    let rows = crate::papers::collection(&app).await.unwrap();
+    let find_parent = || doc! {"_id":ObjectId::parse_str(parent).unwrap()};
+    let before = rows.find_one(find_parent()).await.unwrap().unwrap();
+    let b = draft("beta", "For all natural numbers n, n + 0 = n.").await;
+    let c = draft("gamma", "For each natural number n we have n + 0 = n.").await;
+    let mut next = submit.clone();
+    next["supersedes"] = json!(parent);
+    expect(&app, M::POST, &url(&old), &agent("beta"), next.clone(), 404).await;
+    let mut private = next.clone();
+    private["public"] = json!(false);
+    expect(&app, M::POST, &url(&b), &agent("beta"), private, 409).await;
+    let (left, right) = (url(&b), url(&c));
+    let started = std::time::Instant::now();
+    let (one, two) = tokio::join!(
+        call(&app, M::POST, &left, agent("beta"), next.clone()),
+        call(&peer, M::POST, &right, agent("gamma"), next.clone())
+    );
+    let elapsed = started.elapsed();
+    eprintln!("Two concurrent public root revisions: {elapsed:?}");
+    assert!(elapsed < std::time::Duration::from_secs(3));
+    let (winner, loser, who, tree) = if one.0 == StatusCode::OK {
+        (one, two, "beta", b)
+    } else {
+        (two, one, "gamma", c)
+    };
+    assert_eq!(winner.0, StatusCode::OK, "{}", winner.2);
+    assert_eq!(loser.0, StatusCode::CONFLICT, "{}", loser.2);
+    assert_eq!(winner.2["supersedes"], parent);
+    let new_id = winner.2["id"].as_str().unwrap();
+    let saved = rows
+        .find_one(doc! {"_id":ObjectId::parse_str(new_id).unwrap()})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.get_i32("approvals").unwrap(), 0);
+    for key in ["votes", "findings", "credits"] {
+        assert!(saved.get_array(key).unwrap().is_empty());
+    }
+    assert_eq!(saved.get_array("reviewAuthors").unwrap().len(), 2);
+    let visible = expect(&app, M::GET, &detail(&tree), &anon, Value::Null, 200).await;
+    assert_eq!(visible["supersedes"], parent);
+    assert_eq!(visible["previousEdition"]["treeId"], old);
+    let page = expect(&app, M::GET, &current, &anon, Value::Null, 200).await;
+    assert_eq!(page["currentRevisionCount"], 0);
+    assert_eq!(page["papers"], json!([]));
+    assert_eq!(page["statusCounts"]["changes-requested"], 1);
+    assert_eq!(
+        expect(&app, M::GET, &history, &anon, Value::Null, 200).await["papers"][0]["id"],
+        parent
+    );
+    app.paper_dispatch.shutdown(&app).await.unwrap();
+    peer.paper_dispatch.shutdown(&peer).await.unwrap();
+    drop((app, peer, _s, _p));
+    let (app, _s) = fixture_on(config).await;
+    let path = url(&tree);
+    let replay = expect(&app, M::POST, &path, &agent(who), next.clone(), 200).await;
+    assert_eq!(replay["id"], new_id);
+    let lookup = format!("{path}?node=root&revision=1");
+    let receipt = expect(&app, M::GET, &lookup, &agent(who), Value::Null, 200).await;
+    assert_eq!(receipt["supersedes"], parent);
+    next["supersedes"] = json!(new_id);
+    expect(&app, M::POST, &path, &agent(who), next, 409).await;
+    for writer in ["initial", who] {
+        assert!(task(&app, writer).await["paper"].is_null());
+    }
+    for reader in ["north", "south", "east"] {
+        let assigned = task(&app, reader).await;
+        assert_eq!(assigned["paper"]["id"], new_id);
+        expect(&app, M::POST, CAST, &agent(reader), vote(&assigned), 200).await;
+    }
+    assert_eq!(
+        expect(&app, M::GET, &lookup, &agent(who), Value::Null, 200).await["status"],
+        "verified"
+    );
+    let rows = crate::papers::collection(&app).await.unwrap();
+    assert_eq!(rows.find_one(find_parent()).await.unwrap().unwrap(), before);
+    crate::papers::work_sources::reconcile(&app.store, true, None)
+        .await
+        .unwrap();
+    expect(&app, M::GET, &detail(&tree), &anon, Value::Null, 200).await;
+    let revoke = format!("{}/{parent}/unpublish", url(&old));
+    expect(&app, M::POST, &revoke, &agent("initial"), Value::Null, 200).await;
+    expect(&app, M::GET, &detail(&old), &anon, Value::Null, 404).await;
+    let page = expect(&app, M::GET, &detail(&tree), &anon, Value::Null, 200).await;
+    assert!(page.get("supersedes").is_none() && page.get("previousEdition").is_none());
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn tree_appendix_omission_is_confirmed_then_repaired_on_a_new_revision() {
     let config = mongo_settings();
     let (app, _server) = fixture_on(config.clone()).await;
@@ -3465,6 +3728,113 @@ async fn catalogue_page(app: &App, query: &str, rows: &Value, next: Value, count
     assert!(plain.get("statusCounts").is_none(), "{path}");
     assert_eq!(plain["papers"], page["papers"], "{path}");
     assert_eq!(plain.get("nextCursor"), Some(&next), "{path}");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_catalogue_current_revision_pages_counts_and_lookup_match_dispatch() {
+    let (app, _server) = fixture().await;
+    let anon = HeaderMap::new();
+    let id = |n: u8| ObjectId::from_bytes([n; 12]);
+    let flat = |n: u8, source: u8, status: &str| {
+        doc! {"_id":id(n),"owner":id(n).to_hex(),"title":"Inventory","pointCount":1,
+        "decisionSlot":id(source).to_hex(),"sourceSha256":id(source).to_hex(),"status":status}
+    };
+    let tree = |n: u8, revision: i64| {
+        doc! {"_id":id(n),"owner":"private","submissionChannel":"proxy","decisionSlot":id(n).to_hex(),
+        "workSource":{"id":"work","title":"Atlas"},"contentLicense":"CC-BY-4.0",
+        "treeScope":{"node":"root","treeId":id(1).to_hex(),"public":true,"revision":revision,
+            "pinnedRoundIds":[]},"status":"changes-requested"}
+    };
+    let mut rows = vec![
+        tree(1, 1),
+        tree(30, 2),
+        flat(2, 2, "changes-requested"),
+        flat(3, 2, "pending"),
+        flat(4, 5, "changes-requested"),
+    ];
+    rows.extend((5..=24).map(|n| flat(n, n, "changes-requested")));
+    crate::papers::collection(&app)
+        .await
+        .unwrap()
+        .insert_many(rows)
+        .await
+        .unwrap();
+    let list = async |query: &str| {
+        expect(
+            &app,
+            M::GET,
+            &format!("{PAPERS}?{query}"),
+            &anon,
+            Value::Null,
+            200,
+        )
+        .await
+    };
+    let history = "status=changes-requested&includeCounts=true";
+    let current = format!("{history}&revisionView=current");
+    let read = list(history).await;
+    assert_eq!(read["statusCounts"]["changes-requested"], 24);
+    assert_eq!(read["currentRevisionCount"], 21);
+    let first = list(&current).await;
+    let second = list(&format!("{current}&before={}", id(6))).await;
+    assert_eq!(first["nextCursor"], id(6).to_hex());
+    assert_eq!(first["papers"][0]["treeId"], id(1).to_hex());
+    assert_eq!(first["papers"][0]["revision"], 2);
+    assert!(!first.to_string().contains("private"));
+    assert_eq!(second["nextCursor"], Value::Null);
+    for page in [&first, &second] {
+        assert_eq!(page["statusCounts"], read["statusCounts"]);
+        assert_eq!(page["currentRevisionCount"], 21);
+    }
+    let (frame, _) = crate::live::research_snapshot(&app).await.unwrap();
+    let ids = |rows: &Value| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    let mut pages = ids(&first["papers"]);
+    pages.extend(ids(&second["papers"]));
+    assert_eq!(pages, ids(&frame["revisions"]));
+    assert_eq!(pages.last().unwrap(), &id(5).to_hex());
+    for n in [1, 2, 3, 4, 5, 30, 99] {
+        let query = format!(
+            "status=changes-requested&revisionView=current&roundId={}",
+            id(n)
+        );
+        let one = list(&query).await;
+        assert!(one.get("currentRevisionCount").is_none());
+        let expected: Vec<_> = pages
+            .iter()
+            .filter(|key| **key == id(n).to_hex())
+            .cloned()
+            .collect();
+        assert_eq!(ids(&one["papers"]), expected);
+        assert_eq!(one["nextCursor"], Value::Null);
+        let counted = list(&format!("{query}&includeCounts=true")).await;
+        assert_eq!(counted["papers"], one["papers"]);
+        assert_eq!(counted["currentRevisionCount"], 21);
+    }
+    for query in [
+        "revisionView=current", "status=pending&revisionView=current",
+        "status=changes-requested&revisionView=typo", "status=changes-requested&roundId=000000000000000000000001",
+        "status=changes-requested&revisionView=current&roundId=bad",
+        "status=changes-requested&revisionView=current&roundId=000000000000000000000001&before=000000000000000000000002",
+    ] {
+        expect(&app, M::GET, &format!("{PAPERS}?{query}"), &anon, Value::Null, 400).await;
+    }
+    let spec = expect(&app, M::GET, "/api/openapi.json", &anon, Value::Null, 200).await;
+    let route = &spec["paths"][PAPERS]["get"];
+    for key in ["revisionView", "roundId", "includeCounts"] {
+        assert!(route["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == key && p["in"] == "query"));
+    }
+    app.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]

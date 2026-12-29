@@ -9,6 +9,27 @@ pub(crate) fn tree_access(paused: bool, requested: bool) -> bool {
     requested && !paused
 }
 
+/// The default list retains history. Exact round lookup is meaningful only
+/// after resolving the current revision, independently of any page cursor.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == Some(false) <==> view.is_none() && !round,
+    result == Some(true) <==> view == Some(true) && returned && !(round && cursor),
+    result.is_none() <==> (view.is_none() && round) || view == Some(false) ||
+        (view == Some(true) && (!returned || (round && cursor))),
+))]
+pub(crate) fn revision_view(
+    view: Option<bool>,
+    returned: bool,
+    round: bool,
+    cursor: bool,
+) -> Option<bool> {
+    match view {
+        None if !round => Some(false),
+        Some(true) if returned && !(round && cursor) => Some(true),
+        _ => None,
+    }
+}
+
 /// Only a draft may legitimately have no review seal.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result == Some(false) <==> !frozen,
@@ -237,4 +258,34 @@ pub(crate) fn next_revision(expected: i64, current: i64) -> Option<i64> {
     } else {
         current.checked_add(1)
     }
+}
+
+/// Public root corrections have their own election. They cannot supplement votes.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (root && public && !supplement),
+))]
+pub(crate) fn revision_request(root: bool, public: bool, supplement: bool) -> bool {
+    root && public && !supplement
+}
+
+/// Current visibility includes every pin. The submitter need not own the parent.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (current && same_work && same_url && same_hash && changed && follows_tree),
+))]
+pub(crate) fn revision_material(
+    current: bool,
+    same_work: bool,
+    same_url: bool,
+    same_hash: bool,
+    changed: bool,
+    follows_tree: bool,
+) -> bool {
+    current && same_work && same_url && same_hash && changed && follows_tree
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!specified || matches_parent),
+))]
+pub(crate) fn revision_replay(specified: bool, matches_parent: bool) -> bool {
+    !specified || matches_parent
 }

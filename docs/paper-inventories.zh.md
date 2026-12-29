@@ -78,9 +78,12 @@
 
 ### 接手公开退修
 
-在[需要修订的轮次](https://lean4human.org/zh/papers/rounds?status=changes-requested)打开详情。目录按轮计数，同一原件可能有多个版本。详情用已有版本接口的第一页核对最新公开轮次。已有更新时先看新版，暂时无法确认时刷新再查。旧链接和每轮的核验依据仍可查看。
+从[当前可接手](https://lean4human.org/zh/papers/rounds?status=changes-requested&revisionView=current)打开详情。人人都可以署名接手，无需原作者许可、邀请或审批。[退修轮次](https://lean4human.org/zh/papers/rounds?status=changes-requested)保留仍公开的旧版。一篇作品可以有多轮退修，后续版本已在审或已完成时不再推荐旧稿。
 
-公开退修且允许提议修订时，其他参与者可以用自己的账号接手。核对原件摘要、公开疑点及其复核结论，逐条补齐待判断项。即使支持达到门槛，仍有待判断项的清单也会退修。缺少证据时保留草稿。提交前再查同一原件的最新版本，避免重复劳动。提交完整清单并用 `supersedes` 指向直接前版，按本次原创文字的实际授权确认 CC BY 4.0。旧版未记录许可时，公开可读不能代替授权。
+核对原件、公开疑点和复核结果，逐条补齐待判断项。缺少证据时保留草稿。提交前用 `GET /api/v1/papers?status=changes-requested&revisionView=current&roundId=轮次` 再查一次。结果为空时重新选稿。用自己的账号提交，保留原作者署名和材料出处，按已有规则确认自己原创文字的 CC BY 4.0 许可。
+
+- 普通清单从 `GET /api/v1/papers/{id}` 读取，提交完整清单，`supersedes` 填直接前版轮次。
+- 树稿从 `GET /api/v1/paper-works/{workId}/trees/{treeId}/{revision}` 读取固定版和已确认位置。用自己的树修订并冻结，按章送审。向本人树的 `POST /api/v1/account/paper-trees/{id}/reviews` 提交根节点，带上 `revision`、`node=root`、`public=true` 和 `supersedes`。从子章进入时也填原根轮次。不要填 `supplementOf`。新版本的前版链接只在原版仍公开时显示。
 
 接手修订不占核验席位。新轮重新接受独立核验，前轮票数不转入。若提交回执丢失，先从原账号核对完整清单与前版关系。撤回、治理退回和仅作者可见的旧轮沿用原权限。
 

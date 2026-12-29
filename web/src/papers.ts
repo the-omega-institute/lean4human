@@ -101,10 +101,30 @@ export const paperDetail = summary.extend({
 }).refine(round => round.sourceUrl !== undefined || round.treeScope !== undefined)
 const versionRef = z.object({ treeId: roundId, revision: count.positive() })
 const fixedRound = versionRef.extend({ id: text, title: text, status: text })
-const publicRoot = fixedRound.extend({ workId: text.regex(/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/) })
+const publicEdition = versionRef.extend({ workId: text.regex(/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/) })
+const publicRoot = fixedRound.extend(publicEdition.shape)
 const summaryList = z.object({ papers: z.array(summary), nextCursor: text.nullable() })
 export const paperList = summaryList.extend({ papers: z.array(z.union([summary, publicRoot])) })
-export const countedPaperList = paperList.extend({ statusCounts: z.record(z.enum(roundStatuses), count) })
+export const countedPaperList = paperList.extend({
+  statusCounts: z.record(z.enum(roundStatuses), count), currentRevisionCount: count.optional(),
+})
+export const currentRevisionList = countedPaperList.refine(page =>
+  page.currentRevisionCount !== undefined && page.papers.length <= page.currentRevisionCount &&
+  page.papers.every(row => row.status === 'changes-requested'))
+
+// Eligibility comes from the current public set. The root receipt alone can outlive a newer review.
+export async function readCurrentRevision(id: string, signal: AbortSignal, tree?: z.infer<typeof publicEdition>) {
+  const query = new URLSearchParams({ status: 'changes-requested', revisionView: 'current', roundId: roundId.parse(id) })
+  const page = paperList.parse(await paperRequest('/api/v1/papers?' + query, null, { signal }))
+  if (page.nextCursor !== null || page.papers.length > 1) throw new Error('missing_data')
+  const row = page.papers[0]
+  if (!row) return null
+  if (row.id !== id || row.status !== 'changes-requested') throw new Error('missing_data')
+  if ('treeId' in row) {
+    if (tree?.workId !== row.workId || tree.treeId !== row.treeId || tree.revision !== row.revision) throw new Error('missing_data')
+  } else if (tree) throw new Error('missing_data')
+  return row
+}
 const observation = z.strictObject({ agents: count, observedAt: z.iso.datetime({ offset: true }) })
 export const reviewActivity = z.strictObject({
   windowSeconds: z.number().int().positive(),
@@ -140,6 +160,7 @@ export const treePage = versionRef.extend({
   readingUnavailable: z.boolean().optional(),
   reading: reading.nullish(),
   rootStatus: text, node: treeKey, text: text.nullish(),
+  supersedes: roundId.optional(), previousEdition: publicEdition.optional(),
   revisionLocations: z.array(text).optional(),
   source: z.object({ sourceUrl: sourceLink, sourceSha256: text, edition: text.nullish() }).nullish(),
   nodes: z.array(z.object({
@@ -161,6 +182,7 @@ export const treePage = versionRef.extend({
     problems: z.record(z.enum(workProblemStatuses), count),
   }),
 }).refine(page => {
+  if (Boolean(page.supersedes) !== Boolean(page.previousEdition)) return false
   const all = new Map(page.nodes.map(n => [n.key, n]))
   if (!all.has(page.node) || all.size !== page.nodes.length) return false
   const seen = new Set(['root'])
