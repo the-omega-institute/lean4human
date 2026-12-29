@@ -39,10 +39,7 @@ trap 'exit 130' HUP INT TERM
 
 export CARGO_PROFILE_DEV_DEBUG=0
 unset TEST_REDIS_CA_FILE L4H_DISPATCH_TEST_PEER
-api_test() {
-    rustup run --install 1.97.0 cargo test --locked --manifest-path api/Cargo.toml \
-        --target-dir .chrono-harness/state/api/cargo "$@"
-}
+. infra/local/lab/contract_result.sh
 
 # Keep compilation and its network downloads outside the assertion expiry window.
 api_test --no-run
@@ -75,14 +72,13 @@ export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 check_contract() {
     file="$run/$1"
     rc=0
-    api_test "$2" -- --ignored --exact --test-threads=1 --show-output >"$file.log" 2>&1 || rc=$?
+    run_contract "$2" >"$file.log" 2>&1 || rc=$?
     printf '%s\n' "$rc" >"$file.exit"
-    [ "$rc" -eq 0 ] || { printf 'Contract failed, see %s.log\n' "$file" >&2; exit "$rc"; }
-    # A logger can interrupt the progress line. Use the named successes footer
-    # and the final count, since a filter matching zero tests exits zero.
-    grep -Fx "    $2" "$file.log"
-    grep -E '^test result: ok[.] 1 passed; 0 failed;|^15001 fresh |^research actors: ' "$file.log"
-    grep -q '^test result: ok[.] 1 passed; 0 failed;' "$file.log"
+    contract_result "$rc" "$2" <"$file.log" || {
+        status=$?
+        printf "Contract failed or did not match exactly once, see %s.log\n" "$file" >&2
+        exit "$status"
+    }
 }
 check_contract mongo replay::tests::mongo_replicas_claim_live_assertions_and_reject_every_replay
 check_contract redis replay::tests::redis_replicas_claim_live_assertions_and_reject_every_replay

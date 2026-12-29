@@ -2036,6 +2036,8 @@ async fn contributor_cache_evicts_one_author_and_preserves_private_receipts() {
         .insert_one(problem)
         .await
         .unwrap();
+    // Pointer reuse requires a current projection throughout the eviction sequence.
+    cache_burst::wait_for_cache_window().await;
     store.honors_projection.rebuild(&store).await.unwrap();
     // Pause the first cold read inside the driver's command-started callback.
     // Author 43 must load and return while author 42 still owns a connection.

@@ -48,6 +48,18 @@ pub fn observed_submission_owner<T>(status: u16, owner: Option<T>) -> Option<T> 
     }
 }
 
+/// Only an absent PORT selects the default. Preserve both an explicit zero and parse errors.
+#[cfg_attr(verus_keep_ghost, verus_spec(selected => ensures
+    configured.is_none() ==> selected == Ok::<u16, E>(3001u16),
+    configured.is_some() ==> configured == Some(selected),
+))]
+pub fn listener_port<E>(configured: Option<Result<u16, E>>) -> Result<u16, E> {
+    match configured {
+        None => Ok(3001),
+        Some(port) => port,
+    }
+}
+
 /// Keep the existing per-server pool budget unless the operator supplies a positive size.
 #[cfg_attr(verus_keep_ghost, verus_spec(size => ensures
     configured.is_none() ==> size == Some(8u32),

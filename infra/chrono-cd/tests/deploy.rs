@@ -417,6 +417,22 @@ fn fixed_replica_drift_is_repaired_and_autoscaling_resources_survive_for_both_se
         assert_eq!(writes[0].1["services"][&name]["autoscaling"], scale);
         assert_eq!(writes[0].1["services"][&name]["resources"], resources);
         assert!(writes[0].1["services"][&name].get("replicas").is_none());
+        // A missing controller or target cannot establish capacity, even if
+        // every currently visible pod is ready and has the expected digest.
+        for field in ["found", "desired_replicas", "min_replicas", "max_replicas"] {
+            let mut status = f.status.clone();
+            status["services"][&name]["autoscaler"]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            assert!(f.verify(status, f.app.clone()).is_err(), "{name} {field}");
+        }
+        let mut absent = f.status.clone();
+        absent["services"][&name]
+            .as_object_mut()
+            .unwrap()
+            .remove("autoscaler");
+        assert!(f.verify(absent, f.app.clone()).is_err());
         for (key, bad) in [
             ("engine", json!("other")),
             ("desired_replicas", json!(1)),

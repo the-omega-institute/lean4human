@@ -65,6 +65,8 @@ GitHub 的 `REVIEW_REQUIRED` 和 `BLOCKED` 不足以判断当前账号能否合�
 2. 仅当实际账号为 `loning`（用户 ID `1593871`），且每条尚缺批准的规则都明确允许该账号通过 PR 免批（`current_user_can_bypass: pull_requests_only`，对应用户的 `bypass_mode: pull_request`），才按此约定免等批准。PR 作者和管理员角色不能证明该权限。缺证时保留未知，确需批准时走正常评审。
 3. 核实目标为 `dev`、PR 无冲突且已就绪，固定 head 上的 `check`、`Template contract authorization` 和其他生效要求均满足后，用包含预期 head SHA 的普通 PR 合并请求，回读实际合并提交和落地检查。自动合并仍可能等待评审。若 GitHub 拒绝，保留原错误并核对具体原因，不强制合并或修改保护设置。
 
+同一提交曾用另一个 PR 送检时，按提交查询可能显示授权成功，合并接口却仍要求该检查。用 GitHub 的 `commits/{sha}/check-runs` 取得授权的 `check_suite.id`，再与 `commits/{sha}/check-suites` 中的 `head_branch` 和 PR 编号对照。例如 [#2294](https://github.com/the-omega-institute/lean4human/issues/2205#issuecomment-8203191090) 的结果挂在送检草稿 #2292 的检查组上。关闭草稿后重查也没有转移结果。新建集成分支时，优先从已有检查的开发分支提交起步，再用功能 PR 带入改动。正式交付时核对集成分支的新头及其检查，保留全部保护。
+
 新建 GitHub Issue 即可使用随仓路线图。默认的 Issue 和里程碑工作流跟随本仓默认分支；登记 `.chrono-harness/release.json` 的 `version` 后，路线图可按该版本归集事项。
 
 本地检查使用 runner 保管原件的仓库，可在首次 setup 并提交宿主配置后，从仓库根目录运行以下命令。选装后再次运行 `mise run harness-setup`，将生成的宿主保留策略提交到仓库。
