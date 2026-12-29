@@ -22,6 +22,7 @@
       "web-tests",
       "deploy-spec-tests",
       "lab-script-tests",
+      "lab-storage-tests",
       "lab-load-tests",
       "rust-contract-inventory"
     ],

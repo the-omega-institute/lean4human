@@ -60,3 +60,78 @@ for operation in redis_writer confirm_claim reject_replay; do
     [ "$code" -eq 124 ]
 done
 printf 'Storage command boundary checks passed.\n'
+
+# Record side effects from the real startup script, including command substitutions.
+check_mongo_start() (
+    scenario=$1
+    expected=$2
+    actions=$3
+    direct='mongodb://127.0.0.1:27017/?directConnection=true'
+    shell="exec mongo-0 -- mongosh --quiet --norc --json=relaxed"
+    admin="--eval db.getSiblingDB('admin').runCommand"
+    kubectl() {
+        case "$*" in
+            'get statefulset/mongo pvc/data-mongo-0 pvc/data-mongo-1 pvc/data-mongo-2 configmap/lab-root --ignore-not-found -o name')
+                printf 'inventory' >&3
+                case "$scenario" in
+                    inventory-timeout) return 124 ;;
+                    claim-*) printf 'persistentvolumeclaim/data-mongo-%s\n' "${scenario#claim-}" ;;
+                    old-identity) printf 'configmap/lab-root\n' ;;
+                    reuse|lost-config) printf 'statefulset.apps/mongo\n' ;;
+                esac ;;
+            'apply -f infra/local/lab/storage/mongo.yaml -f infra/local/lab/storage/redis.yaml')
+                printf ' apply' >&3 ;;
+            'rollout status statefulset/mongo --timeout=300s') : ;;
+            "$shell $direct $admin"'({"hello":1})')
+                case "$scenario" in
+                    malformed) printf 'invalid\n' ;;
+                    hello-timeout) printf 'fresh\n'; return 124 ;;
+                    *) printf 'fresh\n' ;;
+                esac ;;
+            "$shell $direct $admin"'({"replSetInitiate":{"_id":"lab","members":['*)
+                printf ' init' >&3
+                if [ "$scenario" = init-timeout ]; then return 124; fi
+                printf 'initialized\n' ;;
+            "$shell $mongo_uri $admin"'({"hello":1})')
+                case "$scenario" in
+                    fresh|reuse) printf 'primary\n' ;;
+                    *) printf 'primary\n'; return 42 ;;
+                esac ;;
+            "$shell $mongo_uri $admin"'({"replSetGetConfig":1})') printf 'config\n' ;;
+            'rollout status statefulset/redis --timeout=300s'|'rollout status deployment/redis-router --timeout=180s') : ;;
+            'exec redis-0 -c redis -- redis-cli -e --raw -p 26379 SENTINEL GET-MASTER-ADDR-BY-NAME lab')
+                printf '%s\n6379\n' "$host" ;;
+            'exec redis-0 -c redis -- redis-cli -e --raw -h redis PING') printf 'PONG\n' ;;
+            *) printf 'Unexpected kubectl arguments: %s\n' "$*" >&2; return 99 ;;
+        esac
+    }
+    jq() {
+        IFS= read -r response || return 99
+        case "$1:$response" in
+            -e:fresh|-e:initialized) return 0 ;;
+            -e:invalid) return 1 ;;
+            -er:primary) printf 'mongo-1.mongo:27017\n' ;;
+            -ec:config) printf '"configured"\n' ;;
+            *) return 99 ;;
+        esac
+    }
+    # up.sh enables errexit. Keep the assignment out of an if/|| context.
+    set +e
+    actual=$( { . infra/local/lab/storage/up.sh; } 3>&1 >/dev/null 2>&1 )
+    result=$?
+    set -e
+    if [ "$result" != "$expected" ] || [ "$actual" != "$actions" ]; then
+        printf 'MongoDB %s: exit %s, observed %s\n' "$scenario" "$result" "$actual" >&2
+        exit 1
+    fi
+)
+for mode in claim-0 claim-1 claim-2 old-identity lost-config; do
+    check_mongo_start "$mode" 42 'inventory apply'
+done
+check_mongo_start reuse 0 'inventory apply'
+check_mongo_start inventory-timeout 124 'inventory'
+check_mongo_start hello-timeout 124 'inventory apply'
+check_mongo_start malformed 2 'inventory apply'
+check_mongo_start fresh 0 'inventory apply init'
+check_mongo_start init-timeout 124 'inventory apply init'
+printf 'MongoDB startup: retained volumes protected, fresh initialization and command failures verified.\n'

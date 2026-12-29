@@ -9,7 +9,7 @@ mongo_command() {
 }
 
 mongo_primary() {
-    hello=$(mongo_command "$mongo_uri" admin '{"hello":1}')
+    hello=$(mongo_command "$mongo_uri" admin '{"hello":1}') || return
     printf '%s\n' "$hello" | jq -er '
         select(.setName == "lab" and .isWritablePrimary and (.hosts|length) == 3)
         | .me | select(test("^mongo-[012][.]mongo:27017$"))'
