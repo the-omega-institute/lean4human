@@ -92,6 +92,17 @@ pub(super) async fn winner(a: &App, slot: &str) -> Result<Option<ObjectId>> {
     a.paper_decisions.choose(&a.store.db, slot, None).await
 }
 
+// The journal selects an insertion ID, never an owner or a review winner.
+// All replicas can still insert at that ID if the first writer disappears.
+// verus-boundary 826460902e2a424656e191787050d316ced160fd5e9b28976cdde59b0519c995 Opens a distinct paper_selection stream per predecessor and existing successor count, returning the original MongoDB key after a conflict or restart.
+pub(crate) async fn revision_id(a: &App, parent: ObjectId, preceding: u64) -> Result<ObjectId> {
+    let slot = format!("revision/{parent}/{preceding}");
+    a.paper_decisions
+        .choose(&a.store.db, &slot, Some(ObjectId::new()))
+        .await?
+        .ok_or(DOWN)
+}
+
 // verus-boundary 16638d2b00360bcfc08161f6f53822829f763f6d8dd03456616735c5b7d3386a Reads the optional decision slot and compares its durable winner with the MongoDB round ID.
 pub(super) async fn owns(a: &App, row: &Document) -> Result<bool> {
     let Ok(slot) = row.get_str("decisionSlot") else {

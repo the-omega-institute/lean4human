@@ -34,15 +34,6 @@ const NOT_FROZEN: ApiError = ApiError(StatusCode::CONFLICT, "paper_tree_not_froz
 const DUPLICATE_RANGE: ApiError = ApiError(StatusCode::CONFLICT, "paper_range_already_submitted");
 const STALE_SUPPLEMENT: ApiError = ApiError(StatusCode::CONFLICT, "paper_invalid_supplement");
 
-// verus-boundary e349a3d9b11e7ad87bb31e8a72c4d4bd6217f5095fc67b8bf4822cd3cd1b3387 Encodes the same MongoDB partial filter for the predecessor index and duplicate-key diagnosis.
-pub(in crate::papers) fn public_successor() -> Document {
-    let states: Vec<_> = PUBLIC_STATES
-        .into_iter()
-        .chain(["changes-requested"])
-        .collect();
-    doc! {"revisionTree":{"$type":"string"},"treeScope.public":true,"status":{"$in":states}}
-}
-
 // verus-boundary 947be89f7a6a6cf0a126cd31508cfbd26d0303d0fa95599fe695f19f78d4641c Joins inclusive page coordinates using the verified page_cursor and converts gaps back to JSON page pairs.
 fn coverage([first, last]: [u32; 2], mut parts: Vec<[u32; 2]>) -> (Vec<[u64; 2]>, bool) {
     parts.sort_unstable();
@@ -293,8 +284,12 @@ fn inherit(row: &mut Document, prior: &Document, leaf: bool) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary f0dad2e3bb4db1172d42ab23d7b34c1ac69df7e0033cb1ff7f8679963a810c3b Reads the last public root of this tree and the current granted edition with its source, then pins the direct parent, work, depth and reviewer exclusions for a fresh election.
-async fn bind_revision(c: &Collection<Document>, row: &mut Document, q: &Submission) -> Result<()> {
+// verus-boundary b16730c2ef4a66dd218da1dfdd55b7b5a04fbfd695c4aea569525bddf7d9b59d Reads the last public root of this tree and the current granted edition with its source, then pins the direct parent, work, depth and reviewer exclusions for a fresh election.
+async fn bind_revision(
+    c: &Collection<Document>,
+    row: &mut Document,
+    q: &Submission,
+) -> Result<Option<(ObjectId, u64)>> {
     let scope = row.get_document("treeScope").map_err(|_| DATA)?;
     let tree = scope.get_str("treeId").map_err(|_| DATA)?;
     let owner = row.get_str("owner").map_err(|_| DATA)?;
@@ -317,7 +312,7 @@ async fn bind_revision(c: &Collection<Document>, row: &mut Document, q: &Submiss
         (None, Some(old)) if old.get_str("status").ok() == Some("changes-requested") => {
             old.get_object_id("_id").map_err(|_| DATA)?
         }
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
     let follows = prior.as_ref().is_none_or(|old| {
         old.get_object_id("_id").ok() == Some(parent)
@@ -326,6 +321,12 @@ async fn bind_revision(c: &Collection<Document>, row: &mut Document, q: &Submiss
                 .and_then(|s| s.get_i64("revision"))
                 .is_ok_and(|r| r < q.revision)
     });
+    // Read this before eligibility. A concurrent insert then either disqualifies
+    // the parent or competes for the same ID. Withdrawal never deletes a round.
+    let preceding = c
+        .count_documents(doc! {"supersedes":parent.to_hex(),
+        "revisionTree":{"$type":"string"}})
+        .await?;
     let mut candidates = revision_candidates(true);
     candidates.push(doc! {"$match":{"_id":parent,"edition":{"$exists":true}}});
     let current = c
@@ -386,7 +387,7 @@ async fn bind_revision(c: &Collection<Document>, row: &mut Document, q: &Submiss
     );
     row.insert("supersedes", parent.to_hex());
     row.insert("reviewAuthors", authors);
-    Ok(())
+    Ok(Some((parent, preceding)))
 }
 
 // verus-boundary a62ff2bad3967774ff28a772b2b84908fba80e37379ebf875541ac2cfc2b5a55 Checks the requested predecessor against the persisted election before returning its original private receipt.
@@ -405,7 +406,7 @@ async fn reply(a: &App, row: &Document, q: &Submission) -> Result<Response> {
     responses((status=200,description="Private Paper review round, or the existing receipt for an unchanged node."),
     (status=400,description="Missing review evidence."),(status=409,description="Freeze first. Resolve missing premises, child votes or missing page ranges. For paper_child_supplement_required, freeze a newer revision and submit the named child with supplementOf set to the returned round ID. For paper_range_already_submitted, keep the original node key for that material and range. For paper_review_changed, check your receipt and the current public predecessor before resubmitting."),
     (status=429,description="The ordinary pending Paper limit also applies to tree nodes.")))]
-// verus-boundary 8d84cbf4537e022443a5daeab5c9755af85c98b7655518b4b2a22cd28e387506 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
+// verus-boundary 795fe332d757c8a210225eef2de3fe74a10564055965bb6e4c277165f4b1a25f Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
 pub(in crate::papers) async fn submit_node(
     State(a): State<App>,
     h: HeaderMap,
@@ -568,15 +569,20 @@ pub(in crate::papers) async fn submit_node(
     if let Some(identity) = snapshot["paperIdentity"].as_str() {
         row.insert("paperIdentity", identity);
     }
-    if revision_request {
-        if let Err(error) = bind_revision(c, &mut row, &q).await {
-            // A retry may race its first successful insert and see a stale parent.
-            if let Some(old) = c.find_one(lookup.clone()).await? {
-                return reply(&a, &old, &q).await;
+    let predecessor = if revision_request {
+        match bind_revision(c, &mut row, &q).await {
+            Ok(value) => value,
+            Err(error) => {
+                // A retry may race its first successful insert and see a stale parent.
+                if let Some(old) = c.find_one(lookup.clone()).await? {
+                    return reply(&a, &old, &q).await;
+                }
+                return Err(error);
             }
-            return Err(error);
         }
-    }
+    } else {
+        None
+    };
     row.insert("workSource", work_sources::round(&row));
     nominations::exclude_requester(&a, &mut row).await?;
     inventory_view(&row, MaterialUse::Submit)?;
@@ -594,6 +600,9 @@ pub(in crate::papers) async fn submit_node(
     }
     crate::research_consent::inventory_basis(&a, &owner, q.research_consent_revision, &mut row)
         .await?;
+    if let Some((parent, preceding)) = predecessor {
+        row.insert("_id", decision::revision_id(&a, parent, preceding).await?);
+    }
     if insert_pending(c, &owner, limit, &mut row).await? {
         return reply(&a, &row, &q).await;
     }
@@ -613,16 +622,13 @@ pub(in crate::papers) async fn submit_node(
             return Err(DUPLICATE_RANGE);
         }
     }
-    if let Ok(parent) = row.get_str("supersedes") {
-        let mut taken = public_successor();
-        taken.insert("supersedes", parent);
-        if c.find_one(taken)
+    if predecessor.is_some()
+        && c.find_one(doc! {"_id":row.get_object_id("_id").map_err(|_|DATA)?})
             .projection(doc! {"_id":1})
             .await?
             .is_some()
-        {
-            return Err(STALE);
-        }
+    {
+        return Err(STALE);
     }
     Err(ApiError(
         StatusCode::TOO_MANY_REQUESTS,
