@@ -23,7 +23,11 @@
 
 ## 合并后自动部署
 
-把短期 `feature/*` 的 PR 提到长期 `integration/*`，例如 `integration/team/site`。PR 按合并提交的双亲检查。首次推送以事件中默认分支的可见提交为基线，之后按推送前后提交检查。集成推送只运行检查。转入 `dev` 时重新核验变更，只有 `dev` 和 `main` 的推送分别有资格更新预发布和生产环境。
+从 `feature/*` 向集成目标 `integration/*` 提交 PR，例如 `integration/team/site`。PR 按合并提交的双亲检查。首次推送以事件中默认分支的可见提交为基线，之后按推送前后提交检查。集成推送只运行检查。转入 `dev` 时重新核验变更，只有 `dev` 和 `main` 的推送分别有资格更新预发布和生产环境。
+
+新建远端集成分支时，GitHub 会先检查所选提交。若收到 GH013，提示缺少必需的 `check`，先确认远端没有创建分支。可把本地集成提交原样推到 `feature/*`，向 `dev` 提交草稿 PR。核对受检树与本地树相同，确认同一提交的 `check` 和 `Template contract authorization` 都通过，再从该提交创建集成分支。无需合并送检草稿。若提交或目标变化，重新核对适用的检查。
+
+在 PR 页核对目标分支和最新提交。打开同次 **Publish Nyx app** 运行，确认 `files / check` 和汇总 `check` 成功，再核对该提交的 `Template contract authorization`。集成推送的汇总名是 `App checks`，`publish` 和 `deploy` 应跳过。若授权缺失，按[契约流程](../spec/template-contract.zh.md#授权和发布顺序)处理，不能把推送的结果当作 PR 授权。
 
 每个环境的 API 服务可用 `L4H_GROWTH_START` 设置增长图的 UTC 首日，格式为 `YYYY-MM-DD`，最早为 1970-01-01。默认值为 2026-12-12。预发布环境设为 2026-12-02，覆盖首批公开题。格式错误会阻止服务启动。起点晚于快照日期时仅展示当前构成。
 
