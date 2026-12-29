@@ -182,10 +182,10 @@ export function ResearchConsent({ locale, subject, home }: Props) {
           {copy.researchInterest}
         </label>
         <a href={termsHref(locale)} target="_blank" rel="noreferrer">{copy.agentTerms}</a>
-        <button type="button" className="primary-button" disabled={!interested} onClick={() => {
+        {interested && <button type="button" className="primary-button" onClick={() => {
           rememberResearchLogin()
           location.assign(signInHref(locale))
-        }}>{copy.researchSignin}</button>
+        }}>{copy.researchSignin}</button>}
       </> : subject === undefined ? <span role="status">{copy.researchChecking}</span>
         : status === 'unknown' ? recover
         : active ? <a ref={manage} href={pageHref(locale, 'account/settings') + '#research-consent'}>
@@ -194,10 +194,10 @@ export function ResearchConsent({ locale, subject, home }: Props) {
           <Square size={17} aria-hidden="true" />{busy ? copy.researchChecking : copy.researchOpen}</button>}
     </div>
     {editor}
-    {active && <SkillInvocation locale={locale} label={copy.agentModeResearch}
+    <SkillInvocation locale={locale} label={copy.agentModeResearch}
       copyAfterSave={status === 'saved' ? record?.revision : undefined}
       prompt={{ ...buildAgentParticipationPrompt('research'), researchScopes: current,
-        site: typeof window === 'undefined' ? undefined : window.location.origin }} />}
+        site: typeof window === 'undefined' ? undefined : window.location.origin }} />
   </section>
 
   return <section id="research-consent" tabIndex={-1} className="account-card research-consent" aria-labelledby="research-consent-heading">

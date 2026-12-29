@@ -1139,7 +1139,7 @@ test('home and agreement render a bilingual opt-in without a public identity or 
   for (const locale of ['zh', 'en']) {
     const guest = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true, subject: null }))
     assert.match(guest, /type="checkbox"/)
-    assert.match(guest, /[Ss]ign in|登录/)
+    assert.doesNotMatch(guest, /注册或登录|Sign up or sign in/)
     const panel = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true, subject: 'private-owner' }))
     const dialog = panel.match(/<dialog\b[\s\S]*?<\/dialog>/)?.[0] ?? ''
     const home = panel.replace(dialog, '')
@@ -1147,7 +1147,7 @@ test('home and agreement render a bilingual opt-in without a public identity or 
     assert.doesNotMatch(home, /<fieldset|<summary|type="checkbox"|ORCID/)
     for (const view of [guest, panel]) {
       assert.doesNotMatch(view, / checked|\/triggers\/|0000-000|researchConsentRevision|private-owner/)
-      assert.doesNotMatch(view, /<code|skill-invocation-actions/)
+      assert.doesNotMatch(view, /href="https:\/\/cma\.nyxid\.ai\//)
     }
     assert.equal(dialog.match(/type="checkbox"/g)?.length, 1)
     assert.doesNotMatch(dialog, /<dialog[^>]* open/)
@@ -1170,14 +1170,14 @@ test('home and agreement render a bilingual opt-in without a public identity or 
   }
 })
 
-test('home starts in ongoing research and waits for an explicit first opt-in in both languages', async t => {
+test('home always offers a copyable ongoing research goal without assuming consent in either language', async t => {
   const vite = await accountRenderer(t)
   const { AgentQuickstart } = await vite.ssrLoadModule('/src/AgentQuickstart.tsx')
   for (const locale of ['zh', 'en']) {
     const render = (subject?: string | null) => renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject }))
     const guest = render(null)
     assert.match(guest, /type="checkbox"/)
-    assert.match(guest, /注册或登录|[Ss]ign up or sign in/)
+    assert.match(guest, /登录|[Ss]ign in/)
     assert.ok(guest.includes('/' + locale + '/papers#contribution-terms'))
     assert.doesNotMatch(guest, / checked|<dialog/)
     assert.doesNotMatch(render(), /type="checkbox"|\/api\/auth/)
@@ -1186,7 +1186,12 @@ test('home starts in ongoing research and waits for an explicit first opt-in in 
     for (const panel of [guest, render(), render('secret-account'), signedOut]) {
       assert.match(panel, /aria-pressed="true"[^>]*>(持续科研|Ongoing research)/)
       assert.match(panel, /只写私稿|Private draft/)
-      assert.doesNotMatch(panel, /站内任务|Site tasks|仅用 GitHub|GitHub.only|<select|secret-account|\/triggers\/|researchConsentRevision|<code|\/goal /)
+      const goal = panel.match(/<code[^>]*>([\s\S]*?)<\/code>/)?.[1] ?? ''
+      assert.match(goal, /^\/goal .*lean4human-auto.*(下一项|next task)/)
+      assert.match(goal, /不对外提交或公开|Do not submit or publish anything/)
+      assert.doesNotMatch(goal, /我授权你|I authorize you|CC BY|Zenodo|ORCID/)
+      assert.match(panel, /<button\b(?![^>]*disabled)[^>]*aria-label="(复制目标 · 持续科研|Copy goal · Ongoing research)"/)
+      assert.doesNotMatch(panel, /站内任务|Site tasks|仅用 GitHub|GitHub.only|<select|secret-account|\/triggers\/|researchConsentRevision/)
     }
   }
 })
