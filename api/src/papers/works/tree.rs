@@ -4,8 +4,8 @@ use super::*;
 use crate::papers::tree as manuscript;
 use crate::publication_policy::work_tree as policy;
 
-// verus-boundary 0a8c2d319a04db5599c6562399b0919c8fb44b0bcd87a86b305e72df09b82d23 Encodes the shared MongoDB root consent and pinned-round join for the caller's chapter projection.
-fn granted_roots(
+// verus-boundary 9919681cf1ece0091cc05f1d576d0d51d42cd00b2ffe93df47441cc9f44947f5 Encodes the shared MongoDB root consent and pinned-round join for the caller's chapter projection.
+pub(super) fn granted_roots(
     work: Option<&str>,
     edition: Option<(&str, i64)>,
     chapter: Document,

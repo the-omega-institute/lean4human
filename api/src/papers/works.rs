@@ -697,8 +697,8 @@ fn collection_key() -> Document {
 // Unfiltered pages only need distinct public identities to determine order
 // and total. A visible round or edition contributes its own identity even
 // without ready receipts. Keep the visibility predicates shared with discovery.
-// verus-boundary eb7d620c86f04599ada3bcbc01ec9d084c694f3522d9f4c0c4ef52022afbfaea Projects MongoDB identity rows from ready problems, public rounds and tree_access-authorized editions.
-fn visible_keys(locale: &str, paused: bool) -> Vec<Document> {
+// verus-boundary 40fdfad7a669a2a06ee29f089b51669d8519a7a405cbcc90fbea0b6e6e06d7d0 Projects MongoDB identity rows from ready problems, public rounds and tree_access-authorized editions.
+fn visible_keys(paused: bool) -> Vec<Document> {
     let mut stages = vec![
         doc! {"$match":problems::ready()},
         doc! {"$unwind":"$workSources"},
@@ -707,7 +707,9 @@ fn visible_keys(locale: &str, paused: bool) -> Vec<Document> {
     stages.push(doc!{"$unionWith":{"coll":"papers","pipeline":[
         {"$match":corrections::public_filter(&["changes-requested"])},{"$project":{"_id":0,"work":"$workSource.id","added":{"$toDate":"$_id"}}}]}});
     if publication_policy::paper_tree::tree_access(paused, true) {
-        let mut editions = tree::roots(None, None, locale);
+        // Check every pin, but only resolve its problem receipts once the
+        // work is selected for page_summaries.
+        let mut editions = tree::granted_roots(None, None, doc! {"_id":1}, doc! {});
         editions
             .push(doc! {"$project":{"_id":0,"work":"$workSource.id","added":{"$toDate":"$_id"}}});
         stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":editions}});
@@ -762,7 +764,7 @@ fn page_summaries(locale: &str, paused: bool) -> Vec<Document> {
 // Both list readers validate the indexed window against the same live
 // aggregation that computes the total. An unseen key inside that window, or
 // too few surviving keys, forces a repair before any page is published.
-// verus-boundary 5e358602a9eb9fafeae4c8e331ab1b7d4528a790d1fb326c586a6b24a09ff74d Joins MongoDB order keys to authorized summaries and rechecks the index when complete_window rejects the result.
+// verus-boundary 6b4d8bf911412300cba9b387fb82222da1d7cc9fcd586588d565bbe0010a420f Joins MongoDB order keys to authorized summaries and rechecks the index when complete_window rejects the result.
 async fn indexed_page(
     app: &App,
     locale: &str,
@@ -774,7 +776,7 @@ async fn indexed_page(
     use std::collections::HashMap;
     let paused = app.paper_trees_paused;
     let mut source = if term.is_empty() {
-        visible_keys(locale, paused)
+        visible_keys(paused)
     } else {
         let key = work_sources::search_key(term);
         let mut rows = source_rows(locale, key.as_deref());
