@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useState } from 'react'
 import { ArrowRight, Radio, RefreshCw } from 'lucide-react'
-import { agentPromptModes, buildAgentParticipationPrompt } from './agentPrompt'
-import type { AgentPromptMode } from './agentPrompt'
+import { agentPromptModes, buildAgentParticipationPrompt, deliveryOptions } from './agentPrompt'
+import type { AgentPromptMode, Delivery } from './agentPrompt'
 import { agentQuickstartId, pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
@@ -11,8 +11,9 @@ import { SkillInvocation } from './SkillInvocation'
 import { ResearchConsent } from './ResearchConsent'
 import { usePaperRefresh } from './usePaperRefresh'
 
-type Mode = AgentPromptMode | 'github' | 'private'
+type Mode = AgentPromptMode | 'github' | 'private' | 'account'
 const modeCopy: Record<Mode, readonly [string, string]> = {
+  account: ['agentModeAccount', 'agentModeAccountHint'],
   github: ['agentModeGithub', 'agentModeGithubHint'],
   private: ['agentModePrivate', 'agentModePrivateHint'],
   research: ['agentModeResearch', 'agentModeResearchHint'],
@@ -76,12 +77,13 @@ export function AgentQuickstart({ locale, subject, needsGuestChoice, startGuestT
 }) {
   const copy = messages(locale, 'home')
   const [choice, setChoice] = useState<Mode>()
+  const [delivery, setDelivery] = useState<Delivery>('archive')
   const guest = subject === null
-  const modes: Mode[] = subject === undefined ? ['private']
-    : [...agentPromptModes.filter(mode => !needsGuestChoice || mode !== 'research'), 'private']
-  if (guest) modes.unshift('github')
-  const mode = needsGuestChoice ? 'private' : choice && modes.includes(choice) ? choice : modes[0]
-  const prompt = buildAgentParticipationPrompt(mode === 'github' || mode === 'private' ? 'research' : mode)
+  const modes: Mode[] = ['research', 'github', 'private']
+  if (subject !== undefined) modes.push(...agentPromptModes.filter(mode => mode !== 'research'))
+  if (subject) modes.push('account')
+  const mode = needsGuestChoice || (choice && !modes.includes(choice)) ? 'private' : choice ?? 'research'
+  const prompt = buildAgentParticipationPrompt(mode === 'github' || mode === 'private' || mode === 'account' ? 'research' : mode)
   const site = typeof window === 'undefined' ? undefined : window.location.origin
   const [label, hint] = modeCopy[mode]
 
@@ -109,13 +111,26 @@ export function AgentQuickstart({ locale, subject, needsGuestChoice, startGuestT
         </button>)}
       </div>
       <p id="agent-mode-hint" className="agent-command-hint">{needsGuestChoice ? copy.agentSignedOut : copy[hint]}</p>
-      {mode === 'research' ? <ResearchConsent key={subject ?? ''} home locale={locale} subject={subject ?? undefined} />
+      {mode === 'account' ? <ResearchConsent key={subject ?? ''} home locale={locale} subject={subject ?? undefined} />
+        : mode === 'research' ? <>
+          <div className="direct-delivery">
+            <label>{copy.directScope}
+              <select value={delivery} onChange={event => setDelivery(event.currentTarget.value as Delivery)}>
+                {deliveryOptions.map(option => <option key={option} value={option}>{copy['delivery_' + option]}</option>)}
+              </select>
+            </label>
+            <a href={copy.agentAgreementPath}>{copy.agentTerms}</a>
+          </div>
+          {delivery !== 'draft' && <p className="agent-command-hint">{copy.directPublic}</p>}
+          <SkillInvocation key={delivery} locale={locale} label={copy[label]}
+            prompt={{ ...prompt, site, route: 'direct', delivery }} />
+        </>
         : <>
-          {guest && mode !== 'private' && <p className="agent-command-hint">
+          {(guest || mode === 'github') && mode !== 'private' && <p className="agent-command-hint">
             {copy.agentPublicHint}{' '}<a href={copy.agentAgreementPath}>{copy.agentTerms}</a>
           </p>}
           <SkillInvocation key={mode} locale={locale} label={copy[label]}
-            prompt={{ ...prompt, site, route: mode === 'private' ? 'private' : guest ? 'github' : 'account' }} />
+            prompt={{ ...prompt, site, route: mode === 'private' ? 'private' : guest || mode === 'github' ? 'github' : 'account' }} />
         </>}
     </div>
     <ResearchSessions locale={locale} copy={copy} />
