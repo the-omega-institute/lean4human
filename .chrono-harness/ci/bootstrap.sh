@@ -1,14 +1,18 @@
 #!/bin/sh
 set -eu
 
-# The publish selector compares revisions only for PRs and non-initial pushes.
+# Integration creation also compares revisions, using the repository default.
 if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_JOB:-}" = select ]; then
     case "${GITHUB_EVENT_NAME:-}" in
         workflow_dispatch) exit 0 ;;
         push)
-            if jq -e '.before | test("^0+$")' "${GITHUB_EVENT_PATH:?missing push payload}" >/dev/null; then
-                exit 0
-            fi ;;
+            case "${GITHUB_REF:?missing push ref}" in
+                refs/heads/integration/?*) ;;
+                *)
+                    if jq -e '.before | test("^0+$")' "${GITHUB_EVENT_PATH:?missing push payload}" >/dev/null; then
+                        exit 0
+                    fi ;;
+            esac ;;
     esac
 fi
 
