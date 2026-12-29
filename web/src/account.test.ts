@@ -11,6 +11,7 @@ import {
   paperEvidenceHref, readAccountHonors, readContributions, readDisclosure, readOrcidAccount, requestGitHubAccount,
   readPaperPreferences, savePaperPreferences, type PaperPreferences, readZenodoSubmissions,
   leaderboardEditor, requestLeaderboardParticipation, requestSession, signInHref, updateBrowserAccount, type AccountHonors,
+  rememberResearchLogin, takeResearchLogin,
 } from './account.ts'
 import { pageHref } from './locale.ts'
 import { paperHref } from './paperRoutes.ts'
@@ -77,6 +78,31 @@ test('activity login carries the fixed return destination and the current langua
     assert.equal(url.pathname, '/api/auth/nyxid/login')
     assert.deepEqual([...url.searchParams], [['lang', locale], ['returnTo', 'agent-activity']])
     assert.equal(signInHref(locale), '/api/auth/nyxid/login?lang=' + locale)
+  }
+})
+
+test('the research login return is local to one tab, expires and never carries permissions', () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  let value: string | null = null
+  try {
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+      setItem: (_: string, at: string) => { value = at },
+      getItem: () => value,
+      removeItem: () => { value = null },
+    } })
+    assert.equal(takeResearchLogin(), false)
+    rememberResearchLogin()
+    assert.match(String(value), /^\d+$/)
+    assert.equal(takeResearchLogin(), true)
+    assert.equal(takeResearchLogin(), false)
+    value = String(Date.now() - 900_000)
+    assert.equal(takeResearchLogin(), false)
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, get() { throw new Error('denied') } })
+    rememberResearchLogin()
+    assert.equal(takeResearchLogin(), false)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'sessionStorage')
   }
 })
 
@@ -1111,9 +1137,9 @@ test('home and agreement render a bilingual opt-in without a public identity or 
   const vite = await accountRenderer(t)
   const { ResearchConsent, ResearchAgreement } = await vite.ssrLoadModule('/src/ResearchConsent.tsx')
   for (const locale of ['zh', 'en']) {
-    const guest = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true }))
-    assert.doesNotMatch(guest, /type="checkbox"|<dialog/)
-    assert.match(guest, /Sign in|登录/)
+    const guest = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true, subject: null }))
+    assert.match(guest, /type="checkbox"/)
+    assert.match(guest, /[Ss]ign in|登录/)
     const panel = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true, subject: 'private-owner' }))
     const dialog = panel.match(/<dialog\b[\s\S]*?<\/dialog>/)?.[0] ?? ''
     const home = panel.replace(dialog, '')
@@ -1121,7 +1147,7 @@ test('home and agreement render a bilingual opt-in without a public identity or 
     assert.doesNotMatch(home, /<fieldset|<summary|type="checkbox"|ORCID/)
     for (const view of [guest, panel]) {
       assert.doesNotMatch(view, / checked|\/triggers\/|0000-000|researchConsentRevision|private-owner/)
-      assert.match(view, /private drafts|私稿/)
+      assert.doesNotMatch(view, /<code|skill-invocation-actions/)
     }
     assert.equal(dialog.match(/type="checkbox"/g)?.length, 1)
     assert.doesNotMatch(dialog, /<dialog[^>]* open/)
@@ -1144,31 +1170,23 @@ test('home and agreement render a bilingual opt-in without a public identity or 
   }
 })
 
-test('fresh direct research starts independently of account discovery and never replaces a signed-out task', async t => {
+test('home starts in ongoing research and waits for an explicit first opt-in in both languages', async t => {
   const vite = await accountRenderer(t)
   const { AgentQuickstart } = await vite.ssrLoadModule('/src/AgentQuickstart.tsx')
   for (const locale of ['zh', 'en']) {
     const render = (subject?: string | null) => renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject }))
     const guest = render(null)
-    assert.match(guest, /aria-pressed="true"[^>]*>(持续科研|Ongoing research)/)
-    assert.match(guest, /仅用 GitHub|GitHub only/)
-    assert.match(guest, /只写私稿|Private draft/)
-    assert.match(guest, /持续科研|Ongoing research/)
-    assert.match(guest, /CC BY 4\.0/)
+    assert.match(guest, /type="checkbox"/)
+    assert.match(guest, /注册或登录|[Ss]ign up or sign in/)
     assert.ok(guest.includes('/' + locale + '/papers#contribution-terms'))
-    assert.doesNotMatch(guest, /type="checkbox"|\/api\/auth|\/triggers\/|researchConsentRevision/)
-    assert.doesNotMatch(render(), /站内任务|Site tasks/)
-    assert.match(render('secret-account'), /站内任务|Site tasks/)
+    assert.doesNotMatch(guest, / checked|<dialog/)
+    assert.doesNotMatch(render(), /type="checkbox"|\/api\/auth/)
+    assert.match(render('secret-account'), /<dialog.*type="checkbox"/s)
     const signedOut = renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject: null, needsGuestChoice: true }))
-    assert.match(signedOut, /aria-pressed="true"[^>]*>(只写私稿|Private draft)/)
-    assert.doesNotMatch(signedOut, /\/goal .*GitHub/)
-    for (const panel of [guest, render(), render('secret-account')]) {
-      assert.match(panel, /我授权你|I authorize you/)
-      assert.match(panel, /<select.*value="archive" selected=""/)
-      const goal = panel.match(/<code[^>]*>(.*?)<\/code>/s)?.[1]
-      assert.ok(goal?.startsWith('/goal '))
-      assert.equal(goal, guest.match(/<code[^>]*>(.*?)<\/code>/s)?.[1])
-      assert.doesNotMatch(panel, /<dialog|secret-account|\/triggers\/|\/api\/auth|researchConsentRevision/)
+    for (const panel of [guest, render(), render('secret-account'), signedOut]) {
+      assert.match(panel, /aria-pressed="true"[^>]*>(持续科研|Ongoing research)/)
+      assert.match(panel, /只写私稿|Private draft/)
+      assert.doesNotMatch(panel, /站内任务|Site tasks|仅用 GitHub|GitHub.only|<select|secret-account|\/triggers\/|researchConsentRevision|<code|\/goal /)
     }
   }
 })
