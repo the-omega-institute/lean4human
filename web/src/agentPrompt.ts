@@ -6,7 +6,7 @@ export type ResearchScope = typeof researchScopes[number]
 
 export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
-const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
+export const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
 const cmaResearchUrl = 'https://cma.nyxid.ai/'
 const accountSkillSource = 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/chrono-app-participate/SKILL.md'
 export const canonicalSiteOrigin = 'https://lean4human.org'

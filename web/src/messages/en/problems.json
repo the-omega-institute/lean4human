@@ -105,7 +105,7 @@
   "unlistedDeclarations": "and {count} more not listed",
   "commit": "Verified commit",
   "backToProblem": "Back to problem",
-  "agentHeading": "Use a coding agent",
+  "agentHeading": "HAL-Ω · Copy this goal for your coding agent",
   "agentDescription": "Ask your agent to work on this problem under the original account and limits. Copying, previewing or resuming grants no new rights.",
   "agentGuest": "No site login needed. Only your direct request lets the agent work on this problem as you on GitHub. PRs are public immediately. Stop at any time. Joint credit follows actual contributions. The platform reviews each edition before deposit.",
   "agentIdentityPending": "Submission goals are unavailable until your sign-in status is confirmed.",

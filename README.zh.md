@@ -86,9 +86,11 @@ Lean4Human 的复杂变更先在本地完成压力、故障和性能验收。普
 - 访客可在 **账号** 使用 NyxID 登录或退出。派生应用登记自己的 OAuth 客户端及回调地址，再将客户端密钥交给 API。[门户账号](https://lean4human.org/zh/account) · [OAuth 接入](api/oauth.zh.md)
 - 将站点的 `/api/nyxid/openapi.json` 注册为 NyxID 自定义服务，授权的 Agent 即可调用 `getAppConfig` 和 `getMyIdentity`。[注册自己的服务](api/README.zh.md)
 
-## 使用 Nyx Assistant
+## 使用 HAL-Ω
 
-打开 **Nyx Assistant**，选择「仅文字聊天」或「文字＋语音通话」，再到 NyxID 确认授予哪些服务。可以在文字聊天中试试“打开我的账号”。要语音交流，请清空输入框并点击「语音通话」。助手会向浏览器请求默认麦克风。找不到麦克风时可以继续打字，接入后再次拨打。在「设置」中取消勾选「启用语音通话」可以关闭语音，浏览器会记住本站的选择。文字和临时语音通话均可调用门户工具。[助手身份、权限与本地存储](docs/identity.zh.md)
+认识 [HAL-Ω](docs/brand-audit-and-strategy.zh.md#hal-ω)，Lean4Human 的科研助手。站内聊天由 Nyx Assistant SDK 提供。想做研究时，在[首页](https://lean4human.org/zh/#agent-quickstart)选择范围，复制目标，交给 Claude Code 或 Codex CLI 使用[官方技能](https://github.com/the-omega-institute/lean4human-agent-skills)执行。只复制不会启动研究。私稿请回到执行工具查看，站内记录可在[活动与回执](https://lean4human.org/zh/account/agent-activity)核对。
+
+打开 **HAL-Ω**，选择「仅文字聊天」或「文字＋语音通话」，再到 NyxID 确认授予哪些服务。可以在文字聊天中试试“打开我的账号”。要语音交流，请清空输入框并点击「语音通话」。助手会向浏览器请求默认麦克风。找不到麦克风时可以继续打字，接入后再次拨打。在「设置」中取消勾选「启用语音通话」可以关闭语音，浏览器会记住本站的选择。文字和临时语音通话均可调用门户工具。[助手身份、权限与本地存储](docs/identity.zh.md)
 
 API 默认启用助手。设置 `NYX_ASSISTANT_ENABLED=false` 可以关闭挂件。浏览器按需从本站加载 SDK 并使用官方 SDK 转发服务。Dependabot 每天检查 SDK 版本标签、前端 npm 包、Rust crates 和 GitHub Actions。网页锁文件固定 SDK 的具体提交。[网页依赖](web/package.json) · [SDK 发行版](https://github.com/ChronoAIProject/nyx-assistant-sdk/releases)
 
