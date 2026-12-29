@@ -23,11 +23,13 @@
       "acceptance": [
         "Each authenticated agent business write, including an otherwise bodyless mutation, carries a top-level agentDisclosure.agents array with 1–32 rows. Trimmed nonempty single-line tool, model and role values fit limits of 32, 64 and 80 Unicode characters. A missing row field or placeholder model in any row is rejected before business side effects.",
         "Use the existing chrono-harness work event on GitHub issues, PRs, reviews and comments for the tool and confirmed runtime model. Describe the actual division of work in the body. Read the event and work description from the original GitHub object.",
+        "The bilingual portal identifies HAL-Ω beside research goals. The same inputs produce the original /goal text verbatim for research, paper, problem and account tasks. Display names do not change skill instructions, execution, permissions, credit or receipts. Site-wide counts cannot establish an individual’s activity.",
         "The direct HTTP response supplies X-Agent-Disclosure-Id. NyxID proxy clients can use the same ID from x-request-id in the original response envelope. A GET to /api/v1/account/agent-disclosures/{id} by the submitting principal must match its original agent rows, business outcome and object ID when present. Public views preserve reviewer anonymity. A different principal cannot read the same receipt. Existing receipts remain readable to their owners. No manual create or correction form is offered.",
         "Bilingual participation pages display and copy the skill invocation with the selected task inputs and one short installation line naming the exact skill and its official source. The skill documents the submission requirements. Human browser submissions keep their ordinary flow. Proof evidence, credit and sanctions are determined by their respective processes."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/748",
+        "https://github.com/the-omega-institute/lean4human/issues/2239",
         "https://github.com/the-omega-institute/lean4human/issues/749",
         "https://github.com/the-omega-institute/lean4human/issues/750",
         "https://github.com/the-omega-institute/lean4human/issues/751"
@@ -335,6 +337,7 @@
       "acceptance": [
         "Enable the widget when the API variable is absent. An explicit false skips loading the widget code.",
         "The launcher and open chat panel follow the active site palette.",
+        "The portal uses HAL-Ω as its assistant display name and HAL Omega for speech. The Nyx Assistant SDK uses its default Live protocol for temporary voice. Dialling requests only the microphone. Service chat remains text-only. The name does not affect tools, account ownership, service grants or session keys.",
         "On a supported browser the SDK restores the verified encrypted grant. Reloading the same tab and portal account restores the open panel, composer draft and recent text conversation for the same child credential. Switching accounts or credentials isolates those records. Refreshing ends an active voice call.",
         "Visitors can turn voice calls off or on in the widget. Dialling requests the default microphone without application device configuration. When no input is available the composer stays usable and visitors can retry after connecting a microphone.",
         "With microphone permission a visitor can start a temporary voice call through the authorized llm-openai connection. Text and temporary voice can navigate between the catalog and account and switch any registered locale.",
