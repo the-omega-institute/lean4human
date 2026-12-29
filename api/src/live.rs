@@ -307,7 +307,7 @@ impl Research {
     }
 }
 
-// verus-boundary fc5017b0f283db4d9ea61cc50456df7981ccbaa16c5a15a0bdbc406bf381b22a Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page and ledger::proof_limit.
+// verus-boundary 7328fb20e5088cd7fd906cabe8c85d9f9b739ab7cfa1f4022855ceeba96bd29d Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page and ledger::proof_limit.
 pub(crate) async fn research_snapshot(
     app: &App,
 ) -> super::Result<(serde_json::Value, Vec<(i64, i32)>)> {
@@ -348,24 +348,15 @@ pub(crate) async fn research_snapshot(
         papers.push(json!({"id": row._id.to_hex(), "status":row.status}));
         seats.push((row.revision, row.active));
     }
-    // A competing public plan or ongoing review blocks the entire edition,
-    // even if the most recent submission was returned for changes.
-    let mut visible = crate::papers::PUBLIC_STATES.to_vec();
-    visible.push("changes-requested");
-    let confirmed = doc! {"$size":{"$filter":{"input":{"$ifNull":["$findings",[]]},
-    "as":"f","cond":{"$eq":["$$f.status","confirmed"]}}}};
+    let trees = crate::publication_policy::paper_tree::tree_access(app.paper_trees_paused, true);
+    let mut candidates = crate::papers::revision_candidates(trees);
+    candidates.extend([
+        doc! {"$project":{"confirmed":1}},
+        doc! {"$sort":{"_id":-1}},
+        doc! {"$limit":4097},
+    ]);
     let mut cursor = rounds
-        .aggregate([
-            doc! {"$match":{"treeScope":{"$exists":false},"decisionSlot":{"$type":"string"},"sourceSha256":{"$type":"string"},
-            "status":{"$in":visible}}},
-            doc! {"$group":{"_id":"$sourceSha256",
-            "latest":{"$top":{"sortBy":{"_id":-1},"output":{"id":"$_id","confirmed":confirmed}}},
-            "busy":{"$max":{"$ne":["$status","changes-requested"]}}}},
-            doc! {"$match":{"busy":false}},
-            doc! {"$project":{"_id":"$latest.id","confirmed":"$latest.confirmed"}},
-            doc! {"$sort":{"_id":-1}},
-            doc! {"$limit":4097},
-        ])
+        .aggregate(candidates)
         .max_time(Duration::from_secs(3))
         .await?;
     let mut revisions = Vec::new();

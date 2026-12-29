@@ -433,6 +433,25 @@ test('a fixed revision returns to the same live round after a language switch', 
   }
 })
 
+test('current revisions stay separate from all returned rounds across locale, cursor and back links', () => {
+  const current = { view: 'rounds', status: 'changes-requested', revisionView: 'current', before: fixedRoot.id } as const
+  const href = paperHref('zh', { directory: current })
+  assert.deepEqual(parsePaperRoute('papers/rounds', href.slice(href.indexOf('?')))?.directory, current)
+  for (const row of [wholeRound, fixedRoot]) {
+    const url = new URL(paperRoundHref('zh', row, current), 'https://test.invalid')
+    const changed = new URL(languageLocation(url, 'en'), url)
+    const parsed = parsePaperRoute(changed.pathname.slice(4), changed.search)!
+    const anchor = 'treeId' in row ? row.treeId + '-' + row.revision : row.id
+    assert.equal(paperReturnHref('en', parsed), href.replace('/zh/', '/en/') + '#paper-title-' + anchor)
+  }
+  const history = parsePaperRoute('papers/rounds', '?status=changes-requested')!
+  assert.equal(paperHref('en', history), '/en/papers/rounds?status=changes-requested')
+  for (const query of ['revisionView=current', 'status=pending&revisionView=current',
+    'status=changes-requested&revisionView=invalid', 'status=changes-requested&revisionView=current&revisionView=current']) {
+    assert.equal(parsePaperRoute('papers/rounds', query), null)
+  }
+})
+
 test('one public page preserves a long relation list and unknown coverage without inflating work totals', () => {
   const references = Array.from({ length: 201 }, (_, i) => 'p' + i)
   const node = { title: 'Book', status: 'pending', revision: 1, pointCount: 0, pages: null }
@@ -450,6 +469,12 @@ test('one public page preserves a long relation list and unknown coverage withou
   assert.deepEqual(treePage.parse(page), page)
   const returned = { ...page, rootStatus: 'changes-requested', revisionLocations: ['Appendix A, Lemma 231'] }
   assert.deepEqual(treePage.parse(returned), returned)
+  const previousEdition = { workId: fixedRoot.workId, treeId: fixedRoot.treeId, revision: fixedRoot.revision }
+  const linked = { ...returned, previousEdition, supersedes: fixedRoot.id }
+  assert.deepEqual(treePage.parse(linked), linked)
+  assert.equal(treePage.safeParse({ ...linked, previousEdition: undefined }).success, false)
+  assert.equal(treePage.safeParse({ ...linked, supersedes: undefined }).success, false)
+  assert.equal(treePage.safeParse({ ...linked, previousEdition: { ...previousEdition, workId: '../' } }).success, false)
   assert.equal(treePage.safeParse({ ...returned, revisionLocations: [{ raisedBy: 'private' }] }).success, false)
   assert.equal(treePage.safeParse({ ...page, nodes: rows.slice(0, 1) }).success, false)
   assert.equal(treePage.safeParse({ ...page, node: 'root' }).success, false)
@@ -643,7 +668,7 @@ test('round observation revalidates only changed details and distinguishes missi
 })
 import { countedPaperList, paperWorkDetail, paperWorks, activityEvidence, activityList, activityReport, commentList, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList, hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
 // The knowledge-graph model has no entry of its own in the npm test list; it runs with this file.
-import { externalSource, publicRevision, unresolvedPoints } from './papers.ts'
+import { currentRevisionList, externalSource, publicRevision, readCurrentRevision, unresolvedPoints } from './papers.ts'
 
 const paper: Paper = {
   id: 'frozen-round', title: 'An example', status: 'changes-requested', pointCount: 1, isOwner: true,
@@ -881,6 +906,59 @@ test('paper catalogues keep submission outside the short agreement and open the 
   }
 })
 
+test('revision links and prompts distinguish the actionable subset in both languages', async t => {
+  const vite = await paperRenderer(t)
+  const { RevisionFilters } = await vite.ssrLoadModule('/src/PaperDirectory.tsx')
+  const { RevisionSubmission } = await vite.ssrLoadModule('/src/PaperInventory.tsx')
+  for (const locale of ['en', 'zh']) {
+    const { default: copy } = await vite.ssrLoadModule('/src/messages/' + locale + '/papers.json')
+    const status = 'changes-requested'
+    const links = (current?: number) => renderToStaticMarkup(createElement(RevisionFilters, {
+      locale, copy, current, total: 8, route: { view: 'rounds', status, revisionView: 'current', before: 'older' },
+    }))
+    const html = links(0)
+    assert.match(html, locale === 'zh' ? /可接手修订\s*<b>0/ : /Open for revision\s*<b>0/)
+    assert.match(html, locale === 'zh' ? /全部退修轮次\s*<b>8/ : /All returned rounds\s*<b>8/)
+    assert.equal(html.match(/aria-current="page"/g)?.length, 1)
+    assert.match(html, /status=changes-requested&amp;revisionView=current"/)
+    assert.match(html, /status=changes-requested"/)
+    assert.doesNotMatch(html, /before=/)
+    assert.doesNotMatch(links(), /revisionView=current/)
+    for (const row of [wholeRound, fixedRoot]) {
+      const prompt = renderToStaticMarkup(createElement(RevisionSubmission, { locale, copy, row: { ...row, status } }))
+      assert.ok(prompt.includes('lean4human-paper-submit (supersedes=' + row.id + ')'))
+      assert.ok(prompt.includes(copy.openRevision))
+      assert.ok(prompt.includes(copy.revisionScope))
+      assert.ok(!prompt.includes(copy.submissionConsent))
+      assert.ok(!prompt.includes(fixedRoot.treeId))
+    }
+  }
+})
+
+test('a child reader follows the public predecessor, retains the round filter and only offers its root for revision', async t => {
+  const vite = await paperRenderer(t)
+  const { TreeSection } = await vite.ssrLoadModule('/src/PaperDirectory.tsx')
+  const { default: copy } = await vite.ssrLoadModule('/src/messages/zh/papers.json')
+  const { treeId, workId, revision } = fixedRoot
+  const route = { treeId, workId, revision, node: 'intro',
+    from: { view: 'rounds', status: 'changes-requested', revisionView: 'current', before: wholeRound.id } } as const
+  const previousEdition = { treeId: '1'.repeat(24), workId, revision: 5 }
+  const node = { title: 'Original', pointCount: 0, revision: 4 }
+  const root = { ...node, key: 'root', status: 'changes-requested', children: ['intro'], roundId: fixedRoot.id }
+  const child = { ...node, key: 'intro', status: 'verified', children: [], roundId: wholeRound.id }
+  const page = treePage.parse({ treeId, revision, node: 'intro', rootStatus: root.status, nodes: [child, root], points: [],
+    previousEdition, supersedes: '2'.repeat(24), metrics: { coverage: { checked: 1, total: 1, missing: [] },
+      points: { verified: 0, total: 0 }, problems: { proved: 0, disproved: 0, unknown: 0, unproved: 0 } } })
+  const render = (data: typeof page) => renderToStaticMarkup(createElement(TreeSection, { locale: 'zh', copy, route, data }))
+  const html = render(page)
+  assert.ok(html.includes(paperHref('zh', { tree: { ...previousEdition, from: route.from } })))
+  assert.ok(html.includes(copy.checkingVersions))
+  assert.ok(render({ ...page, nodes: [child, { ...root, roundId: null }] }).includes(copy.unknownVersion))
+  const hidden = render({ ...page, rootStatus: 'completed', previousEdition: undefined, supersedes: undefined })
+  assert.ok(!hidden.includes(copy.previousRound))
+  assert.ok(!hidden.includes(copy.checkingVersions))
+})
+
 test('my papers shows the live rule, actual occupancy and nonnegative availability in both languages', async t => {
   const slot = { id: 'older', title: 'Earlier chapter', status: 'pending', claimed: false, deciding: false, approvals: 1, approvalThreshold: 3 }
   const account = { papers: [], nextCursor: null, credits: 0, pendingLimit: 1,
@@ -1077,10 +1155,25 @@ test('public lists with and without counts mix whole rounds and fixed roots, per
   const statusCounts = { pending: 3, adjudicating: 0, 'changes-requested': 0, verified: 0, materializing: 0, completed: 0, blocked: 0 }
   assert.deepEqual(paperList.parse(page), page)
   assert.deepEqual(countedPaperList.parse({ ...page, statusCounts }), { ...page, statusCounts })
+  const counted = { ...page, statusCounts: { ...statusCounts, 'changes-requested': 8 }, currentRevisionCount: 0 }
+  assert.deepEqual(countedPaperList.parse(counted), counted)
+  for (const currentRevisionCount of [-1, 0.5, '0', null]) {
+    assert.equal(countedPaperList.safeParse({ ...counted, currentRevisionCount }).success, false)
+  }
   assert.equal(personalPaperList.safeParse({ ...page, credits: 0, pendingLimit: 2, governance: { restriction: 'normal', cases: [] } }).success, false)
   for (const bad of [{ workId: '../' }, { treeId: 'bad' }, { revision: 0 }, { revision: 1.5 }, { workId: undefined }]) {
     assert.equal(paperList.safeParse({ ...page, papers: [{ ...fixedRoot, ...bad }] }).success, false)
   }
+})
+
+test('the current list rejects missing counts and unrelated rows instead of labeling history actionable', () => {
+  const statusCounts = { pending: 2, adjudicating: 0, 'changes-requested': 8, verified: 0, materializing: 0, completed: 0, blocked: 0 }
+  const page = { statusCounts, currentRevisionCount: 2, papers: [fixedRoot, wholeRound].map(row => ({ ...row, status: 'changes-requested' })), nextCursor: null }
+  assert.deepEqual(currentRevisionList.parse(page), page)
+  assert.equal(currentRevisionList.safeParse({ ...page, currentRevisionCount: undefined }).success, false)
+  assert.equal(currentRevisionList.safeParse({ ...page, currentRevisionCount: 0 }).success, false)
+  assert.equal(currentRevisionList.safeParse({ ...page, papers: [wholeRound] }).success, false)
+  assert.equal(currentRevisionList.safeParse({ ...page, papers: [], currentRevisionCount: 0 }).success, true)
 })
 
 test('both directories retain the public root count and the fixed review receipt', () => {
@@ -1199,6 +1292,45 @@ test('a public revision follows the first version of this edition, including a n
     const newer = { ...current, status, id: 'newer' }
     assert.equal(publicRevision(current, newer), 'newer')
   }
+})
+
+test('public eligibility is an exact credential-free root or whole-round check and fails closed', async t => {
+  const signal = new AbortController().signal
+  const status = 'changes-requested'
+  const root = { ...fixedRoot, status }
+  const whole = { ...wholeRound, status }
+  const tree = { workId: root.workId, treeId: root.treeId, revision: root.revision }
+  let response: unknown = { papers: [root], nextCursor: null }
+  let httpStatus = 200
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (path: string, options: RequestInit) => {
+    assert.equal(options.cache, 'no-store')
+    assert.equal(options.credentials, 'omit')
+    assert.equal(options.signal, signal)
+    calls.push(path)
+    return Response.json(response, { status: httpStatus })
+  })
+  for (const bad of ['', 'x', root.id + '&before=other']) await assert.rejects(readCurrentRevision(bad, signal, tree))
+  assert.deepEqual(calls, [])
+  const read = () => readCurrentRevision(root.id, signal, tree)
+  assert.deepEqual(await read(), root)
+  response = { papers: [whole], nextCursor: null }
+  assert.deepEqual(await readCurrentRevision(whole.id, signal), whole)
+  assert.deepEqual(calls, [root.id, whole.id].map(id => '/api/v1/papers?status=changes-requested&revisionView=current&roundId=' + id))
+  response = { papers: [], nextCursor: null }
+  assert.equal(await read(), null)
+  for (const row of [fixedRoot, whole, { ...root, id: whole.id }, { ...root, revision: root.revision + 1 },
+    { ...root, workId: 'elsewhere' }, { ...root, treeId: whole.id }, { ...whole, id: root.id }]) {
+    response = { papers: [row], nextCursor: null }
+    await assert.rejects(read())
+  }
+  for (const bad of [{ papers: [root, whole], nextCursor: null }, { papers: [root], nextCursor: root.id }, {}]) {
+    response = bad
+    await assert.rejects(read())
+  }
+  response = { papers: [root], nextCursor: null }
+  await assert.rejects(readCurrentRevision(root.id, signal))
+  for (httpStatus of [401, 403, 404, 429, 500]) await assert.rejects(read(), { status: httpStatus })
 })
 
 test('private returns and old author-only revisions retain their own workflow', () => {

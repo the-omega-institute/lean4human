@@ -24,7 +24,7 @@ type ReadingPosition = {
 
 export type PaperDirectoryRoute =
   | { view: 'works'; q?: string; cursor?: string; discovery?: string }
-  | { view: 'rounds'; status?: typeof roundStatuses[number]; before?: string }
+  | { view: 'rounds'; status?: typeof roundStatuses[number]; revisionView?: 'current'; before?: string }
   | { view: 'work'; workId: string; status?: typeof workProblemStatuses[number]; problemCursor?: string; roundCursor?: string; treeCursor?: string; q?: string; cursor?: string; discovery?: string
       reading?: ReadingPosition & { submission: string } }
 
@@ -143,7 +143,9 @@ function parseDirectory(path: string, params: URLSearchParams): PaperRoute | nul
   if (path === 'papers/rounds') {
     const status = roundStatuses.find(value => value === params.get('status'))
     if (params.has('status') && !status) return null
-    return { directory: { view: 'rounds', status, before: params.get('before') || undefined } }
+    const views = params.getAll('revisionView')
+    if (views.length && (views.length !== 1 || views[0] !== 'current' || status !== 'changes-requested')) return null
+    return { directory: { view: 'rounds', status, ...(views.length && { revisionView: 'current' }), before: params.get('before') || undefined } }
   }
   const work = /^papers\/works\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)$/.exec(path)
   if (work) {

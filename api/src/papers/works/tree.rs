@@ -4,11 +4,12 @@ use super::*;
 use crate::papers::tree as manuscript;
 use crate::publication_policy::work_tree as policy;
 
-// verus-boundary 3fb065bcbf4897c8b7d2964563b385542306e3083cabbdf05f7363b28bac0c54 Encodes the shared MongoDB root consent and pinned-round join for the caller's chapter projection.
+// verus-boundary 0a8c2d319a04db5599c6562399b0919c8fb44b0bcd87a86b305e72df09b82d23 Encodes the shared MongoDB root consent and pinned-round join for the caller's chapter projection.
 fn granted_roots(
     work: Option<&str>,
     edition: Option<(&str, i64)>,
     chapter: Document,
+    extra: Document,
 ) -> Vec<Document> {
     let visible = doc! {
         "contentLicense":"CC-BY-4.0", "treeScope.node":{"$type":"string"},
@@ -16,12 +17,13 @@ fn granted_roots(
     };
     let mut filter = visible.clone();
     filter.extend(doc! {"treeScope.node":"root","treeScope.public":true,"treeScope.pinnedRoundIds":{"$type":"array"}});
-    // The editor obtains consent for publication only after root approval.
-    // Only signed API submissions explicitly authorize a pending edition.
+    // Legacy browser roots become visible after approval. Only an explicitly
+    // public revision carries the server-derived lineage before approval.
     filter.insert(
         "$and",
         vec![doc! {"$or":[
             {"submissionChannel":"proxy"},
+            {"submissionChannel":"browser","revisionTree":{"$type":"string"},"supersedes":{"$type":"string"}},
             {"status":{"$in":["verified","materializing","completed"]}}
         ]}],
     );
@@ -33,7 +35,9 @@ fn granted_roots(
     }
     let mut root = doc! {"owner":1, "workSource":1,"status":1,"treeId":"$treeScope.treeId","revision":"$treeScope.revision",
     "pins":{"$concatArrays":[["$_id"],"$treeScope.pinnedRoundIds"]}};
+    root.extend(extra);
     if edition.is_some() {
+        root.insert("parentId",doc!{"$convert":{"input":"$supersedes","to":"objectId","onError":Bson::Null,"onNull":Bson::Null}});
         root.insert(
             "revisionLocations",
             doc! {"$cond":[{"$eq":["$status","changes-requested"]},
@@ -51,15 +55,69 @@ fn granted_roots(
     ]
 }
 
-// verus-boundary d93fc8fb6247388751ad24db0eef0196b53048b418207fee60e47ef58f17106a Projects only the approved root's public reading coordinates, without loading chapter contents or problem reports.
-pub(in crate::papers) fn progress_rows() -> Vec<Document> {
-    let mut stages = granted_roots(None, None, doc! {"_id":1});
+// verus-boundary 99f6cc77ba0ac7da2acbb7ffd3f9b6688bd6ddc5d5274e15db536d0b1aa4ac24 Projects the visible root's reading coordinates and lineage without loading chapter contents or problem reports.
+fn progress_rows(mut extra: Document) -> Vec<Document> {
+    extra.extend(doc! {
+        "revisionTree":{"$ifNull":["$revisionTree","$treeScope.treeId"]},
+        "revisionDepth":{"$ifNull":["$revisionDepth",0_i64]}
+    });
+    let mut stages = granted_roots(None, None, doc! {"_id":1}, extra);
     stages.push(doc! {"$project":{"status":1,"title":"$workSource.title",
+    "revisionTree":1,"revisionDepth":1,"confirmed":1,
     "edition":{"workId":"$workSource.id","treeId":"$treeId","revision":"$revision"}}});
     stages
 }
 
-// verus-boundary 4cca96b3142de484deb5ad8323465455213197b2a0d6a0ce8c51674b39e00a0a Joins the visible chapters' public execution receipts to ready problem titles and statuses in MongoDB.
+// verus-boundary 626de7c9ea82f29cb56f9b9dcf628d34a49c6f9b7c6d8fc67f9747156d7f6dff Encode one MongoDB stream of public flat rounds and explicitly granted roots shared by all list and revision readers.
+pub(in crate::papers) fn catalogue_rows(
+    trees: bool,
+    selected: Document,
+    extra: Document,
+) -> Vec<Document> {
+    let mut filter = corrections::public_filter(&["changes-requested"]);
+    filter.extend(selected.clone());
+    let mut fields = doc! {"sourceSha256":1,"status":1,"title":1,"owner":1,"pointCount":1,
+    "sourceUrl":1,"paperIdentity":1,"decisionSlot":1,"supersedes":1,"addressedComments":1,
+    "planResults.kind":1};
+    fields.extend(extra.clone());
+    let mut stages = vec![doc! {"$match":filter}, doc! {"$project":fields}];
+    if trees {
+        let mut roots = progress_rows(extra);
+        if !selected.is_empty() {
+            roots.insert(0, doc! {"$match":selected});
+        }
+        stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":roots}});
+    }
+    stages
+}
+
+// Group before a page cursor or round lookup so old rounds cannot reappear.
+// Flat plans compete by original digest. Each tree successor may restart at
+// revision 1, so generation takes precedence over frozen revision and ID.
+// verus-boundary 088624a44669d1ee819be5f6d9afc309a87f76b289857fc211ec66df0aa5c4ef Encode the MongoDB grouping and busy-edition exclusion shared by all revision consumers.
+pub(in crate::papers) fn current_revisions() -> Vec<Document> {
+    vec![
+        doc! {"$match":{"$or":[{"revisionTree":{"$type":"string"}},
+        {"sourceSha256":{"$type":"string"},"decisionSlot":{"$type":"string"}}]}},
+        doc! {"$group":{"_id":{"tree":"$revisionTree","source":"$sourceSha256"},
+        "latest":{"$top":{"sortBy":{"revisionDepth":-1,"edition.revision":-1,"_id":-1},"output":"$$ROOT"}},
+        "busy":{"$max":{"$and":[{"$ne":[{"$type":"$sourceSha256"},"missing"]},
+            {"$ne":["$status","changes-requested"]}]}}}},
+        doc! {"$match":{"busy":false,"latest.status":"changes-requested"}},
+        doc! {"$replaceWith":"$latest"},
+    ]
+}
+
+// verus-boundary 6bdfd30b96813c5eef5da3221090943ea4f47e94681c58f6062a2a16d4c9d77e Add MongoDB confirmed-finding counts to current public revision candidates for research_snapshot.
+pub(crate) fn revision_candidates(trees: bool) -> Vec<Document> {
+    let extra = doc! {"confirmed":{"$size":{"$filter":{"input":{"$ifNull":["$findings",[]]},
+    "as":"f","cond":{"$eq":["$$f.status","confirmed"]}}}}};
+    let mut stages = catalogue_rows(trees, doc! {}, extra);
+    stages.extend(current_revisions());
+    stages
+}
+
+// verus-boundary 79b5db6d0003817a95d38f1d669f2b6fc21c66d81fb6a0bfe90d664b02508a15 Joins the visible chapters' public execution receipts to ready problem titles and statuses in MongoDB.
 pub(in crate::papers) fn roots(
     work: Option<&str>,
     edition: Option<(&str, i64)>,
@@ -71,7 +129,19 @@ pub(in crate::papers) fn roots(
             "cond":{"$in":["$$result.kind",["local","create"]]}}},"as":"r",
             "in":{"problemId":"$$r.problemId","locator":"$$r.locator"}}}
     };
-    let mut stages = granted_roots(work, edition, chapter);
+    let mut stages = granted_roots(work, edition, chapter, doc! {});
+    if edition.is_some() {
+        // Resolve the direct predecessor under its own grant and every pin.
+        // The stored parent ID alone cannot authorize a link after withdrawal.
+        let previous = progress_rows(doc! {});
+        stages.extend([
+            doc! {"$lookup":{"from":"papers","localField":"parentId","foreignField":"_id",
+            "pipeline":previous,"as":"previous"}},
+            doc! {"$set":{"supersedes":{"$cond":[{"$gt":[{"$size":"$previous"},0]},
+            {"$toString":"$parentId"},"$$REMOVE"]},
+            "previousEdition":{"$first":"$previous.edition"}}},
+        ]);
+    }
     stages.push(doc! {"$lookup":{"from":"proofProblems","localField":"chapters.receipts.problemId","foreignField":"problemId",
         "pipeline":[{"$match":problems::ready()},{"$project":{"_id":0,"problemId":1,"title":problems::translated(locale,"title","$title"),
             "status":{"$ifNull":["$publicEvidence.status","unknown"]}}}],"as":"ready"}});
@@ -136,7 +206,7 @@ pub(in crate::papers) struct Selection {
     pending: Option<bool>,
 }
 
-// verus-boundary 8a218320f7eaffe19e7df80701ad7bb1f5f1952bc489ba9bee9f54ecbde9b8b8 Encodes the selected edition, authorized revision locations, point columns, proof outcomes and review status of its pinned nodes.
+// verus-boundary db7aac8466117c3518347eb1ecef614f39fcd46d79c683ab66d270da476696b8 Encodes the selected edition, authorized revision locations, point columns, proof outcomes and review status of its pinned nodes.
 fn render(root: &Value, view: &Value, node: &str, query: &Selection) -> Result<Value> {
     let chapters: BTreeMap<_, _> = root["chapters"]
         .as_array()
@@ -287,6 +357,13 @@ fn render(root: &Value, view: &Value, node: &str, query: &Selection) -> Result<V
     if let Some(locations) = root.get("revisionLocations") {
         output["revisionLocations"] = locations.clone();
     }
+    if let (Some(parent), Some(edition)) = (root.get("supersedes"), root.get("previousEdition")) {
+        output["supersedes"] = parent.clone();
+        output["previousEdition"] = edition.clone();
+    }
+    if let Some(identity) = view["paperIdentity"].as_str() {
+        output["paperIdentity"] = json!(identity);
+    }
     if let Some(source) = view["source"].as_object() {
         output["source"] = json!({"sourceUrl":source.get("sourceUrl"),"sourceSha256":source.get("sourceSha256"),"edition":source.get("edition")});
     }
@@ -297,8 +374,8 @@ fn render(root: &Value, view: &Value, node: &str, query: &Selection) -> Result<V
 params(("id"=String,Path),("treeId"=String,Path),("revision"=i64,Path),("locale"=Option<String>,Query),
     ("node"=Option<String>,Query),("point"=Option<String>,Query),("after"=Option<usize>,Query),
     ("disposition"=Option<String>,Query),("pending"=Option<bool>,Query)),
-responses((status=200,description="A consenting fixed edition. Returns the outline, one node's text and 20 points per page, plus whole-edition coverage, verified point counts and distinct ready proof results. Set point to locate its page or nextCursor as after."),(status=404,description="No readable edition or location.")))]
-// verus-boundary 1de6d26d449327d39bc81ead0aa3642571b7091ef167b98890031f146669a54e Resolves the public work and revision, checks pins, and joins authorized chapter locations before serializing the response.
+responses((status=200,description="A public fixed edition. Returns the outline, one node's text and 20 points per page, whole-edition coverage, verified point counts, distinct ready proof results and paperIdentity when present. A readable predecessor is linked by supersedes and previousEdition (workId, treeId, revision). Set point to locate its page or nextCursor as after."),(status=404,description="No readable edition or location.")))]
+// verus-boundary c363fb456f31c7d0d14fa62686ae89867b74119f24f2b0b46fb412e3e4658318 Resolves the public work and revision, checks pins, and joins authorized chapter locations before serializing the response.
 pub(in crate::papers) async fn read(
     State(app): State<App>,
     Path((work, tree, revision)): Path<(String, String, i64)>,
@@ -367,6 +444,136 @@ mod tests {
             pending: None,
             locale: None,
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn current_same_tree_revision_precedes_id_order_and_cursor_filters() {
+        let (_, db) = crate::auth::tests::mongo_fixture().await;
+        let papers = db.collection::<Document>("papers");
+        let oldest = ObjectId::new();
+        let latest = ObjectId::new();
+        let previous = ObjectId::new();
+        let round = |id: ObjectId, revision: i64| {
+            doc! {
+                "_id":id,"owner":"author","submissionChannel":"proxy","workSource":{"id":"work","title":"Shared"},
+                "status":"changes-requested","decisionSlot":id.to_hex(),"contentLicense":"CC-BY-4.0",
+                "treeScope":{"node":"root","public":true,"treeId":"one","revision":revision,"pinnedRoundIds":[]}
+            }
+        };
+        papers
+            .insert_many([round(oldest, 1), round(previous, 2), round(latest, 3)])
+            .await
+            .unwrap();
+        let read = async |selection: Document| {
+            let mut pipeline = revision_candidates(true);
+            pipeline.push(doc! {"$match":selection});
+            papers
+                .aggregate(pipeline)
+                .await
+                .unwrap()
+                .try_collect::<Vec<Document>>()
+                .await
+                .unwrap()
+        };
+        let all = read(doc! {}).await;
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].get_object_id("_id").unwrap(), latest);
+        assert!(read(doc! {"_id":previous}).await.is_empty());
+        assert!(read(doc! {"_id":{"$lt":latest}}).await.is_empty());
+        let history = papers
+            .aggregate(roots(Some("work"), Some(("one", 2)), "en"))
+            .await
+            .unwrap()
+            .try_next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(history.get_object_id("_id").unwrap(), previous);
+        papers
+            .update_one(doc! {"_id":latest}, doc! {"$set":{"status":"pending"}})
+            .await
+            .unwrap();
+        assert!(read(doc! {}).await.is_empty());
+        papers
+            .update_one(doc! {"_id":latest}, doc! {"$set":{"status":"withdrawn"}})
+            .await
+            .unwrap();
+        assert_eq!(
+            read(doc! {}).await[0].get_object_id("_id").unwrap(),
+            previous
+        );
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn public_revision_parent_is_hidden_when_the_parent_or_a_pin_is_no_longer_public() {
+        let (_, db) = crate::auth::tests::mongo_fixture().await;
+        let papers = db.collection::<Document>("papers");
+        let child = ObjectId::new();
+        let parent = ObjectId::new();
+        let successor = ObjectId::new();
+        papers.insert_many([
+            doc!{"_id":child,"status":"verified","contentLicense":"CC-BY-4.0",
+                "treeScope":{"node":"chapter","public":false,"reviewDigest":"pin","revision":1_i64}},
+            doc!{"_id":parent,"owner":"first","submissionChannel":"proxy","workSource":{"id":"work"},
+                "status":"changes-requested","decisionSlot":"slot","contentLicense":"CC-BY-4.0",
+                "treeScope":{"node":"root","public":true,"treeId":"one","revision":6_i64,"pinnedRoundIds":[child]}},
+            doc!{"_id":successor,"owner":"next","submissionChannel":"browser","workSource":{"id":"work"},
+                "status":"pending","revisionTree":"one","revisionDepth":1_i64,"supersedes":parent.to_hex(),
+                "contentLicense":"CC-BY-4.0","treeScope":{"node":"root","public":true,"treeId":"two",
+                "reviewDigest":"next","revision":1_i64,"pinnedRoundIds":[]}},
+        ]).await.unwrap();
+        let read = async || {
+            let row = papers
+                .aggregate(roots(Some("work"), Some(("two", 1)), "en"))
+                .await
+                .unwrap()
+                .try_next()
+                .await
+                .unwrap()
+                .unwrap();
+            let mut view = json!({"nodes":[{"key":"root","children":[]}],"nodePins":{"root":{"reviewDigest":"next"}},
+                "source":{"sourceSha256":"sha","sourceUrl":"url","authorization":"private"},"paperIdentity":"identity",
+                "points":[],"relations":{"byKey":{}}});
+            let root = plain_row(&row).unwrap();
+            let page = render(&root, &view, "root", &selection()).unwrap();
+            view.as_object_mut().unwrap().remove("source");
+            let native = render(&root, &view, "root", &selection()).unwrap();
+            assert_eq!(native["paperIdentity"], "identity");
+            assert!(native.get("source").is_none());
+            page
+        };
+        let page = read().await;
+        assert_eq!(page["supersedes"], parent.to_hex());
+        assert_eq!(
+            page["previousEdition"],
+            json!({"workId":"work","treeId":"one","revision":6})
+        );
+        assert_eq!(page["paperIdentity"], "identity");
+        assert!(!page.to_string().contains("private"));
+        papers
+            .update_one(doc! {"_id":child}, doc! {"$set":{"status":"withdrawn"}})
+            .await
+            .unwrap();
+        let page = read().await;
+        assert!(!page.to_string().contains(&parent.to_hex()));
+        assert!(page.get("previousEdition").is_none());
+        papers
+            .update_one(doc! {"_id":child}, doc! {"$set":{"status":"verified"}})
+            .await
+            .unwrap();
+        papers
+            .update_one(
+                doc! {"_id":parent},
+                doc! {"$set":{"treeScope.public":false}},
+            )
+            .await
+            .unwrap();
+        let page = read().await;
+        assert!(page.get("supersedes").is_none() && page.get("previousEdition").is_none());
+        db.drop().await.unwrap();
     }
 
     #[tokio::test]
