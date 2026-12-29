@@ -4,29 +4,34 @@ api_test() {
         --target-dir .chrono-harness/state/api/cargo "$@"
 }
 
-# libtest may interleave tracing with the progress line. Pair each successes
-# footer with its own summary, allowing other binaries to have zero matches.
+# With --show-output, libtest can print two successes: sections. The first
+# holds captured logs. Only the last, single-name list identifies the winner.
 contract_result() (
     [ "$1" -eq 0 ] || return "$1"
-    matched=0 named=0 footer=0
+    matched=0 footer=none
     while IFS= read -r line; do
         case "$line" in
-            'successes:') footer=1 ;;
-            "    $2")
-                [ "$footer" = 1 ] && [ "$named" = 0 ] || return 1
-                named=1 ;;
+            'successes:') footer=list ;;
             'test result: ok. 1 passed; 0 failed; 0 ignored;'*)
-                [ "$named" = 1 ] && [ "$matched" = 0 ] || return 1
-                matched=1 named=0 footer=0
+                [ "$footer" = exact ] && [ "$matched" = 0 ] || return 1
+                matched=1 footer=none
                 printf '%s\n' "$2" "$line" ;;
             'test result: ok. 0 passed; 0 failed; 0 ignored;'*)
-                [ "$named" = 0 ] || return 1
-                footer=0 ;;
+                [ "$footer" = none ] || return 1 ;;
             'test result:'*) return 1 ;;
-            '15001 fresh '*|'research actors: '*) printf '%s\n' "$line" ;;
+            *)
+                case "$footer:$line" in
+                    "list:    $2") footer=exact ;;
+                    exact:) ;;
+                    exact:*) return 1 ;;
+                    *) footer=none ;;
+                esac
+                case "$line" in
+                    '15001 fresh '*|'research actors: '*) printf '%s\n' "$line" ;;
+                esac ;;
         esac
     done
-    [ "$matched" = 1 ] && [ "$named" = 0 ]
+    [ "$matched" = 1 ] && [ "$footer" = none ]
 )
 
 run_contract() {

@@ -65,7 +65,8 @@ rustup() {
     printf '%s\n' "$zero" 'successes:' "$names" '' "$summary" "$extra"
     return "$cargo_status"
 }
-for scenario in pass empty wrong duplicate-name duplicate-result split ignored failed nonzero timeout; do
+for scenario in pass empty wrong duplicate-name duplicate-result split ignored failed nonzero timeout \
+    logged-name logged-name-wrong-footer logged-name-no-footer extra-winner; do
     names="    $name" summary=$one extra=$zero cargo_status=0 expected=1
     case "$scenario" in
         pass) expected=0 ;;
@@ -75,6 +76,20 @@ for scenario in pass empty wrong duplicate-name duplicate-result split ignored f
 $names" ;;
         duplicate-result) extra=$one ;;
         split) summary=$zero extra=$one ;;
+        logged-name|logged-name-wrong-footer|logged-name-no-footer)
+            winner=$name
+            if [ "$scenario" = logged-name ]; then expected=0; else winner=another_case; fi
+            names="
+---- $winner stdout ----
+    $name"
+            if [ "$scenario" != logged-name-no-footer ]; then
+                names="$names
+
+successes:
+    $winner"
+            fi ;;
+        extra-winner) names="$names
+    another_case" ;;
         ignored) summary='test result: ok. 1 passed; 0 failed; 1 ignored;' ;;
         failed) extra='test result: FAILED. 0 passed; 1 failed; 0 ignored;' ;;
         nonzero) cargo_status=101 expected=101 ;;
