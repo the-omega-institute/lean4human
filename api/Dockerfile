@@ -17,8 +17,8 @@ FROM gcr.io/distroless/cc-debian13:nonroot@sha256:cc66d222f0a7ec996b78a99fe76a96
 LABEL org.lean4human.replay-format=keyed-v2
 ENV PORT=8080 APP_CONFIG_PATH=/app/app.config.json
 WORKDIR /app
-COPY api/config/app.toml ./config/
-COPY app.config.json ./
+COPY --chmod=0444 api/config/app.toml ./config/
+COPY --chmod=0444 app.config.json ./
 COPY --from=build /out-api /usr/local/bin/chrono-app-api
 USER 65532:65532
 EXPOSE 8080
