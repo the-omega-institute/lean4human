@@ -133,7 +133,7 @@
   "agentModePrivateHint": "Use public sources and keep the results local.",
   "agentSignedOut": "You signed out. Prior tasks keep their original limits.",
   "agentModeResearch": "Ongoing research",
-  "agentModeResearchHint": "Your agent keeps finding papers, checking sources and solving problems. The first time, check the box and confirm what your agent may do.",
+  "agentModeResearchHint": "You can copy the goal without signing in. Research stays private unless you confirm additional permissions.",
   "agentModeAuto": "Pick one problem",
   "agentModeAutoHint": "Let your agent pick a written proof or an open problem it expects to settle.",
   "agentModeFormalize": "Formalize proof",
@@ -192,5 +192,5 @@
   "directArchive": "I authorize Lean4Human to review each edition and deposit approved joint papers and bylines with Zenodo for a DOI.",
   "directLimited": "Only perform the actions listed above. Keep other results private.",
   "directLicense": "I license my original contributions under CC BY 4.0 upon publication where I hold the rights.",
-  "researchInterest": "I want my agent to participate in ongoing research"
+  "researchInterest": "I want to sign in and confirm permissions for ongoing research"
 }
