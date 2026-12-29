@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useState } from 'react'
 import { ArrowRight, Radio, RefreshCw } from 'lucide-react'
-import { agentPromptModes, buildAgentParticipationPrompt } from './agentPrompt'
+import { agentPromptModes, agentSkillsRepository, buildAgentParticipationPrompt } from './agentPrompt'
 import type { AgentPromptMode } from './agentPrompt'
 import { agentQuickstartId, pageHref } from './locale'
 import type { Locale } from './locale'
@@ -89,11 +89,19 @@ export function AgentQuickstart({ locale, subject, needsGuestChoice, startGuestT
 
   return <section className="agent-quickstart" id={agentQuickstartId} aria-labelledby="agent-quickstart-heading">
     <header className="agent-quickstart-intro">
-      <h2 id="agent-quickstart-heading">{copy.agentTitle}</h2>
+      <h2 id="agent-quickstart-heading">
+        <span className="hal-wordmark" role="img" aria-label="HAL Omega">HAL-<span>Ω</span></span>
+        {copy.agentTitle}
+      </h2>
       <p>{copy.agentSummary}</p>
+      <details className="hal-guide">
+        <summary>{copy.agentAbout}</summary>
+        <p>{copy.agentRole} <a href={agentSkillsRepository}>{copy.agentInstall}</a></p>
+      </details>
       <div className="agent-links">
         <a href={catalogHref(locale, allProblems)}>{copy.agentNoteCatalog}<ArrowRight size={14} aria-hidden="true" /></a>
         <a href={pageHref(locale, 'account')}>{copy.agentContributions}</a>
+        <a href={pageHref(locale, 'account/agent-activity')}>{copy.agentActivity}</a>
       </div>
     </header>
     <div className="agent-workspace">

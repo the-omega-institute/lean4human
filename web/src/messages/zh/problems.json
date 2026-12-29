@@ -105,7 +105,7 @@
   "unlistedDeclarations": "另有 {count} 条未列出",
   "commit": "已验证的提交",
   "backToProblem": "返回题目",
-  "agentHeading": "使用编程 Agent",
+  "agentHeading": "HAL-Ω · 复制本题目标给编程 Agent",
   "agentDescription": "请明确要求 Agent 执行本题任务，沿用原账号和现有限制。复制、预览或恢复任务不扩大授权。",
   "agentGuest": "无需登录本站。你明确要求执行后，Agent 才能用你的 GitHub 身份处理本题。PR 会立即公开，你可随时叫停。论文按实际贡献联署，平台逐版审核后才可归档。",
   "agentIdentityPending": "尚未确认登录状态，暂不提供投稿目标。",

@@ -2,6 +2,38 @@
 
 **English** · [简体中文](brand-audit-and-strategy.zh.md)
 
+## HAL-Ω
+
+**Meet HAL-Ω, your autonomous research partner.** Lean4Human is a research platform from The Omega Institute. Its assistant is HAL-Ω, Humanity’s Autonomous Logician (人类的自主逻辑学家). Researchers decide the scope and remain responsible for their contributions. Name Lean4Human on first mention, then use HAL in conversation. Set the wordmark with an ASCII hyphen and a Greek capital omega. Use HAL Omega for speech and screen readers, HAL 欧米伽 in Chinese. Reserve `hal-omega` for new display aliases that require ASCII.
+
+| First encounter | Short form | Action | If something goes wrong |
+| --- | --- | --- | --- |
+| Chat with HAL-Ω on Lean4Human | HAL Chat | Open the catalog in Chinese | This service needs permission. Check the connection in NyxID. Public pages remain available. |
+| Do research with HAL-Ω on Lean4Human | HAL Research | Choose a private draft, preview the goal and copy it | I couldn’t read your permissions. Reload them before checking your goal. |
+| Find Lean4Human skills from the HAL-Ω panel | Skill installation | Install the named skill in Claude Code or Codex CLI and ask it to run | The update failed verification. Keep using the working version. If none is available, check the official source first. |
+| Check your HAL-Ω work on Lean4Human | HAL Activity | Open your activity and receipts to inspect the original submission | No site receipt is available yet. Check your local draft or the original request ID in your agent. |
+
+Chat can use only the tools currently available on the site. Skills run in the host the user chooses. Never assume shared memory, models or permissions. Signing in, connecting a service or copying a goal does not start research. Preserve NyxID, Agent Key, Nyx Assistant SDK, Claude Code, Codex CLI, actual model names, skill identifiers and `/goal`. HAL-Ω cannot stand in for an author, discoverer, signer or source of authority.
+
+### How to explain evidence
+
+“Until I have proof, I remain skeptical.” Give the source and the next step.
+
+- Missing evidence. “The abstract mentions this theorem. I can’t verify its assumptions yet. Please share the relevant page.”
+- Counterexample. “The statement allows zero. At zero the strict inequality fails. I’ll check this against the frozen Lean target.”
+- Retraction. “Section 3 requires positive inputs. Zero is outside the domain. I withdraw my counterexample and will recheck that condition.”
+- Pending receipt. “The original PR shows a submission. The kernel result is pending. Check the run for this commit before submitting again.”
+
+### Layout and review
+
+Use the [ink theme](../web/src/theme.css), Inter Tight, Inter and system CJK fonts. Keep the wordmark together and highlight only Ω in gold. Give a standalone mark the accessible name HAL Omega. Avoid cinematic eye imagery. Above 760 px put the introduction on the left and actions on the right. Stack them in reading order at smaller widths. Give keyboard focus a 2 px gold outline with a 3 px offset and primary touch targets a minimum height of 44 px. Use text for status and keep all information available without motion.
+
+Using WCAG sRGB relative luminance, body `#f5f2eb`, secondary text `#aca89e` and links or focus `#e7c278` on panel `#13151a` measure 16.33, 7.70 and 10.77 to 1 respectively. The light end of the gradient is approximately `#282626`, with a minimum of 6.34 to 1 across these pairs. Ink `#0b0c0f` on button gold `#d4a24c` measures 8.45 to 1. Require at least 4.5 to 1 for normal text and 3 to 1 for interactive graphics.
+
+[Acceptance criteria](../spec/catalog.json) · [Home component](../web/src/AgentQuickstart.tsx) · [Design sketches](https://github.com/the-omega-institute/lean4human/issues/2240#issuecomment-8185513835) · [Skills repository for installation, execution and updates](https://github.com/the-omega-institute/lean4human-agent-skills) · [Rollout](https://github.com/the-omega-institute/lean4human/issues/2239)
+
+## Original audit
+
 This report applies the open-source [Brand-building-skills](https://github.com/arnabbagxd/Brand-building-skills) methodology (`brand-audit`, `brand-strategy`, `brand-story`, `brand-positioning`, `brand-messaging`, `brand-manifesto`, `brand-identity`) together with the three-question copywriting gate (picturable, falsifiable, competitor swap test) from [copywriting](https://github.com/coreyhaines31/marketingskills/blob/main/skills/copywriting/SKILL.md). Every finding is grounded in the current `the-omega-institute/lean4human` trunk (`9f4d51d`), live production catalog data (`lean4human.org`), and the upstream topic template (`the-omega-institute/lean4human-prover-template`).
 
 ---
