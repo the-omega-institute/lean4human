@@ -23,6 +23,8 @@ Open the `url` from the create or update response. Run the Summary’s status co
 
 ## Deploy on merge
 
+Open short-lived `feature/*` PRs against a long-lived `integration/*` branch such as `integration/team/site`. PR checks use both merge parents. The first push compares against the visible tip of the event's default branch. Subsequent pushes use the before and after commits. Integration pushes run checks only. The PR into `dev` checks the changes again. Only pushes to `dev` and `main` can update staging and production respectively.
+
 Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app starts with two web replicas, three API replicas and its own MongoDB database. For CPU autoscaling in staging and production, the web minimum is two and the API minimum is three. Each service uses the maximum replica count granted to the organization by the platform. [Production](https://lean4human.org) · [Staging](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
 ### NyxID environments

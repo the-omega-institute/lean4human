@@ -1,6 +1,29 @@
 #!/bin/sh
 # Exercise the production gate in a subshell. All release commands are shell mocks.
 set -eu
+# Stop at the first tool setup action. Only initial integration pushes need
+# a comparison against the default branch when GitHub supplies a zero before.
+(
+    GITHUB_ACTIONS=true GITHUB_JOB=select GITHUB_EVENT_PATH=event.json
+    mise() { exit 90; }
+    mkdir() { [ "$*" = '-p .chrono-harness/bin' ] || exit 91; exit 47; }
+    jq() {
+        [ "$*" = '-e .before | test("^0+$") event.json' ] || exit 92
+        [ "$zero" = true ]
+    }
+    check_setup() {
+        GITHUB_REF=refs/heads/$1 GITHUB_EVENT_NAME=$2 zero=$3
+        result=0
+        (set --; . .chrono-harness/ci/bootstrap.sh) || result=$?
+        [ "$result" = "$4" ] || { echo "setup $* returned $result" >&2; exit 1; }
+    }
+    check_setup dev push true 0
+    check_setup dev push false 47
+    check_setup integration/team/one push true 47
+    check_setup integration/site push false 47
+    check_setup integration/site workflow_dispatch true 0
+    check_setup feature/site pull_request true 47
+)
 root=$PWD
 tmp=$(command mktemp -d "${TMPDIR:-/tmp}/deploy-current.XXXXXXXX")
 tmp=$(cd "$tmp" && pwd)

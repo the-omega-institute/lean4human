@@ -41,8 +41,11 @@ module.exports = async function guard(github, context, authorization) {
   const production = pr => slug === site && pr.base.ref === 'main' &&
     pr.head.repo?.full_name === site &&
     (pr.head.ref === 'release/current' || pr.head.ref?.startsWith('hotfix/'))
+  // GitHub supplies valid ref names. Only the site accepts integration targets.
+  const integration = pr => slug === site && /^integration\/[^/]+(?:\/[^/]+)*$/.test(pr.base.ref)
   const linkedPulls = run?.pull_requests ?? []
-  const matches = candidates.filter(pr => pr.state === 'open' && (pr.base.ref === contract.branch || production(pr)) &&
+  const matches = candidates.filter(pr => pr.state === 'open' &&
+    (pr.base.ref === contract.branch || integration(pr) || production(pr)) &&
     (run ? pr.head.sha === run.head_sha && pr.head.repo?.id === run.head_repository.id &&
       (linkedPulls.length === 0 || linkedPulls.some(link => link.number === pr.number)) :
       pr.number === Number(requested)))
