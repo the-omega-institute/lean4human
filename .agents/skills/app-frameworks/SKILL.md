@@ -7,7 +7,7 @@ description: 业务需求分解、架构设计及接入应用功能时使用。�
 
 先确定谁触发工作、谁持有状态、读者需要看到多新的结果。从宿主的 `api/Cargo.lock` 和 `web/package-lock.json` 核对所选版本，再选择已有入口。
 
-Lean4Human 生产环境已启用 Redis，模板首次建站只申请 MongoDB。先看[本站业务写入与恢复路径](../../../docs/architecture.zh.md#business-design)。
+Lean4Human 生产环境已启用 Redis。本仓首次创建只申请 MongoDB，[上游模板](https://github.com/ChronoAIProject/chrono-app-template/blob/4ddf0b217c7b51ae9f98796f0c996b347753ba89/infra/chrono-cd/src/release.rs)新建应用默认申请 MongoDB 和 Redis。升级沿用原绑定。先看[本站业务写入与恢复路径](../../../docs/architecture.zh.md#business-design)。
 
 ## 从需求到可验收的架构
 
@@ -22,6 +22,15 @@ Lean4Human 生产环境已启用 Redis，模板首次建站只申请 MongoDB。�
 普通开发合入 `dev` 并通过适用的 staging 验收后，立即逐项勾选验收项、附证，并以 `completed` 关闭对应的需求 Issue 和子 Issue。核对父路线图的跨仓结果，全部验收条件满足时也按同样方式关闭。回读关闭状态后结束本次开发任务。生产发布单独发起，验收后只关闭本次发布对应的事项。
 
 staging 验收仅在条件涉及登录态、多账号协作或 GitHub 操作时按需登录或复用已有登录。可匿名验证的路径直接验收。本机没有 Docker 或验收用不到 Docker 时，无需安装或启动。本机、Docker 容器及本地资源清单中已保存或登记的 staging 凭证均已预授权，包括 `nyxid` 连接、`gh` 登录和持久 Chromium 会话（`chromium-profile` 或 `storage-state.json`）。验收需要时直接复用，无需再向用户请示。需要查找凭证时，可从 `git rev-parse --path-format=absolute --git-common-dir` 返回的目录下查看 `lean4human/local-resources.md` 或该文件同目录的 `staging-credentials/`（如有）。测试浏览器登出时使用单独授权的临时 OAuth 会话，避免吊销持久主会话的服务端授权。
+
+## 按成功回执选择运行方式
+
+由 [Cargo 清单](../../../api/Cargo.toml) 和[锁文件](../../../api/Cargo.lock)定位 [chrono-app-runtime v0.1.3](https://github.com/ChronoAIProject/chrono-app-runtime/tree/52d947849e89f43cd702556e1184dd4afe92a28c)。按[六种调用的对照表](../../../docs/architecture.zh.md#运行库的使用边界)核对触发方、隔离键、回执和恢复证据。
+
+1. 只有请求到来才读的验签公钥用 [Keys::key_set](../../../api/src/identity.rs) 的 OnDemandRefresh。按实例合并加载，沿用主站时效和冷却判断。用已知密钥 299/300 秒、未知密钥与重试 4/5 秒及取消后的实际结果验收。主体、受众、委托和一次性领取仍走原入口。
+2. 无人访问也要计算时，先对照主站 [PeriodicSnapshot](../../../api/src/snapshots.rs) 的安装回调、变更合并、共享发布和停止行为。贡献榜、分类、热门题和科研机构的更新来源不同，保留各自的读者和冷启动失败处理。
+3. 已提交的命令按原键找回日志版本。可靠入队只说明已受理。独占发布要在写端检查所有权。外部操作失联按原台账查证。本站保留 v0.5.1 的持久命令、统计协调和 Zenodo 恢复路径，不启用运行库的可选特性。
+4. [服务入口](../../../api/src/main.rs)先绑定，再装配 Summer 和 Axum。分别检查组件能否取回、业务任务是否启动及读者能否收到响应。用[真实监听和失败用例](../../../api/tests/http.rs)核对构建失败收回、首次停止信号与迟到升级。
 
 ## 逐项分析 chrono-kameo-es 的 DEMO
 

@@ -6,10 +6,10 @@ COPY locales.json /app/locales.json
 COPY api/src/research-agreement.json /app/api/src/research-agreement.json
 COPY web/ ./
 ARG SOURCE_REPOSITORY
-RUN npm run build
+RUN npm run build && chmod -R a=rX dist
 
 FROM nginxinc/nginx-unprivileged:stable-alpine
-COPY web/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chmod=0444 web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/web/dist/ /usr/share/nginx/html/
 USER 101:101
 EXPOSE 8080

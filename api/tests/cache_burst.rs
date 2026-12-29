@@ -70,7 +70,7 @@ async fn repeated_honors_calibration_batches_only_unchanged_rows() {
 }
 
 // Keep a scheduled projection rollover out of the cold-to-warm comparison.
-async fn wait_for_cache_window() {
+pub(super) async fn wait_for_cache_window() {
     let now = DateTime::now().timestamp_millis();
     let window = crate::snapshots::WINDOW_MS;
     let left = window - now.rem_euclid(window);

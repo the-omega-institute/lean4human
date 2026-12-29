@@ -17,8 +17,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
     rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV APP_CONFIG_PATH=/app/app.config.json
-COPY api/config/app.toml ./config/
-COPY app.config.json ./
+COPY --chmod=0444 api/config/app.toml ./config/
+COPY --chmod=0444 app.config.json ./
 COPY --from=build /out-api /usr/local/bin/chrono-app-api
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/chrono-app-api"]
