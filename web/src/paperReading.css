@@ -25,6 +25,50 @@
 .reading-source .katex { font-size: 1.08em; }
 .reading-source .katex-display { margin-block: .5rem; }
 .reading-source [data-active] { background-color: color-mix(in srgb, var(--text-accent) 19%, transparent); }
+.reading-desk[data-text] .reading-source:only-child { grid-column: 1 / -1; }
+.reading-desk[data-text] .reading-tools { font-size: .9rem; }
+.reading-raw {
+  color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: .5rem;
+  font: .875rem/1.7 var(--mono); white-space: normal; overflow: clip;
+}
+.reading-raw-tools {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; padding: .3rem .85rem;
+  border-bottom: 1px solid var(--line); color: var(--muted); font: .8125rem/1.4 var(--font);
+}
+.reading-raw-tools > span { margin-inline-end: auto; font-variant-numeric: tabular-nums; }
+.reading-raw-tools button {
+  display: inline-flex; align-items: center; gap: .35rem; padding: .35rem; min-height: 2.125rem;
+  border: none; background: transparent; border-radius: .25rem;
+}
+.reading-raw-tools button[aria-pressed=true] { color: var(--text-accent); background: var(--gold-soft); }
+.reading-raw-tools button:hover { color: var(--fg); background: var(--panel-raised); }
+.reading-raw label { display: block; padding: .75rem; font: .875rem/1.5 var(--font); }
+.reading-raw textarea { display: block; width: 100%; color: var(--fg); background: var(--bg); font-family: var(--mono); }
+.reading-lines { overflow-x: auto; padding-block: .75rem; background: color-mix(in srgb, var(--bg) 50%, var(--panel)); }
+.reading-line {
+  display: grid; grid-template-columns: 5ch minmax(0, 1fr); align-items: start;
+  min-height: 1lh; padding-inline-end: 1rem;
+}
+.reading-number {
+  position: sticky; left: 0; align-self: stretch; text-align: right; user-select: none;
+  border-inline-end: 1px solid var(--line); color: var(--muted); background: var(--panel);
+}
+.reading-number::before { content: attr(data-line); padding-inline-end: 1ch; font-size: .8125rem; }
+.reading-line code {
+  min-width: 0; padding-inline-start: 1.5ch; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: inherit; tab-size: 4; font-variant-ligatures: none;
+}
+/* One shared column keeps sticky line numbers and notes visible even on short lines. */
+.reading-lines[data-wrap=false] { display: grid; grid-template-columns: minmax(max-content, 1fr); }
+.reading-lines[data-wrap=false] .reading-line { grid-template-columns: 5ch auto; }
+.reading-lines[data-wrap=false] code { white-space: pre; }
+.reading-line:hover, .reading-line:has(code [data-active]) { background: var(--panel-raised); }
+.reading-line:has(code .reading-marker) .reading-number { color: var(--text-accent); }
+.reading-line .reading-inline { grid-column: 1 / -1; position: sticky; left: 0; width: calc(100cqi - 2px); font-family: var(--font); }
+.reading-desk[data-text] .reading-note .work-preview { margin: 0; }
+.reading-desk[data-text] .reading-note summary { color: var(--fg); font-size: .9375rem; padding-block: .1rem; }
+.reading-desk[data-text] .reading-note[data-active] summary { color: var(--text-accent); }
+.reading-desk[data-text] :is(button, .reading-lines):focus-visible { outline: 2px solid var(--text-accent); outline-offset: -2px; }
 .reading-inline { display: none; }
 .reading-desk .reading-marker, .reading-file .reading-marker {
   display: inline-grid; place-items: center; font: 650 .8rem/1 var(--heading-font); user-select: none; color: var(--text-accent);
@@ -83,4 +127,12 @@
   .reading-tools { margin-bottom: 1rem; }
   .reading-pdf > aside:not(:empty) { margin-block-start: .6rem; max-height: 38vh; overflow: auto; }
   .reading-pdf > aside .reading-note { flex-shrink: 0; }
+}
+@container (max-width: 480px) {
+  .reading-raw { font-size: .8125rem; }
+  .reading-raw-tools { padding: .25rem .5rem; gap: .25rem; }
+  .reading-line { padding-inline-end: .5rem; }
+  .reading-line code { padding-inline-start: 1ch; }
+  .reading-desk[data-text] .reading-tools { font-size: .8125rem; gap: .25rem; }
+  .reading-desk[data-text] .reading-tools button { padding-inline: .25rem; }
 }
