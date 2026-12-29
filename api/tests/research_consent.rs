@@ -118,7 +118,7 @@ async fn previous_agreement_is_history_only_until_a_new_decision() {
     ]);
     let old = json!({
         "revision": 1, "termsVersion": PREVIOUS_VERSION, "termsDigest": PREVIOUS_DIGEST,
-        "scopes": scopes, "changedAt": 1798464000000_i64
+        "scopes": scopes, "changedAt": 1798545600000_i64
     });
     app.store
         .durable_collection(super::COLLECTION)
