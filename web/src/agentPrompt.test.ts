@@ -140,7 +140,10 @@ test('ongoing research delegates exactly the confirmed uses without choosing a c
     assert.equal(full.cmaHref, 'https://cma.nyxid.ai/')
     for (const rule of [/我授权你持续代表我开展科研|I authorize you to conduct research continuously on my behalf/,
       /下一项|next task/, /Lean 4/, /CC BY 4\.0/, /The Omega Institute/, /Zenodo/, /DOI/,
-      /署名|byline/, /定稿|final version/, /成果清单|inventories/i, /核验|review/i]) assert.match(full.text, rule)
+      /署名|byline/, /成果清单|inventories/i, /核验|review/i]) assert.match(full.text, rule)
+    assert.match(full.text, /无需我逐篇审阅或确认|without asking me to read or approve each paper/)
+    assert.match(full.text, /所有作者的授权覆盖正文、结论、署名顺序和用途|every author’s authorization covers the text, conclusions, author order and uses/)
+    assert.ok(full.text.includes(copy.directArchive))
     assert.doesNotMatch(full.text, /仅用 GitHub|GitHub.only|不授予权限|我已一次授权|交集|grants no rights|current mandate|research, (proof|inventory)|\{scopes\}|NyxID|原站|marker|归档标记/i)
     const extra = { ...task, researchScopes, subject: 'my-secret-id', revision: 8,
       paper: { authorName: 'Private Name', orcid: '0000-0002-1825-0097' } }
@@ -234,12 +237,18 @@ test('partial permissions never add missing uses and invalid combinations stay p
     assert.match(proof.text, /提交.*证明|submit.*proof/i)
     assert.ok(proof.text.includes(copy.directNoPaper))
     assert.doesNotMatch(proof.text.replace(copy.directNoPaper, ''), /The Omega|Zenodo|DOI|成果清单|inventories/)
+    const writing = buildGoalPrompt({ ...task, researchScopes: ['research', 'paper'] }, copy)
+    assert.ok(writing.text.includes(copy.directPaper))
+    assert.ok(writing.text.includes(copy.directLimited))
+    assert.doesNotMatch(writing.text, /CC BY|The Omega|Zenodo|DOI|GitHub|ORCID/)
     const paper = buildGoalPrompt({ ...task, researchScopes: ['research', 'paper', 'joint'] }, copy)
     assert.match(paper.text, /The Omega/)
     assert.doesNotMatch(paper.text, /CC BY|Zenodo|DOI|GitHub|ORCID/)
     const solo = buildGoalPrompt({ ...task, byline: { name: 'River', orcid: '' },
       researchScopes: ['research', 'paper', 'identity', 'transfer', 'github'] }, copy)
     assert.match(solo.text, /GitHub/)
+    assert.ok(solo.text.includes(copy.directPublish))
+    assert.ok(!solo.text.includes(copy.directArchive))
     assert.doesNotMatch(solo.text, /The Omega|Zenodo|DOI/)
   }
 })

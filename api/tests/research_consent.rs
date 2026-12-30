@@ -6,9 +6,9 @@ use serde_json::{json, Value};
 
 const PATH: &str = "/api/v1/account/research-consent";
 const SUBJECT: &str = "x-chrono-expected-subject";
-const PREVIOUS_VERSION: &str = "2026-12-29.1";
-// SHA-256 of api/src/research-agreement.json on the main site's dev commit a7d2ccb8.
-const PREVIOUS_DIGEST: &str = "o3rBtI5kyueeyiQPDfGnh-QqRbN1xY7Jr858NA8gbyo";
+const PREVIOUS_VERSION: &str = "2026-12-30.1";
+// SHA-256 of api/src/research-agreement.json on the main site's dev commit 762e2dc0.
+const PREVIOUS_DIGEST: &str = "dZ2Tv9LkasLww4Q86siRSKMyEoR_cAyjB5XtDKWaY48";
 
 fn account(app: &App, subject: &str) -> HeaderMap {
     let mut headers = browser(app, subject, None);
@@ -130,7 +130,7 @@ async fn previous_agreement_is_history_only_until_a_new_decision() {
         .await
         .unwrap();
     let current = expect(&app, Method::GET, PATH, &h, Value::Null, 200).await;
-    assert_eq!(current["termsVersion"], "2026-12-30.1");
+    assert_eq!(current["termsVersion"], "2026-12-30.2");
     assert_eq!(current["revision"], 1);
     assert_eq!(current["history"], json!([old]));
     assert_eq!(current["scopes"], json!([]));
