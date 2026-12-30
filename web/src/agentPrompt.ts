@@ -62,6 +62,21 @@ export function validResearchScopes(scopes: readonly ResearchScope[]) {
     (!has('zenodo') || has('github') && has('joint'))
 }
 
+// The home dialog, account write and copied goal must all use the same decision.
+// Keep invalid combinations invalid rather than silently repairing them on copy.
+export function researchProposal(scopes: readonly ResearchScope[], author?: ResearchByline): {
+  scopes: ResearchScope[]
+  byline?: ResearchByline
+  error?: 'invalidName' | 'invalidOrcid'
+} {
+  if (!scopes.includes('github') || !validResearchScopes(scopes)) return { scopes: [...scopes] }
+  if (!author || bylineName(author.name) === '') {
+    return { scopes: scopes.filter(scope => scope === 'research' || scope === 'proof' || scope === 'inventory') }
+  }
+  const byline = publicByline(author)
+  return typeof byline === 'string' ? { scopes: [...scopes], error: byline } : { scopes: [...scopes], byline }
+}
+
 function researchMandate(scopes: readonly ResearchScope[] = [], copy: Record<string, string>) {
   if (!validResearchScopes(scopes)) return copy.agentPrivate
   const zh = copy.agentAgreementPath.startsWith('/zh/')
@@ -102,14 +117,15 @@ function researchGoal(task: ResearchTask, copy: Record<string, string>) {
   }
   if (!research) return task.route === 'account'
     ? [goal, copy.agentAccountTask, proofOnly && copy.agentProofOnly, link].filter(Boolean).join(' ') : goal
-  const limits = researchMandate(task.researchScopes, copy)
+  const { scopes, byline, error } = researchProposal(task.researchScopes ?? [], task.byline)
+  const limits = error ? copy.agentPrivate : researchMandate(scopes, copy)
   if (limits === copy.agentPrivate) return [goal, limits, link].join(' ')
   const lines = [goal, limits]
-  if (task.researchScopes?.includes('github') && task.byline) {
-    const author = publicByline(task.byline)
-    if (typeof author === 'string') return [goal, copy.agentPrivate, link].join(' ')
-    lines.push(copy.directByline.replace('{name}', () => JSON.stringify(author.name)))
-    if (author.orcid) lines.push(copy.directOrcid.replace('{orcid}', author.orcid))
+  if (byline) {
+    lines.push(copy.directByline.replace('{name}', () => JSON.stringify(byline.name)))
+    if (byline.orcid) lines.push(copy.directOrcid.replace('{orcid}', byline.orcid))
+  } else if (scopes.length > 1 && !scopes.includes('paper')) {
+    lines.push(copy.directNoPaper)
   }
   return [...lines, link].join('\n')
 }
