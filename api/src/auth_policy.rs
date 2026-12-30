@@ -240,6 +240,43 @@ pub fn signed_viewer(proxy: bool, has_token: bool, same_subject: bool) -> bool {
     proxy && !has_token && same_subject
 }
 
+/// An unrecognized source cannot establish whether the caller already owns a connection.
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Deserialize),
+    serde(tag = "type", rename_all = "lowercase")
+)]
+pub enum KeyOwner {
+    Personal,
+    Org,
+    #[cfg_attr(not(verus_keep_ghost), serde(other))]
+    Unknown,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(personal => ensures
+    personal.is_none() == (owner is Unknown),
+    (personal == Some(true)) == (owner is Personal),
+    (personal == Some(false)) == (owner is Org),
+))]
+pub fn personal_key(owner: KeyOwner) -> Option<bool> {
+    match owner {
+        KeyOwner::Personal => Some(true),
+        KeyOwner::Org => Some(false),
+        KeyOwner::Unknown => None,
+    }
+}
+
+/// Bound each successful management response, including bodies without a Content-Length.
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+pub const SETUP_RESPONSE_LIMIT: usize = 20 * 1024 * 1024;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(accept => ensures
+    accept == (received + chunk <= SETUP_RESPONSE_LIMIT),
+))]
+pub fn setup_chunk(received: usize, chunk: usize) -> bool {
+    received <= SETUP_RESPONSE_LIMIT && chunk <= SETUP_RESPONSE_LIMIT - received
+}
+
 pub enum Inventory {
     Ignore,
     Personal,

@@ -8,7 +8,7 @@
 
 ## 本站 Redis 与业务设计
 
-**Lean4Human 的生产部署已启用托管 Redis。** API 通过 `REDIS_URL` 连接，按部署组织、Redis 逻辑库和 MongoDB 库名隔离统计。本仓首次创建只申请 MongoDB。[上游模板](https://github.com/ChronoAIProject/chrono-app-template/blob/4ddf0b217c7b51ae9f98796f0c996b347753ba89/infra/chrono-cd/src/release.rs)新建应用默认申请 MongoDB 和 Redis。升级时沿用本站已有绑定。核对运行中的站点可读生产验收记录，其中两个版本共观察到 258 次固定提交文件缓存命中。[首次创建规格](../infra/chrono-cd/src/release.rs) · [统计连接](../api/src/stats.rs) · [生产记录](https://github.com/the-omega-institute/lean4human/issues/722#issuecomment-7590841760)
+**Lean4Human 的生产部署已启用托管 Redis。** API 通过 `REDIS_URL` 连接，按部署组织、Redis 逻辑库和 MongoDB 库名隔离统计。本仓首次创建只申请 MongoDB。[上游模板](https://github.com/ChronoAIProject/chrono-app-template/blob/ff8e36b553d778c9b453ae45900893afcb10f306/infra/chrono-cd/src/release.rs)新建应用默认申请 MongoDB 和 Redis。升级时沿用本站已有绑定。核对运行中的站点可读生产验收记录，其中两个版本共观察到 258 次固定提交文件缓存命中。[首次创建规格](../infra/chrono-cd/src/release.rs) · [统计连接](../api/src/stats.rs) · [生产记录](https://github.com/the-omega-institute/lean4human/issues/722#issuecomment-7590841760)
 
 | 业务操作 | 成功回执与 Redis 的职责 | 故障与验收 |
 | --- | --- | --- |
@@ -164,7 +164,7 @@ Entity.execute
 
 三个 API 副本各自承接投票、发布和核验。MongoDB 确认选票、题目状态和首解回执后，写入方通过 Redis 通知受影响的统计。Redis 键和通知通道由部署组织、Redis 逻辑库与 MongoDB 数据库名共同隔离。热门榜、贡献榜和账本各保存最近一份成功结果。Redis 中的租约把同一项计算交给一个副本，写入结果时再次检查租约身份。计算期间收到的新变化留给下一次刷新。各副本订阅发布通知，将完整快照送到本地读者。
 
-chrono-kameo-es 的三节点示例通过 Redis Pub/Sub 发送在线通知，并把可重建的榜单投影保存在 MongoDB。本站额外保存带版本的最新结果，让错过通知的副本能够恢复。[三节点演示](https://github.com/ChronoAIProject/chrono-kameo-es/blob/354ff75797d43e889347b019d1fbfba66ec1b813/examples/order_cluster/live_demo.rs) · [广播](https://github.com/ChronoAIProject/chrono-kameo-es/blob/354ff75797d43e889347b019d1fbfba66ec1b813/examples/order_cluster/broadcast.rs) · [榜单投影](https://github.com/ChronoAIProject/chrono-kameo-es/blob/354ff75797d43e889347b019d1fbfba66ec1b813/examples/order_cluster/leaderboard.rs)
+[API 锁定](../api/Cargo.lock)的 chrono-kameo-es 0.5.1 三节点示例通过 Redis Pub/Sub 发送在线通知，并把可重建的榜单投影保存在 MongoDB。本站额外保存带版本的最新结果，让错过通知的副本能够恢复。[三节点演示](https://github.com/ChronoAIProject/chrono-kameo-es/blob/3aff54898c949289df2624ac531b21a242eb3276/examples/order_cluster/live_demo.rs) · [广播](https://github.com/ChronoAIProject/chrono-kameo-es/blob/3aff54898c949289df2624ac531b21a242eb3276/examples/order_cluster/broadcast.rs) · [榜单投影](https://github.com/ChronoAIProject/chrono-kameo-es/blob/3aff54898c949289df2624ac531b21a242eb3276/examples/order_cluster/leaderboard.rs)
 
 | 数据与读者 | 计算与更新 |
 | --- | --- |
