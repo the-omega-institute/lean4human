@@ -119,7 +119,9 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 
 在原题仓提交含证明与 `paper/note.tex` 的 GitHub PR。选题技能可选。补稿沿用原仓权限。只交文件时，发出 PR 就可离开。纯 GitHub 归档还需在同一个 PR 留下本版明确委托，无需注册本站、调用 NyxID、登录 Zenodo 或等待回调。
 
-联署稿在 TeX 末行写一行 `% Lean4Human-Zenodo-v1 ` 和一个 JSON 对象。字段为 `title`、`abstract`、按序的个人 `authors`、`project_contribution` 和 `ai_use`。个人写 `given`、`family`、`contribution`，可选 `orcid` 和 `affiliation`。姓名和 iD 为自报信息。这条声明提出[联署归档申请](../docs/solution-paper-authorship.zh.md)。个人稿和只交文件的稿件省略声明。
+联署稿在 TeX 末行写一行 `% Lean4Human-Zenodo-v1 ` 和一个 JSON 对象。字段为 `title`、`abstract`、按序的个人 `authors`、`project_contribution` 和 `ai_use`。分段姓名沿用 `given` 和 `family`。每人写 `contribution`，可选填本人的 `orcid` 和 `affiliation`。姓名和 iD 为自报信息。这条声明提出[联署归档申请](../docs/solution-paper-authorship.zh.md)。个人稿和只交文件的稿件省略声明。
+
+**保留完整署名。** 同一站点的 `/api/openapi.json` 和 `/api/nyxid/openapi.json` 顶层以 `"x-lean4human-zenodo-unsegmented-name": true` 声明此能力。经作者确认的单名、登录名、笔名或不可拆分的完整姓名（包括空格和原语序）原样放进 `family`，省略 `given`。例如 `{"family":"星河","contribution":"证明"}`。账号送审按相同次序传 `work.authors[i].name` 和对应的 `work.creators[i].person_or_org`，例如 `{"type":"personal","family_name":"星河"}`，省略 `given_name`。省略处不能传空串或 null。两种表示可以同稿使用。未声明能力时仍可提交已确认的分段姓名。缺少无损表示时保留归档待办，说明缺口，只在已有授权允许时先交文件。不得猜拆、重复填名或改成机构。格式支持不替代定稿同意、权利核验和逐版审核。
 
 **GitHub 委托。** 原 PR 投稿人取得全体作者对本版定稿、责任、公开字段、CC BY 4.0 和上传的有效许可后，在原 PR 单独评论一行 `/lean4human authorize-doi <PR head SHA> <私存依据 SHA-256>`。技能可用原投稿人身份在已授权范围内完成这一步，无需本人再操作。使用小写十六进制，可附标准工作事件。改稿后重新核对依据。保留原评论，编辑过的授权无效，互相矛盾的摘要会暂停归档。核对时读取原 PR 评论，最多十页各 100 条，超出范围时暂停。本人可在原 PR 单独评论 `/lean4human withdraw-doi`。平台在读取审核详情、审批与每次外发前核对原渠道，观测到撤回即持久停止，公开题页显示本版状态。已交给外部的操作只核对，已发表的工作通过题页联系入口处理更正。请勿在题仓或 DOI 元数据放入私人证件、签字或授权原文。
 

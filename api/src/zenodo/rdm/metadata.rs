@@ -2,6 +2,37 @@ use super::*;
 
 const TEAM: &str = "The Omega Institute";
 const AFFILIATION: &str = "A project of ChronoAI Pte. Ltd., Singapore";
+
+// RDM derives a personal display name by joining only the supplied parts.
+// verus-boundary 985983b3f728c5c46221716bd808e6e2c546f00c5a7e689db74c63f3acb5b966 Decode Unicode fields and format the two RDM names under zenodo_name_parts.
+pub(in crate::zenodo) fn personal_names(person: &Value) -> Result<(String, String)> {
+    let family = text(&person["family_name"]);
+    let given = person.get("given_name").map(text);
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part.trim() == part
+            && !part
+                .chars()
+                .any(crate::research_org::account::unsafe_character)
+    };
+    ensure(
+        policy::zenodo_name_parts(valid(family), given.is_some(), given.is_some_and(valid)),
+        "invalid personal name",
+    )?;
+    Ok(match given {
+        Some(given) => (format!("{given} {family}"), format!("{family}, {given}")),
+        None => (family.to_owned(), family.to_owned()),
+    })
+}
+
+// verus-boundary d2cd9b650e0099f027829d41565c59aacfc8bcafcf1b91b31c468938dc753be8 Parse the canonical identifier under orcid_step and orcid_check and insert it into the edition set once.
+pub(in crate::zenodo) fn unique_orcid(
+    seen: &mut std::collections::HashSet<String>,
+    id: &str,
+) -> bool {
+    crate::papers::orcid(id).is_some_and(|canonical| canonical == id && seen.insert(canonical))
+}
+
 // verus-boundary caab21905cd28ea2935ff9656257a7411c696f1792d302e78a21576917375081 Encode the approved plain text as HTML text for the RDM description field.
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -19,7 +50,7 @@ pub(crate) fn preview(w: &Value, key: &str) -> Result<Value> {
     render(w, key, true)
 }
 
-// verus-boundary 45a1984944c923dc1fbeb99ed400b5610e0af3af5ffaabc64512651dc7bcdf01 Project creator and license fields to the RDM wire format using zenodo_eligible.
+// verus-boundary 1264f5620262b402dca9f9b8c1904d0bb7fae5a56727e8eaef20e2781f1b3a21 Project creator and license fields to the RDM wire format using zenodo_eligible.
 fn render(w: &Value, key: &str, authorized: bool) -> Result<Value> {
     let a = &w["authorship"];
     ensure(
@@ -48,6 +79,7 @@ fn render(w: &Value, key: &str, authorized: bool) -> Result<Value> {
         "creator count differs",
     )?;
     let mut approved = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for (i, (author, creator)) in authors.iter().zip(creators).enumerate() {
         let p = &creator["person_or_org"];
         let name = text(&author["name"]);
@@ -62,22 +94,25 @@ fn render(w: &Value, key: &str, authorized: bool) -> Result<Value> {
             )?;
             json!({"type":"organizational","name":TEAM})
         } else {
-            let family = text(&p["family_name"]);
-            let given = text(&p["given_name"]);
-            let canonical = format!("{family}, {given}");
+            let (display, canonical) = personal_names(p)?;
             ensure(
                 p["type"] == "personal"
-                    && !family.trim().is_empty()
-                    && !given.trim().is_empty()
                     && name != TEAM
-                    && (name == format!("{given} {family}") || name == canonical)
+                    && (name == display || name == canonical)
                     && p.get("name").is_none_or(|n| *n == canonical || *n == name),
                 "personal creator differs",
             )?;
-            json!({"type":"personal","family_name":family,"given_name":given})
+            let mut person = json!({"type":"personal","family_name":p["family_name"]});
+            if let Some(given) = p.get("given_name") {
+                person["given_name"] = given.clone();
+            }
+            person
         };
         if let Some(orcid) = author.get("orcid") {
-            ensure(!text(orcid).is_empty(), "blank ORCID")?;
+            ensure(
+                unique_orcid(&mut seen, text(orcid)),
+                "invalid or duplicate ORCID",
+            )?;
             person["identifiers"] = json!([{"scheme":"orcid","identifier":orcid}]);
         }
         ensure(
@@ -115,7 +150,7 @@ fn render(w: &Value, key: &str, authorized: bool) -> Result<Value> {
     )
 }
 
-// verus-boundary 822a599c87ed4001c9260967a4de77232e4c17fc9ec4c3efd612a703c696f8a7 Normalize RDM's personal display names and compare registry metadata, access, version and optional PID against the draft.
+// verus-boundary dadea0942167ae29ec43b86ebcc9dcfc8f320ff10bcad7b0addd11393ac676ad Normalize RDM's personal display names and compare registry metadata, access, version and optional PID against the draft.
 pub(crate) fn verify(
     r: &Value,
     expected: &Value,
@@ -180,12 +215,7 @@ pub(crate) fn verify(
             .ok_or(Error::Invalid("invalid RDM creator"))?;
         if p.get("type") == Some(&json!("personal")) && p.contains_key("name") {
             ensure(
-                p["name"]
-                    == format!(
-                        "{}, {}",
-                        text(&want["person_or_org"]["family_name"]),
-                        text(&want["person_or_org"]["given_name"])
-                    ),
+                p["name"] == personal_names(&want["person_or_org"])?.1,
                 "registry personal name differs",
             )?;
             p.remove("name");
