@@ -9,9 +9,10 @@ use std::{future::Future, time::Duration};
 const RDM: &str = "application/vnd.inveniordm.v1+json";
 const CAP: usize = 2 * 1024 * 1024;
 
-// verus-boundary 321c1abde53c26b968e4757d8ffa8170807b7e7cd095602aa3ca51e1790bfef0 Build a credential-free HTTPS client with a per-read deadline and no proxy, redirects or retries.
+// verus-boundary 79de3703bd244c156e65efd9429839514d9a20fc6a5356d68d6dd719ea4c6ed7 Build a credential-free HTTPS client with a per-read deadline and no proxy, redirects or retries.
 fn client() -> Option<Client> {
     Client::builder()
+        .tls_backend_preconfigured(crate::outbound_tls())
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

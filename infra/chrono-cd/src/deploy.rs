@@ -635,7 +635,7 @@ pub fn deploy(
     )
 }
 
-// verus-boundary 1837d082ff3207a544737019b167b74fc4dbb6aabd6557dd1d7168434d4e0564 Reads workflow settings and the JSON manifest, configures the HTTP client and writes the verified rollout receipt to Actions outputs.
+// verus-boundary d3096f445308da3eca960408dbc8e0884dd36c0e76bba89d1608079d8445e56f Reads workflow settings and the JSON manifest, configures the HTTP client and writes the verified rollout receipt to Actions outputs.
 pub fn run(args: &[String]) -> Result<()> {
     let [manifest] = args else {
         bail!("usage: lean4human-infra deploy app.json");
@@ -646,8 +646,7 @@ pub fn run(args: &[String]) -> Result<()> {
         &env::var("CD_APP")?,
         &env::var("CD_ORG").unwrap_or_default(),
     )?;
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let client = crate::public_client()?
         .retry(reqwest::retry::never())
         .build()?;
     let manifest = serde_json::from_slice(&fs::read(manifest)?)?;

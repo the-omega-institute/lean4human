@@ -30,12 +30,11 @@ pub struct Target {
     pub status_path: String,
 }
 
-// verus-boundary 1dbda58313751194bc9fdb2f1428583a8eda60f75f2be8e4aa9bf0ef7ca516cb Hashes the registry or service label using the SHA-256 library and encodes its prefix.
+// verus-boundary 1d4e10e203a86a07d1dcfc8fe9336b675d6a69153cd831e3f1819d169da8a1bb Hashes the registry or service label using the SHA-256 library and encodes its prefix.
 fn hashed_name(name: &str) -> String {
-    format!(
-        "app-{:.16}",
-        format!("{:x}", Sha256::digest(name.as_bytes()))
-    )
+    let digest = Sha256::digest(name.as_bytes());
+    let prefix = digest[..8].try_into().expect("SHA-256 has 32 bytes");
+    format!("app-{:016x}", u64::from_be_bytes(prefix))
 }
 
 // verus-boundary c2db9351930641903357d3a479086c8216557fcba4989009070e93fb83bc38fa Parses the GHCR and NyxID formats, calls dns_label, app_name and hash_service_prefix, and renders the selected names and paths.
