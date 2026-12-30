@@ -7,11 +7,11 @@ pub mod rollout_policy;
 pub mod scope;
 pub mod target_policy;
 
-// verus-boundary 60ec4908c21026c829d14732c3d19bc3e04567dcb7b8b14f792d1c7b6cd1312e Configure reqwest with the existing ring provider and WebPKI roots independently of the runner trust store. Disable redirects for deployment and promotion.
+// verus-boundary 57ea4f0cabf3d47be1bdf7606bc5db225f8844f1285d783782fe86d2b01d9878 Configure reqwest with AWS-LC and the existing WebPKI roots independently of the runner trust store. Disable redirects for deployment and promotion.
 fn public_client() -> anyhow::Result<reqwest::blocking::ClientBuilder> {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let tls = rustls::ClientConfig::builder_with_provider(
-        rustls::crypto::ring::default_provider().into(),
+        rustls::crypto::aws_lc_rs::default_provider().into(),
     )
     .with_safe_default_protocol_versions()?
     .with_root_certificates(roots)
