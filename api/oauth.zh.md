@@ -123,7 +123,9 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 
 **保留完整署名。** 同一站点的 `/api/openapi.json` 和 `/api/nyxid/openapi.json` 顶层以 `"x-lean4human-zenodo-unsegmented-name": true` 声明此能力。经作者确认的单名、登录名、笔名或不可拆分的完整姓名（包括空格和原语序）原样放进 `family`，省略 `given`。例如 `{"family":"星河","contribution":"证明"}`。账号送审按相同次序传 `work.authors[i].name` 和对应的 `work.creators[i].person_or_org`，例如 `{"type":"personal","family_name":"星河"}`，省略 `given_name`。省略处不能传空串或 null。两种表示可以同稿使用。未声明能力时仍可提交已确认的分段姓名。缺少无损表示时保留归档待办，说明缺口，只在已有授权允许时先交文件。不得猜拆、重复填名或改成机构。格式支持不替代定稿同意、权利核验和逐版审核。
 
-**GitHub 委托。** 原 PR 投稿人取得全体作者对本版定稿、责任、公开字段、CC BY 4.0 和上传的有效许可后，在原 PR 单独评论一行 `/lean4human authorize-doi <PR head SHA> <私存依据 SHA-256>`。技能可用原投稿人身份在已授权范围内完成这一步，无需本人再操作。使用小写十六进制，可附标准工作事件。改稿后重新核对依据。保留原评论，编辑过的授权无效，互相矛盾的摘要会暂停归档。核对时读取原 PR 评论，最多十页各 100 条，超出范围时暂停。本人可在原 PR 单独评论 `/lean4human withdraw-doi`。平台在读取审核详情、审批与每次外发前核对原渠道，观测到撤回即持久停止，公开题页显示本版状态。已交给外部的操作只核对，已发表的工作通过题页联系入口处理更正。请勿在题仓或 DOI 元数据放入私人证件、签字或授权原文。
+账号归档时，只有核实每位作者的授权覆盖本版和相应用途后，才可将 `work.authorship.authors_approved` 设为真。已明确委托自动发表且渠道允许时，无需作者逐版读稿。不得据此声称作者已亲自审阅。平台仍逐版审核。
+
+**GitHub 委托。** 原 PR 投稿人核实各作者的授权覆盖本版定稿、结论、署名、公开字段、CC BY 4.0 和归档后，在原 PR 单独评论一行 `/lean4human authorize-doi <PR head SHA> <私存依据 SHA-256>`。技能可用原投稿人身份在已授权范围内完成这一步，无需本人再操作。使用小写十六进制，可附标准工作事件。改稿后重新核对依据。保留原评论，编辑过的授权无效，互相矛盾的摘要会暂停归档。核对时读取原 PR 评论，最多十页各 100 条，超出范围时暂停。本人可在原 PR 单独评论 `/lean4human withdraw-doi`。平台在读取审核详情、审批与每次外发前核对原渠道，观测到撤回即持久停止，公开题页显示本版状态。已交给外部的操作只核对，已发表的工作通过题页联系入口处理更正。请勿在题仓或 DOI 元数据放入私人证件、签字或授权原文。
 
 **账号委托。** 首解账号待 Release 就绪，按顺序提交 `POST /api/v1/account/zenodo-editions` 与 `POST /api/v1/account/zenodo-submissions`。前一项含 `work`、`evidence` 和持续授权版本 `consentRevision`，返回 `edition`。独立单篇授权用 `singleEdition:true`，不与持续版本并用，不可由持续授权失败自动改来。后一项传入最多 100 项 `editions`，返回 `batch`。通过同路径 GET 查看状态，`zenodo-editions/withdraw` 用原 edition 撤回，仍保留公开历史。任何旧客户端都必须经过逐版审核。
 

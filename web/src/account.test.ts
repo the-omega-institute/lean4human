@@ -1205,6 +1205,8 @@ test('account-scoped consent validates the exact current decision before use', a
   }))
 })
 
+const checkedInput = /<input\b[^>]*\schecked\b/
+
 test('home and agreement render a bilingual opt-in without a public identity or implicit CMA task', async t => {
   const vite = await accountRenderer(t)
   const { ResearchConsent, ResearchAgreement } = await vite.ssrLoadModule('/src/ResearchConsent.tsx')
@@ -1223,7 +1225,9 @@ test('home and agreement render a bilingual opt-in without a public identity or 
     assert.match(home, /aria-haspopup="dialog"/)
     assert.doesNotMatch(home, /<fieldset|<summary|type="checkbox"|ORCID/)
     for (const view of [guest, panel]) {
-      assert.doesNotMatch(view, / checked|\/triggers\/|0000-000|researchConsentRevision|private-owner/)
+      assert.doesNotMatch(view, checkedInput)
+      assert.doesNotMatch(view, /\/triggers\/|0000-000|researchConsentRevision|private-owner/)
+      assert.match(view, /在你阅读前|before you read/)
       assert.doesNotMatch(view, /href="https:\/\/cma\.nyxid\.ai\//)
     }
     assert.equal(dialog.match(/type="checkbox"/g)?.length, 1)
@@ -1235,14 +1239,16 @@ test('home and agreement render a bilingual opt-in without a public identity or 
     const settings = renderToStaticMarkup(createElement(ResearchConsent, { locale, subject: 'private-owner' }))
     const settingsDialog = settings.match(/<dialog\b[\s\S]*?<\/dialog>/)?.[0] ?? ''
     assert.equal(settingsDialog.match(/type="checkbox"/g)?.length, 1)
-    assert.doesNotMatch(settingsDialog, / checked|<dialog[^>]* open|<fieldset|Confirm and copy|复制目标/)
+    assert.doesNotMatch(settingsDialog, checkedInput)
+    assert.doesNotMatch(settingsDialog, /<dialog[^>]* open|<fieldset|Confirm and copy|复制目标/)
+    assert.match(settingsDialog, /在你阅读前|before you read/)
     assert.match(settingsDialog, /Save authorization|保存授权/)
     assert.match(settingsDialog, /Customize|自定义范围/)
     assert.doesNotMatch(settings.replace(settingsDialog, ''), /type="checkbox"|<fieldset|<details open|private-owner/)
     assert.match(settings, /id="research-consent"[^>]*aria-labelledby="research-consent-heading"/)
     assert.match(settings, /<h2 id="research-consent-heading"/)
     const terms = renderToStaticMarkup(createElement(ResearchAgreement, { locale }))
-    for (const literal of ['2026-12-30.1', 'ChronoAI Pte. Ltd.', 'The Omega Institute', 'CC0', 'contact@lean4human.org', 'authorize-doi']) {
+    for (const literal of ['2026-12-30.2', 'ChronoAI Pte. Ltd.', 'The Omega Institute', 'CC0', 'contact@lean4human.org', 'authorize-doi']) {
       assert.ok(terms.includes(literal))
     }
   }
@@ -1258,7 +1264,8 @@ test('home always offers a copyable ongoing research goal without assuming conse
     assert.match(guest, /登录|[Ss]ign in/)
     assert.ok(guest.includes('/' + locale + '/papers#contribution-terms'))
     assert.match(guest, /aria-haspopup="dialog"/)
-    assert.doesNotMatch(guest, / checked|<dialog[^>]* open/)
+    assert.doesNotMatch(guest, checkedInput)
+    assert.doesNotMatch(guest, /<dialog[^>]* open/)
     assert.doesNotMatch(render(), /type="checkbox"|\/api\/auth/)
     assert.match(render('secret-account'), /<dialog.*type="checkbox"/s)
     const signedOut = renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject: null, needsGuestChoice: true }))
