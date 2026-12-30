@@ -240,17 +240,25 @@ pub fn signed_viewer(proxy: bool, has_token: bool, same_subject: bool) -> bool {
     proxy && !has_token && same_subject
 }
 
+pub enum InventoryAnswer<T> {
+    Full(T),
+    MetadataOnly,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(rows => ensures
+    rows.is_some() == (answer is Full),
+    answer matches InventoryAnswer::Full(value) ==> rows == Some(value),
+))]
+pub fn full_inventory<T>(answer: InventoryAnswer<T>) -> Option<T> {
+    match answer {
+        InventoryAnswer::Full(rows) => Some(rows),
+        InventoryAnswer::MetadataOnly => None,
+    }
+}
+
 /// An unrecognized source cannot establish whether the caller already owns a connection.
-#[derive(Clone, Copy)]
-#[cfg_attr(
-    not(verus_keep_ghost),
-    derive(serde::Deserialize),
-    serde(tag = "type", rename_all = "lowercase")
-)]
 pub enum KeyOwner {
     Personal,
     Org,
-    #[cfg_attr(not(verus_keep_ghost), serde(other))]
     Unknown,
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(personal => ensures
@@ -271,10 +279,10 @@ pub fn personal_key(owner: KeyOwner) -> Option<bool> {
 pub const SETUP_RESPONSE_LIMIT: usize = 20 * 1024 * 1024;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(accept => ensures
-    accept == (received + chunk <= SETUP_RESPONSE_LIMIT),
+    accept == (received + chunk <= limit),
 ))]
-pub fn setup_chunk(received: usize, chunk: usize) -> bool {
-    received <= SETUP_RESPONSE_LIMIT && chunk <= SETUP_RESPONSE_LIMIT - received
+pub fn setup_chunk(received: usize, chunk: usize, limit: usize) -> bool {
+    received <= limit && chunk <= limit - received
 }
 
 pub enum Inventory {
