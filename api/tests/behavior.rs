@@ -1085,7 +1085,16 @@ async fn service_setup_requires_a_known_credential_source_before_requesting_a_li
         .remove("credential_source");
     let mut conflict = setup_connection();
     conflict["catalog_service_id"] = json!("another-id");
+    let mut metadata_only = metadata.clone();
+    metadata_only["skills_manifest_digest"] = json!("");
+    metadata_only["recommended_skills"] = Value::Null;
+    let metadata_only = json!({"keys":[metadata_only]});
+    assert!(matches!(
+        serde_json::from_value::<nyxid_api::KeyListReadResponse>(metadata_only.clone()).unwrap(),
+        nyxid_api::KeyListReadResponse::KeyMetadataListResponse(_)
+    ));
     for invalid in [
+        metadata_only,
         json!({"keys":[unknown]}),
         json!({"keys":[setup_connection(),unknown]}),
         json!({"keys":[metadata]}),
@@ -1122,6 +1131,81 @@ async fn service_setup_requires_a_known_credential_source_before_requesting_a_li
         );
     }
     assert_eq!(posts.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn service_setup_rejects_incomplete_success_and_preserves_browser_credentials() {
+    let mut app = Application::new(defaults(), &settings()).await.unwrap();
+    let service = setup_service();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let provider = MockServer::start(
+        Router::new()
+            .route("/api/v1/keys", get(|| async { Json(json!({"keys": []})) }))
+            .route(
+                "/api/v1/catalog/studio",
+                get(|| async { Json(setup_catalog()) }),
+            )
+            .route(
+                "/api/v1/connect-links",
+                post(|| async {
+                    Json(json!({"connect_url":"https://nyxid.ai/connect/nyx_clk_fixture"}))
+                }),
+            )
+            .layer(axum::middleware::from_fn(
+                move |request: Request<Body>, next: axum::middleware::Next| {
+                    let seen = seen.clone();
+                    async move {
+                        assert_eq!(
+                            request.headers()["authorization"],
+                            "Bearer nyxid_ag_browser"
+                        );
+                        assert!(!request.headers().contains_key("x-api-key"));
+                        seen.lock()
+                            .unwrap()
+                            .push((request.method().clone(), request.uri().path().to_owned()));
+                        next.run(request).await
+                    }
+                },
+            )),
+    )
+    .await;
+    Arc::get_mut(&mut app).unwrap().org_base = provider.url.clone();
+    let result =
+        service_setup::destination(&app, "nyxid_ag_browser", &service, "studio", ORIGIN).await;
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            (M::GET, "/api/v1/keys".into()),
+            (M::GET, "/api/v1/catalog/studio".into()),
+            (M::POST, "/api/v1/connect-links".into()),
+        ]
+    );
+    assert_eq!(result.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn service_setup_waits_once_for_inventory_even_when_headers_are_slow() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut app = Application::new(defaults(), &settings()).await.unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let provider = MockServer::start(Router::new().route(
+        "/api/v1/keys",
+        get(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async {
+                tokio::time::sleep(Duration::from_millis(4500)).await;
+                StatusCode::UNAUTHORIZED
+            }
+        }),
+    ))
+    .await;
+    Arc::get_mut(&mut app).unwrap().org_base = provider.url.clone();
+    let result =
+        service_setup::destination(&app, "caller", &setup_service(), "studio", ORIGIN).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(result.unwrap_err().0, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -3885,7 +3969,7 @@ async fn hosted_setup_uses_personal_connections_and_checks_the_provider_handoff(
                     async move {
                         assert_eq!(h["authorization"], "Bearer person-token");
                         assert_eq!(input, json!({"service_slug":"studio"}));
-                        (status, Json(json!({"connect_url":url})))
+                        (status, Json(json!({"id":"link", "expires_at":"2026-12-28T12:00:00Z", "connect_url":url})))
                     }
                 }
             }),

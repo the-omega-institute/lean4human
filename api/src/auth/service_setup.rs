@@ -7,20 +7,6 @@ pub struct SetupForm {
     lang: String,
 }
 
-#[derive(Deserialize)]
-struct Inventory {
-    keys: Vec<Connection>,
-}
-
-#[derive(Deserialize)]
-struct Connection {
-    id: String,
-    catalog_service_id: Option<String>,
-    catalog_service_slug: Option<String>,
-    is_active: bool,
-    credential_source: policy::KeyOwner,
-}
-
 const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
 
 // verus-boundary 9a95447c95811b7c8c1be95dcf2ef3d7ebc978193728f5dcadaa004209ba4841 Passes the configured service/slug and hosted browser to setup_binding, checks the HTTP Origin and applies setup_subject to the sealed session before retrieving a token and redirecting.
@@ -65,28 +51,55 @@ pub async fn start(
     })
 }
 
-// verus-boundary 765cc08256db2beca0b749230e43a1c228e9ea482780120534e43f405a08dc84 Applies org_reply before reading HTTP bodies and setup_chunk before buffering each chunk for JSON decoding.
-async fn provider_json<T: serde::de::DeserializeOwned>(
-    request: reqwest::RequestBuilder,
-) -> Result<T> {
-    let mut response = request.send().await.map_err(|_| UNAVAILABLE)?;
-    match policy::org_reply(response.status().as_u16(), false) {
-        policy::OrgReply::Read => {
+// Only the HTTP connection pool is shared. The SDK client holds one browser's bearer.
+struct SetupTransport(reqwest::Client);
+
+impl nyxid_api::Transport for SetupTransport {
+    // verus-boundary b70cd46a7e3d34f89bbca04cd4b6ad63964640fcc7b9d63daa82d4cda5d1ca77 Sends a single SDK request through reqwest, applying org_reply before reading and setup_chunk before each append.
+    fn send(
+        &self,
+        request: axum::http::Request<Vec<u8>>,
+        limit: usize,
+    ) -> nyxid_api::ResponseFuture<'_> {
+        use nyxid_api::NoAnswer;
+
+        Box::pin(async move {
+            // Reading the inventory may provision services. Neither it nor link creation
+            // may be replayed, so give reqwest a non-cloneable body even on GET.
+            let request = request.map(|bytes| reqwest::Body::wrap(reqwest::Body::from(bytes)));
+            let request = request.try_into().map_err(|_| NoAnswer::Lost)?;
+            let mut response = self.0.execute(request).await.map_err(|_| NoAnswer::Lost)?;
+            let status = response.status();
             let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
-                if !policy::setup_chunk(body.len(), chunk.len()) {
-                    return Err(UNAVAILABLE);
+            // In particular, a 401 must reach the caller even if its body never ends.
+            if matches!(
+                policy::org_reply(status.as_u16(), false),
+                policy::OrgReply::Read
+            ) {
+                while let Some(chunk) = response.chunk().await.map_err(|_| NoAnswer::Lost)? {
+                    if !policy::setup_chunk(body.len(), chunk.len(), limit) {
+                        return Err(NoAnswer::Status(status));
+                    }
+                    body.extend_from_slice(&chunk);
                 }
-                body.extend_from_slice(&chunk);
             }
-            serde_json::from_slice(&body).map_err(|_| UNAVAILABLE)
-        }
-        policy::OrgReply::SignIn => Err(LOGIN),
-        policy::OrgReply::NoMembership | policy::OrgReply::Unavailable => Err(UNAVAILABLE),
+            let mut reply = axum::http::Response::new(body);
+            *reply.status_mut() = status;
+            Ok(reply)
+        })
     }
 }
 
-// verus-boundary ace955af46eee093b88179dd7c8effa0bdf461e5eac169ee708d72f625bf6b6d Uses personal_key, inventory_key and connection for the live inventory, checks catalog_destination before a single-use POST and checks hosted_link before redirecting.
+// verus-boundary f9923247182ed8440cffe0f8dcd1ab5bc288186272d480b8b08083b9052a0062 Maps the SDK response, HTTP 401 and transport errors to the existing browser setup results.
+fn answer<T>(reply: std::result::Result<nyxid_api::Reply<T>, nyxid_api::Error>) -> Result<T> {
+    match reply {
+        Ok(reply) => Ok(reply.body),
+        Err(nyxid_api::Error::Http(e)) if e.status == StatusCode::UNAUTHORIZED => Err(LOGIN),
+        Err(_) => Err(UNAVAILABLE),
+    }
+}
+
+// verus-boundary fb4c29245936622c23c4af31714bd7d5e68d687f8b353e1d9e58ff682a15ae1b Converts SDK replies for full_inventory, personal_key, inventory_key and connection, then checks catalog_destination and hosted_link before redirecting.
 pub(super) async fn destination(
     app: &App,
     token: &str,
@@ -94,15 +107,34 @@ pub(super) async fn destination(
     slug: &str,
     origin: &str,
 ) -> Result<Url> {
-    let api = |path: &str| app.org_base.join(path).map_err(|_| UNAVAILABLE);
-    let inventory: Inventory =
-        provider_json(app.http.get(api("/api/v1/keys")?).bearer_auth(token)).await?;
+    let root = app.org_base.join("/").map_err(|_| UNAVAILABLE)?;
+    let client = nyxid_api::Client::new(
+        root.as_str(),
+        SetupTransport(app.http.clone()),
+        nyxid_api::Credential::Bearer(token.into()),
+    )
+    .map_err(|_| UNAVAILABLE)?
+    .with_limits(Duration::from_secs(8), policy::SETUP_RESPONSE_LIMIT);
+    let inventory = answer(client.provision_and_list_keys(&Default::default()).await)?;
+    let inventory = policy::full_inventory(match inventory {
+        nyxid_api::KeyListReadResponse::KeyListResponse(list) => {
+            policy::InventoryAnswer::Full(list)
+        }
+        _ => policy::InventoryAnswer::MetadataOnly,
+    })
+    .ok_or(UNAVAILABLE)?;
     let mut personal = Vec::new();
     for key in inventory.keys {
+        let personal_source = policy::personal_key(match key.credential_source {
+            nyxid_api::CredentialSourceResponse::Personal {} => policy::KeyOwner::Personal,
+            nyxid_api::CredentialSourceResponse::Org { .. } => policy::KeyOwner::Org,
+            nyxid_api::CredentialSourceResponse::Unknown(_) => policy::KeyOwner::Unknown,
+        })
+        .ok_or(UNAVAILABLE)?;
         match policy::inventory_key(
             key.catalog_service_id.as_deref() == Some(&service.id),
             key.catalog_service_slug.as_deref().map(|s| s == slug),
-            policy::personal_key(key.credential_source).ok_or(UNAVAILABLE)?,
+            personal_source,
         ) {
             policy::Inventory::Conflict => return Err(UNAVAILABLE),
             policy::Inventory::Personal => personal.push(key),
@@ -133,40 +165,23 @@ pub(super) async fn destination(
         }
     }
 
-    // The create-link API accepts a slug. Check its destination before starting the human handoff.
-    #[derive(Deserialize)]
-    struct Entry {
-        base_url: Url,
-        slug: String,
-    }
-    let entry: Entry = provider_json(
-        app.http
-            .get(api(&format!("/api/v1/catalog/{slug}"))?)
-            .bearer_auth(token),
-    )
-    .await?;
+    let entry = answer(client.get_catalog_entry(slug).await)?;
+    let base_url = Url::parse(&entry.base_url).map_err(|_| UNAVAILABLE)?;
     if !policy::catalog_destination(
         entry.slug == slug,
-        entry.base_url.as_str().trim_end_matches('/') == origin,
+        base_url.as_str().trim_end_matches('/') == origin,
     ) {
         return Err(UNAVAILABLE);
     }
-    #[derive(Deserialize)]
-    struct HostedLink {
-        connect_url: String,
-    }
-    let link: HostedLink = provider_json(
-        app.http
-            .post(api("/api/v1/connect-links")?)
-            .bearer_auth(token)
-            .header(axum::http::header::CONTENT_TYPE, "application/json")
-            // A one-shot body prevents reqwest from cloning a link creation for retry.
-            .body(reqwest::Body::wrap(
-                json!({"service_slug":slug}).to_string(),
-            )),
-    )
-    .await?;
-    let url = endpoint(&link.connect_url, false).map_err(|_| UNAVAILABLE)?;
+    let link = answer(
+        client
+            .create_catalog_link(&nyxid_api::CreateConnectLinkRequest {
+                service_slug: slug.to_owned(),
+                ..Default::default()
+            })
+            .await,
+    )?;
+    let url = endpoint(link.connect_url.expose(), false).map_err(|_| UNAVAILABLE)?;
     let secret = url
         .path()
         .strip_prefix("/connect/nyx_clk_")

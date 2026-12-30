@@ -83,7 +83,9 @@ NyxID returns no new ID token on refresh. Compare [UserInfo](https://github.com/
 
 Open **Discussions** and select one of your organizations. The API verifies the access token's subject at `/oauth/userinfo` and requests the current organization list or role from NyxID. If your short login lacks a usable grant, sign in again to use organization spaces. If NyxID cannot verify a role, operations that require it are unavailable. [Discussion permissions](README.md#discussion-spaces)
 
-Account also uses this grant when you click **Add to my NyxID**. The API reads your personal connections and requests a hosted confirmation link when needed. [Service registration](README.md#let-people-add-the-deployment-to-their-own-nyxid)
+When you click **Add to my NyxID**, the site uses the [NyxID management client](src/auth/service_setup.rs) to read your personal connections. Existing connections open the setup or management page. If you have none, the site checks that the [catalog entry](README.md#let-people-add-the-deployment-to-their-own-nyxid) points to this deployment before requesting a hosted confirmation link. An incomplete inventory or unknown credential source stops setup.
+
+Reading connections can provision services. Each action sends one inventory request, at most one catalog lookup and at most one link request. Each request has an eight-second deadline including the response body, with a 20 MiB limit on successful responses. If the link response is lost, the site does not resend the request automatically. Check your existing connections in NyxID first.
 
 ## Link an ORCID iD
 

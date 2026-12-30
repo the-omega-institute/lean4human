@@ -748,6 +748,7 @@ dependencies = [
  "memmap2",
  "meteroid-utoipa",
  "mongodb",
+ "nyxid-api",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -3336,6 +3337,41 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
  "libm",
+]
+
+[[package]]
+name = "nyxid-api"
+version = "0.2.0"
+source = "git+https://github.com/ChronoAIProject/NyxID?rev=d55fc381dc11729aca00881e7f4af6819f121fe8#d55fc381dc11729aca00881e7f4af6819f121fe8"
+dependencies = [
+ "http",
+ "nyxid-client",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "thiserror 2.0.27",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "nyxid-client"
+version = "0.6.0"
+source = "git+https://github.com/ChronoAIProject/NyxID?rev=d55fc381dc11729aca00881e7f4af6819f121fe8#d55fc381dc11729aca00881e7f4af6819f121fe8"
+dependencies = [
+ "base64 0.23.1",
+ "getrandom 0.4.4",
+ "hmac",
+ "http",
+ "jsonwebtoken",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.11.3",
+ "thiserror 2.0.27",
+ "tokio",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -6304,6 +6340,7 @@ version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 
