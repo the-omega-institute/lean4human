@@ -2,6 +2,8 @@
 mod book_template;
 #[path = "transfer.rs"]
 mod transfer;
+#[path = "upgrade.rs"]
+pub(crate) mod upgrade;
 use transfer::{check_transfer, requested_template};
 
 use super::policy;
@@ -172,6 +174,8 @@ struct PullRef {
 struct PullAuthor {
     id: u64,
     login: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -559,7 +563,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary 0d6a9878ab4ff51c0306d45db05187c40458df09be44c568d749bef4a8827033 Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
+    // verus-boundary 03f89c794aec632d645e06a74af9e8acc4f07ed9527c82e4ac96b16724a45826 Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -583,6 +587,23 @@ impl Attempt<'_> {
                 .await?;
             let requested = requested_template(&topic.head_branch);
             let (next_checker, source, erratum) = if let Some(revision) = requested {
+                let portal = transfer::portal_template(&topic.head_branch);
+                if let Some((_, base)) = portal {
+                    topic.check(
+                        &canonical,
+                        self,
+                        identity.pull_request,
+                        &identity.base,
+                        &identity.head,
+                    )?;
+                    if base != identity.base
+                        || !transfer::app_pull(&canonical.user, &topic.head_branch)
+                    {
+                        return Err(INVALID_UPGRADE);
+                    }
+                    upgrade::requester(app, self.registration, base, revision, &identity.head)
+                        .await?;
+                }
                 // The signed maintenance attempt checks the current topic's original target.
                 // The portal also binds the entire proposed engineering overlay to official main.
                 let next = book_template::latest(
@@ -591,8 +612,12 @@ impl Attempt<'_> {
                     &identity.base,
                     &identity.head,
                     revision,
+                    Some(&identity.harness_revision),
                 )
                 .await?;
+                if portal.is_some() && !policy::portal_checker(migration_checker(next)) {
+                    return Err(INVALID_UPGRADE);
+                }
                 (
                     next,
                     Some(MaintenanceSource::BookTemplate(revision.to_owned())),
@@ -653,6 +678,14 @@ impl Attempt<'_> {
                 citation.insert("officialTemplateRevision", revision);
             }
             return Ok((citation, bytes));
+        }
+        if run
+            .head_branch
+            .as_deref()
+            .and_then(transfer::portal_template)
+            .is_some()
+        {
+            return Err(INVALID_UPGRADE);
         }
         let (bytes, parsed) = decode_artifact(bytes, read_proof_entries).await?;
         let (evidence, verdict) = check_archive(self, run, pull, registry, parsed)?;
@@ -753,7 +786,7 @@ impl Attempt<'_> {
         ))
     }
 
-    // verus-boundary de0200b5b451ff9bef69986752093b969171413b196e26df3ad0e6b8988fa8ec Rechecks the current contributor and GitHub write access for recovery and the stored first solution for ordinary updates.
+    // verus-boundary 4173c77064be83e1bbf4ae541dfffa0dd7af6d685e686a8089d3afbb5d95294f Rechecks the current contributor and GitHub write access for recovery and the stored first solution for ordinary updates.
     async fn check_proof_author(
         &self,
         app: &App,
@@ -778,7 +811,32 @@ impl Attempt<'_> {
             .registration
             .repository_owner(access, self.slug, inbox, base, policy_upgrade)
             .await?;
-        if recovery {
+        if let Some((revision, expected_base)) =
+            transfer::portal_template(&current.pull.head.branch)
+        {
+            if !template
+                || base != expected_base
+                || current.pull.head.repo.id != self.repository
+                || !transfer::app_pull(&current.user, &current.pull.head.branch)
+            {
+                return Err(INVALID_UPGRADE);
+            }
+            let requester =
+                upgrade::requester(app, self.registration, base, revision, &evidence.head).await?;
+            let owner = owner.as_deref().ok_or("accepted_solution_required")?;
+            if !requester.can_update(access, self.slug, owner).await? {
+                return Err("proof_author_or_write_access_required");
+            }
+            // The receipt already authenticated all three immutable trees. Only
+            // the official branch tip can have moved while waiting for the merge.
+            let pin = access
+                .official_template()
+                .await
+                .map_err(|_| "topic_workflow_unavailable")?;
+            if pin.commit_sha != revision {
+                return Err("official_template_revision_changed");
+            }
+        } else if recovery {
             if !current.user.has_write_access(access, self.slug).await? {
                 return Err("proof_author_or_write_access_required");
             }
@@ -1120,7 +1178,7 @@ impl Attempt<'_> {
         Ok(merge)
     }
 
-    // verus-boundary 2cf80432552d1d88bbabb64aacafd4fbe3b59e831bff235aaf71f8cc3078101d Decodes archived PR, attempt and workflow bindings for recovery_maintenance and recovery_repository before merge preflight.
+    // verus-boundary 7d2c1be9ca40ec3b5276994caf9a6c688934df8ac3c5e37d8ee6322c15763fcc Decodes archived PR, attempt and workflow bindings for recovery_maintenance and recovery_repository before merge preflight.
     pub(super) fn merge_evidence(&self, citation: &Document) -> Verification<MergeEvidence> {
         let topic: TopicProof = mongodb::bson::deserialize_from_document(
             citation
@@ -1148,6 +1206,16 @@ impl Attempt<'_> {
         if !sha(&base) {
             return Err("invalid_topic_binding");
         }
+        if transfer::portal_template(&topic.head_branch).is_some() {
+            portal_upgrade(citation, &topic, self.repository, &base)
+                .map_err(|_| INVALID_UPGRADE)?;
+        } else if citation.contains_key("officialTemplateRevision")
+            && (requested_template(&topic.head_branch).is_none()
+                || requested_template(&topic.head_branch)
+                    != citation.get_str("officialTemplateRevision").ok())
+        {
+            return Err(INVALID_UPGRADE);
+        }
         let recovery = citation
             .get_document("receiptEvidence")
             .is_ok_and(|evidence| evidence.contains_key("recoveryPublisherRevision"));
@@ -1168,7 +1236,7 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary 11e93e34f70e2dae6211766d78dae44d7119998f13f6dd83412a31d40a504202 Checks the GitHub candidate and head commits, recovery tree, protected base, pull and contributor permission.
+    // verus-boundary 88467314a65a528eadf85ca1f314130ddcc9313e92abc8ed72dabcc42e851a0a Checks the GitHub candidate and head commits, recovery tree, protected base, pull and contributor permission.
     pub(super) async fn current_merge_candidate(
         &self,
         app: &App,
@@ -1196,6 +1264,7 @@ impl Attempt<'_> {
             json::<Value>(access.request(Method::GET, &format!("{prefix}/git/commits/{head}"))),
         )?;
         check_candidate(&candidate, &head_commit, base, head, merge)?;
+        check_portal_commit(pull, &head_commit, base, self.repository)?;
         if *recovery && !recovery_head(&head_commit["parents"], &head_commit["tree"], base) {
             return Err("merge_candidate_mismatch");
         }
@@ -1238,7 +1307,7 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary 263ea9f7bec3300d22ab63c304ffc6f789195aed88e0c5f0cce84b897ee9e934 Reads GitHub merge and ancestry records and verifies the landed tree against the head and the recovery pin when applicable.
+    // verus-boundary 72df60e6bdd7a5b7500bcf2e5ea84d726608fae10cf22a42cf6d6694d6c8f855 Reads GitHub merge and ancestry records and verifies the landed tree against the head and the recovery pin when applicable.
     pub(super) async fn landed_merge(
         &self,
         access: &ProofAccess<'_>,
@@ -1287,6 +1356,7 @@ impl Attempt<'_> {
             protected_main(access, self.slug, self.repository),
         )?;
         check_candidate(&commit, &head, &evidence.base, &evidence.head, landed)?;
+        check_portal_commit(canonical, &head, &evidence.base, self.repository)?;
         if evidence.recovery && !recovery_head(&head["parents"], &head["tree"], &evidence.base) {
             return Err("merge_candidate_mismatch");
         }
@@ -2348,6 +2418,27 @@ impl CanonicalPull {
             None => Err("merge_candidate_pending"),
         }
     }
+}
+
+// verus-boundary e8fb770ed46005743c7fee97fad05c1e174cacdfb5a286b8a205177897ada5a8 Projects the canonical GitHub pull and authenticated head's parents into portal_commit before and after merge.
+fn check_portal_commit(
+    canonical: &CanonicalPull,
+    commit: &Value,
+    base: &str,
+    repository: u64,
+) -> Verification<()> {
+    let pull = &canonical.pull;
+    let Some((_, expected_base)) = transfer::portal_template(&pull.head.branch) else {
+        return Ok(());
+    };
+    policy::portal_commit(
+        transfer::app_pull(&canonical.user, &pull.head.branch),
+        pull.head.repo.id == repository && pull.base.repo.id == repository,
+        expected_base == base && pull.base.sha == base,
+        matches!(commit["parents"].as_array().map(Vec::as_slice), Some([parent]) if parent["sha"] == base),
+    )
+    .then_some(())
+    .ok_or(INVALID_UPGRADE)
 }
 
 // verus-boundary 90d6524cef5489c2205cdc1d9835d0b93dd8c70605cd8131fb405dcbc35d0eff Converts GitHub commit and parent JSON into checked_tree's merge-identity facts.
@@ -3503,6 +3594,50 @@ fn check_upgrade_paths(
     Ok(())
 }
 
+// verus-boundary 27eee841976ec619e2635ef3337df80f28c18dd2c3c851315c6bc2864f5ac093 Projects the verified BSON receipt, official ref and registered checker pins into portal_history.
+fn portal_upgrade(
+    citation: &Document,
+    topic: &TopicProof,
+    repository: u64,
+    base: &str,
+) -> Verification<()> {
+    let evidence = citation
+        .get_document("receiptEvidence")
+        .map_err(|_| OWNER_UNVERIFIED)?;
+    let checker = evidence
+        .get_str("checkerRevision")
+        .map_err(|_| OWNER_UNVERIFIED)?;
+    let next = evidence
+        .get_str("nextCheckerRevision")
+        .ok()
+        .and_then(paper_policy)
+        .ok_or(OWNER_UNVERIFIED)?;
+    let revision = citation
+        .get_str("officialTemplateRevision")
+        .map_err(|_| OWNER_UNVERIFIED)?;
+    policy::portal_history(
+        paper_policy(checker).is_some(),
+        migration_checker(next.checker),
+        topic.head_repository == repository.to_string()
+            && topic.base_sha.as_deref() == Some(base)
+            && citation
+                .get_document("author")
+                .and_then(|a| a.get_str("githubId"))
+                .ok()
+                == Some(&topic.author_id)
+            && evidence.get_str("workflowKind").ok() == Some(TOPIC_SOURCE)
+            && evidence.get_str("workflowRevision").ok() == Some(base),
+        transfer::portal_template(&topic.head_branch) == Some((revision, base))
+            && evidence.get_str("bookTemplateRevision").ok() == Some(revision),
+        citation.get_str("verdict").ok() == Some(POLICY_UPGRADE)
+            && !topic.paper_only
+            && !citation.contains_key("titleErratum")
+            && !evidence.contains_key("recoveryPublisherRevision"),
+    )
+    .then_some(())
+    .ok_or(OWNER_UNVERIFIED)
+}
+
 // verus-boundary fd8444a86dd0e6b837fc8906bb52dd69baa3f0768ff4905ac990c9997c8359a7 Normalizes stored publisher and checker revisions for recovery_history, managed_template_receipt and migration.
 fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification<&'static str> {
     let checker = evidence
@@ -3913,6 +4048,107 @@ mod tests;
 #[cfg(test)]
 mod availability_tests {
     use super::*;
+    fn portal_receipt(attempt: &Attempt<'_>, run: &Run) -> Document {
+        use crate::provisioning::{SIX_HOUR_PROOF_CHECKER, SOLUTION_PAPER_CHECKER};
+        let revision = "a".repeat(40);
+        let base = &attempt.registration.baseline_sha;
+        doc! {
+                "verdict": POLICY_UPGRADE,
+                "proofSha": &run.head_sha,
+                "runId": attempt.run.to_string(),
+                "runAttempt": attempt.attempt,
+                "pullRequestNumber": "9",
+                "author": {"githubId": "363727369"},
+                "officialTemplateRevision": &revision,
+                "receiptEvidence": {
+                    "workflowRevision": base,
+                    "workflowKind": TOPIC_SOURCE,
+                    "checkerRevision": SIX_HOUR_PROOF_CHECKER,
+                    "nextCheckerRevision": SOLUTION_PAPER_CHECKER,
+                    "bookTemplateRevision": &revision,
+                },
+                "topicProof": {
+                    "baseSha": base, "pullId": "12", "authorId": "363727369",
+                    "headRepository": attempt.repository.to_string(),
+                    "headBranch": format!("chore/template-{revision}-portal-{base}"),
+                },
+        }
+    }
+
+    #[test]
+    fn portal_template_merge_evidence_rejects_unbound_revisions_and_mixed_authority() {
+        use crate::provisioning::SIX_HOUR_PROOF_CHECKER;
+        with_attempt(|attempt, run, _| {
+            let revision = "a".repeat(40);
+            let citation = portal_receipt(attempt, run);
+            assert!(attempt.merge_evidence(&citation).is_ok());
+            for (section, field, value) in [
+                ("", "officialTemplateRevision", "b".repeat(40)),
+                ("", "verdict", "proved".to_owned()),
+                ("author", "githubId", "42".to_owned()),
+                ("topicProof", "headRepository", "42".to_owned()),
+                ("topicProof", "baseSha", "c".repeat(40)),
+                (
+                    "topicProof",
+                    "headBranch",
+                    format!("chore/template-{revision}-portal-{}", "c".repeat(40)),
+                ),
+                ("receiptEvidence", "bookTemplateRevision", "d".repeat(40)),
+                ("receiptEvidence", "checkerRevision", "e".repeat(40)),
+                (
+                    "receiptEvidence",
+                    "nextCheckerRevision",
+                    SIX_HOUR_PROOF_CHECKER.to_owned(),
+                ),
+                (
+                    "receiptEvidence",
+                    "recoveryPublisherRevision",
+                    "d".repeat(40),
+                ),
+            ] {
+                let mut bad = citation.clone();
+                let row = if section.is_empty() {
+                    &mut bad
+                } else {
+                    bad.get_document_mut(section).unwrap()
+                };
+                row.insert(field, value);
+                assert!(attempt.merge_evidence(&bad).is_err(), "{section}.{field}");
+            }
+            let mut missing = citation;
+            missing.remove("officialTemplateRevision");
+            assert!(attempt.merge_evidence(&missing).is_err());
+        });
+    }
+
+    #[test]
+    fn portal_template_requires_a_single_parent_at_the_exact_base() {
+        with_attempt(|attempt, run, _| {
+            let base = &attempt.registration.baseline_sha;
+            let head = &run.head_sha;
+            let pull = json!({
+                "id":12, "number":9,
+                "base":{"ref":"main","repo":{"id":attempt.repository},"sha":base},
+                "head":{"ref":transfer::portal_branch(&"a".repeat(40), base), "repo":{"id":attempt.repository},"sha":head},
+                "user":{"id":363727369, "type":"Bot", "login":"lean4human[bot]"},
+            });
+            let canonical = serde_json::from_value(pull).unwrap();
+            let commit = |parents: Value| {
+                check_portal_commit(
+                    &canonical,
+                    &json!({"parents":parents}),
+                    base,
+                    attempt.repository,
+                )
+            };
+            assert_eq!(commit(json!([{"sha":base}])), Ok(()));
+            assert_eq!(commit(json!([{"sha":head}])), Err(INVALID_UPGRADE));
+            assert_eq!(
+                commit(json!([{"sha":base},{"sha":head}])),
+                Err(INVALID_UPGRADE)
+            );
+        });
+    }
 
     fn with_attempt(test: impl FnOnce(&Attempt<'_>, &Run, &Value)) {
         let fixture: Value = serde_json::from_str(include_str!(

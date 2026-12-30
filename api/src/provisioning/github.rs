@@ -41,8 +41,8 @@ pub(crate) fn repository_owner() -> &'static str {
 pub(super) const TEMPLATE: &str = "the-omega-institute/lean4human-prover-template";
 const STAGING_TEMPLATE: &str = "the-omega-institute/lean4human-prover-template-staging";
 
-// verus-boundary 48bc042cf95c36c48e281048ba3ebfeb6824e599cb05e5cfc4795d5a36ca95cc Maps the configured GitHub organization to its canonical template repository and numeric ID.
-fn template_source(owner: &str) -> (&'static str, u64) {
+// verus-boundary bf3aba093e7894dc5999fe1763b7d0b1a625ebfd641f89313586c369652a916d Maps the configured GitHub organization to its canonical template repository and numeric ID.
+pub(crate) fn template_source(owner: &str) -> (&'static str, u64) {
     if owner.eq_ignore_ascii_case("lean4human-staging") {
         (STAGING_TEMPLATE, 1_494_331_159)
     } else {

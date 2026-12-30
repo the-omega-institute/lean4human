@@ -264,7 +264,7 @@ async fn complete(app: &App, key: &Document, id: &str, response: Response) -> Re
     Response::from_parts(parts, Body::from(body))
 }
 
-// verus-boundary d7f8cc353708be2cb580fbf3bc676705ad60ca6aa715e0f5481387c226211f20 Strips the server-only handle from incoming headers, decodes the inline HTTP envelope, scopes its authenticated MongoDB write and returns the business response.
+// verus-boundary d37f3d1914aa6b785ebefefaf2bfe20f5f1febcb7d3102eb47476792aeaee5c5 Strips the server-only handle from incoming headers, decodes the inline HTTP envelope, scopes its authenticated MongoDB write and returns the business response.
 pub(super) async fn submission(State(app): State<App>, mut req: Request, next: Next) -> Response {
     req.headers_mut().remove(REQUEST_CONTEXT);
     let method = req.method().clone();
@@ -292,6 +292,7 @@ pub(super) async fn submission(State(app): State<App>, mut req: Request, next: N
         "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/merge"
             | "/api/v1/admin/problems/{problemId}/accepted-solution/reconcile"
             | proofs::recheck::PATH
+            | proofs::upgrade::PATH
     );
     let area = format!("{method} {template}");
     let machine = auth::proxy_request(req.headers());
