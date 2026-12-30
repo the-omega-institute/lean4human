@@ -52,6 +52,14 @@ export function expectedSubjectHeader(subject: string) {
   return { 'X-Chrono-Expected-Subject': encodeURIComponent(subject) }
 }
 
+class AccountResponseError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
 export async function readAccountSample<T>(path: string, schema: z.ZodType<T>, subject: string, signal: AbortSignal, request: typeof fetch = fetch) {
   const response = await request(path, {
     credentials: 'same-origin', cache: 'no-store', signal,
@@ -59,7 +67,7 @@ export async function readAccountSample<T>(path: string, schema: z.ZodType<T>, s
   })
   if (!response.ok) {
     const errors: Record<number, string> = { 401: 'signedOut', 403: 'denied', 409: 'accountChanged' }
-    throw new Error(errors[response.status] ?? 'unavailable')
+    throw new AccountResponseError(response.status, errors[response.status] ?? 'unavailable')
   }
   const data = schema.parse(await response.json())
   if (data && typeof data === 'object' && 'subject' in data && data.subject !== subject) throw new Error('accountChanged')
@@ -211,13 +219,25 @@ export async function readPaperPreferences(
   return value
 }
 
-export async function researchNameCandidate(subject: string, signal: AbortSignal, request: typeof fetch = fetch) {
-  const { authorName } = await readPaperPreferences(subject, signal, request)
-  if (authorName) return authorName
+export async function researchBylineCandidate(
+  subject: string, signal: AbortSignal, request: typeof fetch = fetch,
+): Promise<ResearchByline> {
+  const { authorName, orcid } = await readPaperPreferences(subject, signal, request)
+  // An unavailable fallback must not discard the other field. Identity errors still stop prefill.
+  const unavailable = (error: unknown) => {
+    if (error instanceof TypeError || (error instanceof AccountResponseError && error.status >= 500)) return null
+    throw error
+  }
   // The binding API exposes a verified login and numeric ID. Never infer a name from the session.
-  const { identity } = await requestGitHubAccount('status', subject, { signal, request })
+  const [github, binding] = await Promise.all([
+    authorName ? null : requestGitHubAccount('status', subject, { signal, request }).catch(unavailable),
+    orcid ? null : readOrcidAccount(subject, signal, request).catch(unavailable),
+  ])
   signal.throwIfAborted()
-  return identity?.login ?? ''
+  return {
+    name: authorName || github?.identity?.login || '',
+    orcid: orcid ?? bylineOrcid(binding?.orcid ?? '') ?? '',
+  }
 }
 
 export async function savePaperPreferences(
@@ -321,7 +341,7 @@ export async function requestGitHubAccount(
     if (response.status === 401 && (await response.json()).error === 'reauthentication_required') {
       throw new Error('reauthentication_required')
     }
-    throw new Error('The GitHub account API returned HTTP ' + response.status + '.')
+    throw new AccountResponseError(response.status, 'The GitHub account API returned HTTP ' + response.status + '.')
   }
   if (action === 'unlink' || action === 'stop') {
     if (response.status !== 204) throw new Error('GitHub account change was not confirmed.')
