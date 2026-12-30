@@ -201,7 +201,7 @@ impl Mock {
                 self.draft = serde_json::from_slice(b).unwrap();
                 let meta = &self.draft["metadata"];
                 assert_eq!(
-                    meta["creators"][1]["person_or_org"]["type"],
+                    meta["creators"].as_array().unwrap().last().unwrap()["person_or_org"]["type"],
                     "organizational"
                 );
                 assert_eq!(meta["rights"][0]["id"], "cc-by-4.0");
@@ -533,6 +533,68 @@ fn crash_before_intent_or_after_send_does_not_resend() {
         }
     }
 }
+#[test]
+fn unsegmented_deposit_checks_the_normalized_registry_name_and_recovers_once() {
+    for name in ["paper-author", "星河", "Zhao Ling", "de la Cruz"] {
+        let mut w = work(1);
+        w["authors"][0]["name"] = json!(name);
+        w["creators"][0]["person_or_org"] = json!({"type":"personal","family_name":name});
+        let key = operation_key(&w).unwrap();
+        let expected = metadata::preview(&w, &key).unwrap();
+        let person = &expected["metadata"]["creators"][0]["person_or_org"];
+        assert_eq!(person, &w["creators"][0]["person_or_org"]);
+        assert_eq!(expected, metadata::draft(&w, &key).unwrap());
+        let mut h = Mock {
+            timeout: 5,
+            hide: true,
+            ..Default::default()
+        };
+        let mut l = Memory::default();
+        assert!(attempt(&w, &mut l, &mut h).is_err());
+        assert_eq!(h.writes, 5);
+        h.hide = false;
+        h.draft["metadata"]["creators"][0]["person_or_org"]["name"] = json!(name);
+        assert_eq!(attempt(&w, &mut l, &mut h).unwrap(), "10.5281/zenodo.42");
+        assert_eq!(h.writes, 5);
+        h.draft["metadata"]["creators"][0]["person_or_org"]["name"] = json!(format!("{name}, "));
+        assert!(metadata::verify(&h.draft, &expected, &w, 42, true).is_err());
+    }
+}
+
+#[test]
+fn same_display_name_binds_each_identifier_to_its_position() {
+    let mut w = work(1);
+    for (i, id) in ["0000-0002-1825-0097", "0000-0001-5109-3700"]
+        .iter()
+        .enumerate()
+    {
+        if i == 1 {
+            w["authors"].as_array_mut().unwrap().insert(1, Value::Null);
+            w["creators"].as_array_mut().unwrap().insert(1, Value::Null);
+        }
+        w["authors"][i] = json!({"name":"星河","orcid":id});
+        w["creators"][i] = json!({"person_or_org":{"type":"personal","family_name":"星河",
+            "identifiers":[{"scheme":"orcid","identifier":id}]}});
+    }
+    let expected = metadata::draft(&w, &operation_key(&w).unwrap()).unwrap();
+    let mut h = Mock::default();
+    attempt(&w, &mut Memory::default(), &mut h).unwrap();
+    let mut saved = h.draft;
+    metadata::verify(&saved, &expected, &w, 42, true).unwrap();
+    saved["metadata"]["creators"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    assert!(metadata::verify(&saved, &expected, &w, 42, true).is_err());
+    for id in ["0000-0002-1825-0097", "0000-0002-1825-0098"] {
+        w["authors"][1]["orcid"] = json!(id);
+        w["creators"][1]["person_or_org"]["identifiers"][0]["identifier"] = json!(id);
+        let mut blocked = Mock::default();
+        assert!(attempt(&w, &mut Memory::default(), &mut blocked).is_err());
+        assert_eq!(blocked.writes, 0);
+    }
+}
+
 #[test]
 fn orcid_preserved_and_registry_response_must_be_well_formed() {
     let mut w = work(1);

@@ -157,7 +157,7 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
         permissions::OrganizationPermissions, permissions::ActionPermissions, permissions::Edit, permissions::ClaimOptions, permissions::ServiceAccountGrant, permissions::ServiceAccountGrantUpdate)),
     servers((url = "/")))]
 struct Catalog;
-// verus-boundary f1c3c99cc7a095ade8e817b171d1ebeeb0e67a8e5592132c5fe72f8d224179d8 Combines deployed routes, component schemas and the registered community write policy in the service discovery document.
+// verus-boundary 4d5c130cfde0c1b0112baeeb6ef33d7a418efc20d3019e740b401ccb9bec5a2f Combines deployed routes, component schemas, archive capability and the registered community write policy in the service discovery document.
 pub fn document(config: &AppConfig) -> Value {
     let mut spec = serde_json::to_value(
         Catalog::openapi()
@@ -169,6 +169,7 @@ pub fn document(config: &AppConfig) -> Value {
     .unwrap();
     spec["info"] = json!({"title":config.name,"version":"1.0.0",
         "description":"Agents include agentDisclosure in each community write. Each participating agent supplies its tool, confirmed runtime model and short role."});
+    spec["x-lean4human-zenodo-unsegmented-name"] = json!(true);
     let discussions: Value =
         serde_json::from_str(include_str!("discussion-openapi.json")).expect("discussion catalog");
     for k in ["securitySchemes", "responses"] {

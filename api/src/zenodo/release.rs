@@ -17,11 +17,20 @@ pub(crate) async fn legacy_lookup(app: &App, repo: u64, commit: &str) -> Result<
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Person {
-    given: String,
+    #[serde(default, deserialize_with = "given_name")]
+    given: Option<String>,
     family: String,
     orcid: Option<String>,
     affiliation: Option<String>,
     contribution: String,
+}
+
+// Missing is intentional. A present null is a malformed declaration.
+// verus-boundary 41d43a38f3f02b556006d09da0a79a42f9b70601d7f97e6eeacf8efc71a0c240 Invoke Serde's string deserializer only for a present given name.
+fn given_name<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,7 +56,7 @@ pub(crate) fn source_key(work: &Value) -> String {
     )
 }
 
-// verus-boundary 70e155c28ffa36cf946fc317fc0e4ae71d42ec740d434e77a8c4ac33b977c19a Parse the single explicit joint publication instruction in the verified Git blob without interpreting TeX or trusting it for routing.
+// verus-boundary e6bf990127a6b59d8545b3d1aa237df5709b09ba4f484bf1b5763275ff6c102f Parse the single explicit joint publication instruction in the verified Git blob without interpreting TeX or trusting it for routing.
 pub(super) fn byline(work: &mut Value, tex: &[u8]) -> Result<bool> {
     let text = std::str::from_utf8(tex).map_err(|_| INVALID)?;
     let mut lines = text.lines().filter_map(|s| s.strip_prefix(MARKER));
@@ -72,10 +81,15 @@ pub(super) fn byline(work: &mut Value, tex: &[u8]) -> Result<bool> {
     let mut credits = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for p in note.authors {
-        let mut author = json!({"name":format!("{} {}",p.given,p.family)});
-        let mut creator = json!({"person_or_org":{"type":"personal","given_name":p.given,"family_name":p.family}});
+        let mut person = json!({"type":"personal","family_name":p.family});
+        if let Some(given) = p.given {
+            person["given_name"] = Value::String(given);
+        }
+        let (display, _) = rdm::metadata::personal_names(&person).map_err(|_| INVALID)?;
+        let mut author = json!({"name":display});
+        let mut creator = json!({"person_or_org":person});
         if let Some(id) = p.orcid {
-            if crate::papers::orcid(&id).as_ref() != Some(&id) || !seen.insert(id.clone()) {
+            if !rdm::metadata::unique_orcid(&mut seen, &id) {
                 return Err(INVALID);
             }
             author["orcid"] = json!(id);

@@ -163,7 +163,7 @@ const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const LATER: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const TEX: &[u8] = br#"\documentclass{article}
 \begin{document}Proof.\end{document}
-% Lean4Human-Zenodo-v1 {"title":"Offline proof","abstract":"Synthetic exercise","authors":[{"given":"Alice","family":"Example","affiliation":"Example University","contribution":"Proof"},{"given":"Sam","family":"Test","orcid":"0000-0002-1825-0097","contribution":"Writing"}],"project_contribution":"Research","ai_use":"Agent used to draft and test"}
+% Lean4Human-Zenodo-v1 {"title":"Offline proof","abstract":"Synthetic exercise","authors":[{"given":"Alice","family":"Example","affiliation":"Example University","contribution":"Proof"},{"family":"sam-test","orcid":"0000-0002-1825-0097","contribution":"Writing"}],"project_contribution":"Research","ai_use":"Agent used to draft and test"}
 "#;
 const REPO: &str = "lean4human/L4H-20261201-235959-CDEF-AddZero";
 const TARGET: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
@@ -1616,7 +1616,7 @@ async fn deliver_fixture(early: Option<bool>, publish: bool, mode: Delivery) {
                     "title":"Offline proof","version":1,"publishedOn":"2026-12-25T12:15:00Z",
                     "authors":[
                         {"name":"Alice Example","kind":"personal","affiliation":"Example University"},
-                        {"name":"Sam Test","kind":"personal","orcid":"0000-0002-1825-0097"},
+                        {"name":"sam-test","kind":"personal","orcid":"0000-0002-1825-0097"},
                         {"name":"The Omega Institute","kind":"organization","affiliation":"A project of ChronoAI Pte. Ltd., Singapore"}
                     ]
                 });
@@ -1836,12 +1836,12 @@ fn same_material(data: &Arc<Mutex<Fixture>>) -> Value {
         "license":"CC-BY-4.0","authorize_publication":true,"authorize_zenodo":true,
         "pdf":{"sha256":hash(&f.pdf),"bytes":f.pdf.len()},"source":{"sha256":hash(&f.source),"bytes":f.source.len()},
         "authors":[{"name":"Alice Example","affiliation":"Example University"},
-            {"name":"Sam Test","orcid":"0000-0002-1825-0097"},{"name":"The Omega Institute","affiliation":affiliation}],
+            {"name":"sam-test","orcid":"0000-0002-1825-0097"},{"name":"The Omega Institute","affiliation":affiliation}],
         "authorship":{"track":"joint","authors_approved":true,"ai_use":"Agent used to draft and test",
             "corresponding_author":0,"contributions":["Proof","Writing","Research"]},
         "creators":[{"person_or_org":{"type":"personal","family_name":"Example","given_name":"Alice"},
             "affiliations":[{"name":"Example University"}]},
-            {"person_or_org":{"type":"personal","family_name":"Test","given_name":"Sam",
+            {"person_or_org":{"type":"personal","family_name":"sam-test",
                 "identifiers":[{"scheme":"orcid","identifier":"0000-0002-1825-0097"}]}},
             {"person_or_org":{"type":"organizational","name":"The Omega Institute"},"affiliations":[{"name":affiliation}]}]
     }})
@@ -1891,7 +1891,8 @@ async fn assert_conflicting_submission_preserves_review(
     let selector = doc! {"_id":active.get_str("edition").unwrap()};
     let before = original.find_one(selector.clone()).await.unwrap().unwrap();
     let mut conflict = same_material(data);
-    conflict["work"]["title"] = json!("Different paper with the same release coordinates");
+    conflict["work"]["authors"][1]["name"] = json!("changed-name");
+    conflict["work"]["creators"][1]["person_or_org"]["family_name"] = json!("changed-name");
     let saved = expect(
         app,
         Method::POST,
@@ -1927,6 +1928,20 @@ async fn approve_single_review(app: &App, mode: &Delivery) -> (HeaderMap, String
     let url = format!("{inbox}/{}", list["items"][0]["id"].as_str().unwrap());
     let detail = expect(app, Method::GET, &url, &admin, Value::Null, 200).await;
     assert_eq!(detail["status"], "pending");
+    assert_eq!(detail["work"]["authors"][0]["name"], "Alice Example");
+    assert_eq!(detail["work"]["authors"][1]["name"], "sam-test");
+    assert_eq!(detail["work"]["authors"][2]["name"], "The Omega Institute");
+    assert_eq!(
+        detail["work"]["creators"][1]["person_or_org"],
+        json!({
+            "type":"personal","family_name":"sam-test",
+            "identifiers":[{"scheme":"orcid","identifier":"0000-0002-1825-0097"}]
+        })
+    );
+    assert_eq!(
+        detail["work"]["authorship"]["contributions"],
+        json!(["Proof", "Writing", "Research"])
+    );
     let revision = if *mode == Delivery::GithubFirst {
         assert_eq!(detail["history"][0]["action"], "resubmit");
         2
