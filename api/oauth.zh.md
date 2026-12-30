@@ -83,7 +83,9 @@ NyxID 换发时不返回新 ID 令牌。API 将 [UserInfo](https://github.com/Ch
 
 打开**讨论区**并选择自己所属的组织。API 向 `/oauth/userinfo` 核对访问令牌的主体，再向 NyxID 读取当前组织列表或角色。若短登录缺少可用的授权，请重新登录以打开组织讨论区。NyxID 无法核验角色时，依赖该角色的操作暂停。[讨论区权限](README.zh.md#讨论空间)
 
-你在账户页点击「添加到我的 NyxID」时，API 也使用这份授权核对个人连接，并按需申请托管确认链接。[服务目录登记](README.zh.md#为个人用户开放添加入口)
+你在账户页点击「添加到我的 NyxID」时，主站通过 [NyxID 管理库](src/auth/service_setup.rs) 读取你的个人连接。已有连接会打开配置或管理页。没有个人连接时，主站先核实[目录条目](README.zh.md#为个人用户开放添加入口)指向当前部署，再申请托管确认链接。连接清单不完整或来源不明时，主站停止开通。
+
+读取连接可能触发开通。主站对每次操作只发送一次连接查询、至多一次目录查询和一次链接申请。每个请求含响应读取最多 8 秒，成功响应最多 20 MiB。若确认链接的响应丢失，主站不会自动重发申请。请先在 NyxID 核对现有连接。
 
 ## 绑定 ORCID
 
@@ -105,13 +107,13 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 - 题页匿名调用 `GET /api/v1/problems/{problemId}/solution-paper?linksOnly=true&view=public`，只读 MongoDB。返回下列文件信息。核实本版归档后可另有 `doi`、`conceptDoi` 和 `recordOrigin`。同版公开书目匹配时，`bibliography` 提供 `title`、`publishedOn`、`version` 和按原序排列的 `authors`。每位作者有 `name` 和 `kind`（`personal` 或 `organization`），有据时附 `affiliation` 和 `orcid`。没有书目仍可读已核验文件。
 - `GET /api/v1/problems` 中的 `solutionPaper` 摘要表示有同版解答论文，可同时含本版 `doi` 与 `recordOrigin`。列表和题页均使用同站、同版本归档回执。生产与预发布共用读取逻辑，测试 DOI 标明 Zenodo Sandbox，直达相应记录。用 `solutionPaper=available` 或 `solutionPaper=doi` 筛选，默认涵盖全部状态，显式条件仍生效。DOI 筛选遇到归档查询故障返回 503。
 - 同一单题接口的 `linksOnly=true` 单独使用时仅返回文件信息。`view=public` 在新版优先，旧服务忽略 `view` 时仍只查本地。响应包含 `repository`、`commit`、`tag`、`targetDigest`、`manifestSha256`、`pdfSha256`、`sourceSha256`、`pdfUrl` 和 `sourceUrl`。两个地址直达同一 GitHub Release 的 PDF 和 ZIP。缺少匹配版本时返回 404。
-- 省略 `view` 和 `linksOnly` 时，接口还会查询已核验的 DOI。[归档技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/d87ff14dd11cb4950b15257c372a7329928e4abd/skills/lean4human-paper-archive/SKILL.md)直接从 GitHub 核对清单、原件和合入稿。本站不提供解答论文的 PDF 或 ZIP 下载路由。
+- 省略 `view` 和 `linksOnly` 时，接口还会查询已核验的 DOI。[归档技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/b65b680e67c51164f7fccdbcc3d558b180591645/skills/lean4human-paper-archive/SKILL.md)直接从 GitHub 核对清单、原件和合入稿。本站不提供解答论文的 PDF 或 ZIP 下载路由。
 
 如需刷新单题，当前组织管理员使用本人的 NyxID 连接，携带签名代理断言和 `account:read` 委托。向 `POST /api/v1/admin/problems/{problemId}/solution-paper/refresh` 发送 JSON，顶层仅传必需的 [agentDisclosure](../docs/PRD-agent-disclosure.zh.md)。服务端自行确定题仓和版本。保存成功后返回 200 和链接元数据。题目变更或已有更新版本时可能返回 409，先回读当前版本再决定是否重试。上游服务不可用时返回 503。刷新不触发投稿，也不批量更新其他题。
 
 签名回调处理公开稿件时，先按清单核实 PDF 和 ZIP。接收端边读边算 SHA-256 和 MD5，用匿名临时文件检查页树和源码，再向本站绑定的 chrono-cdn 以只创建方式写入 `solution-papers/<sha256>.pdf` 和 `.zip`。冷启动时重新核对 GitHub 版本与清单，命中对象则回读并核验，内容冲突时停止。两份原件核验成功后记录 `solution_files_ready`，该事件不代表已取得 DOI。
 
-发布前复核授权。服务匿名读取同站 CDN 对象（`archive_source`），以定长请求向 Zenodo 传输（`archive_upload`），每次最多读取 8 KiB，在发出最后一块前核对长度、文件结尾和 SHA-256。若写入超时或收到 504，保留原操作标识，按账本回读原草稿或记录。恢复服务版本时也保留账本和已确认的对象，禁止重放结果不明的写入。
+首次归档和修订均先复核授权，再匿名读取同站 CDN 的 `paper.pdf`（`archive_source`），以定长请求传至 Zenodo（`archive_upload`）。每次最多读取 8 KiB，在发出最后一块前核对长度、文件结尾和 SHA-256。发布前回读草稿，确认只有这一份完整文件，并比对获批 PDF 的原件。GitHub Release 的清单和源码包仍用于本版审核与恢复。
 
 ## 平台向 Zenodo 直发联署稿
 
@@ -119,9 +121,13 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 
 在原题仓提交含证明与 `paper/note.tex` 的 GitHub PR。选题技能可选。补稿沿用原仓权限。只交文件时，发出 PR 就可离开。纯 GitHub 归档还需在同一个 PR 留下本版明确委托，无需注册本站、调用 NyxID、登录 Zenodo 或等待回调。
 
-联署稿在 TeX 末行写一行 `% Lean4Human-Zenodo-v1 ` 和一个 JSON 对象。字段为 `title`、`abstract`、按序的个人 `authors`、`project_contribution` 和 `ai_use`。个人写 `given`、`family`、`contribution`，可选 `orcid` 和 `affiliation`。姓名和 iD 为自报信息。这条声明提出[联署归档申请](../docs/solution-paper-authorship.zh.md)。个人稿和只交文件的稿件省略声明。
+联署稿在 TeX 末行写一行 `% Lean4Human-Zenodo-v1 ` 和一个 JSON 对象。字段为 `title`、`abstract`、按序的个人 `authors`、`project_contribution` 和 `ai_use`。分段姓名沿用 `given` 和 `family`。每人写 `contribution`，可选填本人的 `orcid` 和 `affiliation`。姓名和 iD 为自报信息。这条声明提出[联署归档申请](../docs/solution-paper-authorship.zh.md)。个人稿和只交文件的稿件省略声明。
 
-**GitHub 委托。** 原 PR 投稿人取得全体作者对本版定稿、责任、公开字段、CC BY 4.0 和上传的有效许可后，在原 PR 单独评论一行 `/lean4human authorize-doi <PR head SHA> <私存依据 SHA-256>`。技能可用原投稿人身份在已授权范围内完成这一步，无需本人再操作。使用小写十六进制，可附标准工作事件。改稿后重新核对依据。保留原评论，编辑过的授权无效，互相矛盾的摘要会暂停归档。核对时读取原 PR 评论，最多十页各 100 条，超出范围时暂停。本人可在原 PR 单独评论 `/lean4human withdraw-doi`。平台在读取审核详情、审批与每次外发前核对原渠道，观测到撤回即持久停止，公开题页显示本版状态。已交给外部的操作只核对，已发表的工作通过题页联系入口处理更正。请勿在题仓或 DOI 元数据放入私人证件、签字或授权原文。
+**保留完整署名。** 同一站点的 `/api/openapi.json` 和 `/api/nyxid/openapi.json` 顶层以 `"x-lean4human-zenodo-unsegmented-name": true` 声明此能力。经作者确认的单名、登录名、笔名或不可拆分的完整姓名（包括空格和原语序）原样放进 `family`，省略 `given`。例如 `{"family":"星河","contribution":"证明"}`。账号送审按相同次序传 `work.authors[i].name` 和对应的 `work.creators[i].person_or_org`，例如 `{"type":"personal","family_name":"星河"}`，省略 `given_name`。省略处不能传空串或 null。两种表示可以同稿使用。未声明能力时仍可提交已确认的分段姓名。缺少无损表示时保留归档待办，说明缺口，只在已有授权允许时先交文件。不得猜拆、重复填名或改成机构。格式支持不替代定稿同意、权利核验和逐版审核。
+
+账号归档时，只有核实每位作者的授权覆盖本版和相应用途后，才可将 `work.authorship.authors_approved` 设为真。已明确委托自动发表且渠道允许时，无需作者逐版读稿。不得据此声称作者已亲自审阅。平台仍逐版审核。
+
+**GitHub 委托。** 原 PR 投稿人核实各作者的授权覆盖本版定稿、结论、署名、公开字段、CC BY 4.0 和归档后，在原 PR 单独评论一行 `/lean4human authorize-doi <PR head SHA> <私存依据 SHA-256>`。技能可用原投稿人身份在已授权范围内完成这一步，无需本人再操作。使用小写十六进制，可附标准工作事件。改稿后重新核对依据。保留原评论，编辑过的授权无效，互相矛盾的摘要会暂停归档。核对时读取原 PR 评论，最多十页各 100 条，超出范围时暂停。本人可在原 PR 单独评论 `/lean4human withdraw-doi`。平台在读取审核详情、审批与每次外发前核对原渠道，观测到撤回即持久停止，公开题页显示本版状态。已交给外部的操作只核对，已发表的工作通过题页联系入口处理更正。请勿在题仓或 DOI 元数据放入私人证件、签字或授权原文。
 
 **账号委托。** 首解账号待 Release 就绪，按顺序提交 `POST /api/v1/account/zenodo-editions` 与 `POST /api/v1/account/zenodo-submissions`。前一项含 `work`、`evidence` 和持续授权版本 `consentRevision`，返回 `edition`。独立单篇授权用 `singleEdition:true`，不与持续版本并用，不可由持续授权失败自动改来。后一项传入最多 100 项 `editions`，返回 `batch`。通过同路径 GET 查看状态，`zenodo-editions/withdraw` 用原 edition 撤回，仍保留公开历史。任何旧客户端都必须经过逐版审核。
 
@@ -143,7 +149,9 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 
 迁移旧版首次授权时，先确认旧副本全部退出。重送原 GitHub 签名通知后，若日志出现 `zenodo_legacy_grant_observed` 且收稿失败，确认尚无批次并且已超过原请求的 8 秒时限，再重送同一通知。服务端会复核站点、稿件、运行与尝试编号及同一代未绑定的旧记录。新请求不按时间自动解锁。无需管理员提交令牌。
 
-核实公开记录的父号、作者、许可和两份文件后，默认的论文元数据响应可返回 `recordOrigin`、`doi` 与 `conceptDoi`。修订从上一版建立新版本。重送沿用原操作，发布结果未明只读回原记录。已有账号接口独立于此流程。
+原站核实公开记录的父号、版次、作者、许可和文件清单后，默认的论文元数据响应可返回 `recordOrigin`、`doi` 与 `conceptDoi`。新发布的公开文件只有 `paper.pdf`。已发表的历史双文件记录仍按 `paper.pdf` 和 `source.zip` 核实。修订从上一版建立新版本，沿用同一概念 DOI。
+
+新版上传账本用 v2 记录单 PDF 方案，沿用原有的稿件版本和操作标识。旧账本中的未完操作只有在能确认旧文件初始化尚未发送时，才可切换方案。其他未完操作保留原句柄，等待核对。已发出但结果不明的发布请求只回读原记录，按发出请求时的账本核对文件。写入超时或收到 504 时保留原账本和已确认的对象，回退也要保留。重送沿用原操作，禁止重放结果不明的写入。
 
 ## 绑定 GitHub 账户
 

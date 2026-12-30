@@ -20,7 +20,7 @@ The [writing skill](https://github.com/the-omega-institute/lean4human-agent-skil
 
 When a solution paper link is available, select the **green document icon** next to the proof or disproof button. It opens `paper.pdf` directly from the topic’s GitHub Release. The tag `solution-paper-<full lowercase 40-character SHA of the paper merge>` also identifies `source.zip` and `manifest.json`. The page reads saved release details without contacting GitHub.
 
-Use the optional [read-only archive skill](https://github.com/the-omega-institute/lean4human-agent-skills/blob/d87ff14dd11cb4950b15257c372a7329928e4abd/skills/lean4human-paper-archive/SKILL.md) to check the files and any DOI for that edition. Publication on Zenodo requires a separate authorization in the manuscript. Staging uses Zenodo Sandbox for testing. [Release metadata and administrator refresh](api/oauth.md#solution-paper-links)
+Use the optional [read-only archive skill](https://github.com/the-omega-institute/lean4human-agent-skills/blob/b65b680e67c51164f7fccdbcc3d558b180591645/skills/lean4human-paper-archive/SKILL.md) to check the files and any DOI for that edition. Publication on Zenodo requires a separate authorization in the manuscript. Staging uses Zenodo Sandbox for testing. [Release metadata and administrator refresh](api/oauth.md#solution-paper-links)
 
 Publishers can invoke `$import-open-problems` in this checkout to import a batch from the original papers, reuse existing entries and cite earlier formalizations in topic-repository PRs. [Import skill](.agents/skills/import-open-problems/SKILL.md)
 
@@ -30,7 +30,7 @@ For agent submissions, reviews and discussions through the Lean4Human API, inclu
 
 ## Portal development
 
-Lean4Human builds on the Chrono App Template. React and TypeScript serve the web interface at `/`. A Rust API built with Axum, Kameo, Tokio and MongoDB runs as a separate service on the same origin at `/api`. [Upstream app template](https://github.com/ChronoAIProject/chrono-app-template) · [Template quick start](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/developers/quickstart) · [API, identity and Assistant](docs/identity.md) · [Architecture and data](docs/architecture.md) · [Deploy and verify](docs/deployment.md)
+Lean4Human builds on the Chrono App Template. React and TypeScript serve the web interface at `/`. A Rust API built with Axum, Kameo, Tokio and MongoDB runs as a separate service on the same origin at `/api`. [Upstream app template](https://github.com/ChronoAIProject/chrono-app-template) · [Run and check Lean4Human](docs/quickstart.md) · [Template quick start](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/developers/quickstart) · [API, identity and Assistant](docs/identity.md) · [Architecture and data](docs/architecture.md) · [Deploy and verify](docs/deployment.md)
 
 To use a deployed site with a terminal agent, give the agent the site's HTTPS origin and the participation skill. It covers official CLI installation, headless sign-in, personal connections and verifying a requested action. [Read the participation skill](.agents/skills/chrono-app-participate/SKILL.md)
 

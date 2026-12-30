@@ -493,7 +493,7 @@ pub(super) async fn publish(app: &App, b: &Submission, id: &str) -> Result<Outco
     }
 }
 
-// verus-boundary f7659f38d1c907ec67bb2d2a35c411c13e2691a2ce4c0bc3487c5de74e3b859a Resolve approved originals, reconcile the one durable operation, then persist a public citation only after complete verification.
+// verus-boundary 14be5e339c84798071009a18d008ddd92f1fcc4fdb7007fb6e02cd9da13ec3cd Resolve approved originals, reconcile the one durable operation, then persist a public citation only after complete verification.
 async fn publish_once(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
     let (r, enabled) = receipt(app, id, &b.account).await?;
     if !enabled || r.approval.uploader != b.uploader {
@@ -504,12 +504,13 @@ async fn publish_once(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
     let mut authorized = r.approval.work.clone();
     authorized["authorship"]["authors_approved"] = json!(true);
     let w = &authorized;
-    let (pdf, source) = solution_paper::originals(app, w, &b.account).await?;
+    let (pdf, _) = solution_paper::originals(app, w, &b.account).await?;
     let mut journal = Journal::load(app, b, id, w).await?;
     let service = &app.zenodo.as_ref().ok_or(UNAVAILABLE)?.origin;
     let selector = journal.selector.clone();
     let previous = journal.previous.as_ref();
-    let (doi, revision) = if let Some(done) = previous.filter(|j| j["phase"] == "published") {
+    let (doi, revision, format) = if let Some(done) = previous.filter(|j| j["phase"] == "published")
+    {
         let doi = done["doi"].as_str().ok_or(CONFLICT)?;
         let record = done["deposit_id"]
             .as_u64()
@@ -520,7 +521,7 @@ async fn publish_once(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
         {
             return Err(CONFLICT);
         }
-        (doi.to_owned(), journal.revision)
+        (doi.to_owned(), journal.revision, rdm::Files::for_job(done))
     } else {
         let Some(token) = grant::access(app, &b.uploader).await else {
             return Ok(Outcome::Pause);
@@ -532,7 +533,7 @@ async fn publish_once(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
         let work = w.clone();
         let endpoint = service.clone();
         let span = tracing::Span::current();
-        let (result, revision, token) = tokio::task::spawn_blocking(move || {
+        let (result, revision, token, format) = tokio::task::spawn_blocking(move || {
             let _entered = span.enter();
             let check = |publishing| {
                 handle
@@ -547,11 +548,14 @@ async fn publish_once(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
                 &copy.uploader,
                 &work,
                 &pdf,
-                &source,
                 &mut journal,
                 &check,
             );
-            (result, journal.revision, token)
+            let format = journal.previous.as_ref().map_or(
+                Err(rdm::Error::Conflict("missing deposit journal")),
+                rdm::Files::for_job,
+            );
+            (result, journal.revision, token, format)
         })
         .await
         .map_err(|_| UNAVAILABLE)?;
@@ -572,9 +576,10 @@ async fn publish_once(app: &App, b: &Submission, id: &str) -> Result<Outcome> {
             Err(rdm::Error::Conflict(_)) => return Ok(Outcome::Stop("duplicate")),
             Err(_) => return Ok(Outcome::Stop("blocked")),
         };
-        (doi, revision)
+        (doi, revision, format)
     };
-    let Some(parent) = publication::verified(service, w, &doi).await else {
+    let Some(parent) = publication::verified(service, w, &doi, format.map_err(|_| CONFLICT)?).await
+    else {
         return Ok(Outcome::Stop("checking"));
     };
     solution_paper::originals(app, w, &b.account).await?;
@@ -846,7 +851,7 @@ async fn recover_intake(app: &App, b: &Submission) -> Result<()> {
 }
 
 /// Only look up an existing publication. Never obtain a token, allocate or replay on this path.
-// verus-boundary 59f5bf837964badeed873729b52ae4a54b4c8f9ebfa47ce7d474c51fc1907a59 Compare the original journal and anonymous Zenodo readback, then persist a verified citation by revision.
+// verus-boundary baf9147865246487137bc9fa5d4340a8c59179cd58622410d67654a2448e7a49 Compare the original journal and anonymous Zenodo readback, then persist a verified citation by revision.
 async fn reconcile(app: &App, b: &Submission, id: &str) -> Result<Option<String>> {
     let service = &app.zenodo.as_ref().ok_or(UNAVAILABLE)?.origin;
     let Some(row) = app
@@ -879,7 +884,8 @@ async fn reconcile(app: &App, b: &Submission, id: &str) -> Result<Option<String>
         return Err(CONFLICT);
     }
     w["authorship"]["authors_approved"] = json!(true);
-    let Some(parent) = publication::verified(service, &w, &doi).await else {
+    let format = rdm::Files::for_job(&job).map_err(|_| CONFLICT)?;
+    let Some(parent) = publication::verified(service, &w, &doi, format).await else {
         return Ok(None);
     };
     let mut done = job;
@@ -989,7 +995,7 @@ async fn project_verified(app: &App, b: &Submission, id: &str) -> Result<()> {
     review::finish(app, id, "verified", Some(doi)).await
 }
 
-// verus-boundary 8c2b2209e9a0ac1e71876dc0d2d8f423038617d24bbce94470c3b105515bcf86 Reopen only a matching RDM PUT acknowledgement for the existing engine’s read-only byte comparison.
+// verus-boundary ecab920de93d5c2a973e76b2b195dab986ede39aa2d878f096294e1d1c0673f2 Reopen only a matching RDM PUT acknowledgement for the existing engine’s read-only byte comparison.
 async fn resume_upload(app: &App, b: &Submission, id: &str) -> Result<()> {
     let service = &app.zenodo.as_ref().ok_or(UNAVAILABLE)?.origin;
     let Some(row) = app
@@ -1002,12 +1008,12 @@ async fn resume_upload(app: &App, b: &Submission, id: &str) -> Result<()> {
     };
     let job: Value =
         serde_json::from_str(row.get_str("job").map_err(|_| CONFLICT)?).map_err(|_| CONFLICT)?;
+    let put = &job["steps"]["put_pdf"];
     if matches!(job["phase"].as_str(), Some("prepared" | "retry_required"))
-        || job["phase"] == "uncertain"
-            && ["put_pdf", "put_source"].iter().any(|step| {
-                let entry = &job["steps"][*step];
-                entry["status"] == "uncertain" && entry["response_sha256"].is_string()
-            })
+        || rdm::Files::for_job(&job).ok() == Some(rdm::Files::Pdf)
+            && job["phase"] == "uncertain"
+            && put["status"] == "uncertain"
+            && put["response_sha256"].is_string()
     {
         app.store.durable_collection(review::REVIEWS).update_one(doc!{"edition":id,"origin":&b.origin,"batch":&b.id,"service":service,"status":"uncertain","approval":{"$exists":true}},
             doc!{"$set":{"status":"approved"},"$inc":{"revision":1i64}}).await?;

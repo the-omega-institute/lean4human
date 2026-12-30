@@ -20,7 +20,7 @@ Lean4Human 致力于**发现未知命题、共同构建由 Lean 内核验真的�
 
 解答论文链接就绪后，点击「查看证明」或「查看否证」按钮旁的**绿色文档图标**，就能从题仓的 GitHub Release 直接打开 `paper.pdf`。同一标签 `solution-paper-<含稿合入提交的完整小写 40 位 SHA>` 下还有 `source.zip` 和 `manifest.json`。题页只读本站保存的版本信息，打开页面时无需查询 GitHub。
 
-可用[只读归档技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/d87ff14dd11cb4950b15257c372a7329928e4abd/skills/lean4human-paper-archive/SKILL.md)核对同版文件和已登记的 DOI。平台向 Zenodo 投稿须另有本版稿内授权。预发布使用 Zenodo Sandbox，记录仅供测试。[版本信息与管理员刷新](api/oauth.zh.md#解答论文链接)
+可用[只读归档技能](https://github.com/the-omega-institute/lean4human-agent-skills/blob/b65b680e67c51164f7fccdbcc3d558b180591645/skills/lean4human-paper-archive/SKILL.md)核对同版文件和已登记的 DOI。平台向 Zenodo 投稿须另有本版稿内授权。预发布使用 Zenodo Sandbox，记录仅供测试。[版本信息与管理员刷新](api/oauth.zh.md#解答论文链接)
 
 录入者可在本仓调用 `$import-open-problems`，按原论文批量录题，查找已有条目，并在题仓 PR 中引用既有形式化结果。[批量录题技能](.agents/skills/import-open-problems/SKILL.md)
 
@@ -30,7 +30,7 @@ Agent 投稿、核验或讨论时，在本站 API 原业务请求顶层随附 `a
 
 ## 门户开发
 
-Lean4Human 基于 Chrono App Template。网页使用 React、TypeScript 和 Vite，API 使用 Rust、Axum、Kameo、Tokio 和 MongoDB。前后端共用一个站点域名，分别由 chrono-cd 把 `/` 和 `/api` 路由到独立服务。[上游应用模板](https://github.com/ChronoAIProject/chrono-app-template) · [模板快速开始](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/developers/quickstart) · [API、身份与助手](docs/identity.zh.md) · [架构与数据](docs/architecture.zh.md) · [部署与验证](docs/deployment.zh.md)
+Lean4Human 基于 Chrono App Template。网页使用 React、TypeScript 和 Vite，API 使用 Rust、Axum、Kameo、Tokio 和 MongoDB。前后端共用一个站点域名，分别由 chrono-cd 把 `/` 和 `/api` 路由到独立服务。[上游应用模板](https://github.com/ChronoAIProject/chrono-app-template) · [运行并验证本站](docs/quickstart.zh.md) · [模板快速开始](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/developers/quickstart) · [API、身份与助手](docs/identity.zh.md) · [架构与数据](docs/architecture.zh.md) · [部署与验证](docs/deployment.zh.md)
 
 让终端 Agent 参与已部署的网站时，将站点的 HTTPS 根地址和参与技能一起交给它。技能涵盖官方 CLI 安装、无头登录、个人连接及业务回执核验。[读取参与技能](.agents/skills/chrono-app-participate/SKILL.md)
 

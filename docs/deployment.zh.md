@@ -19,9 +19,15 @@
 
 如有需要且清单存在，可查阅 `git rev-parse --path-format=absolute --git-common-dir` 返回目录下的 `lean4human/local-resources.md`。
 
-打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `phase: ready`、Web 与 API 的就绪副本数分别达到固定副本数或各自扩缩容控制器的期望数，且 `route.serving: true`。用 `images.patch.json` 核对 `pods[].app_container.image_id` 中的运行镜像摘要。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
+打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `generation` 与本次响应一致、集群和两项服务均为 `ready`、`route.serving` 为 `true`。分别核对 Web 和 API 的 `replicas`、`ready`、`updated` 和实际就绪 Pod 数，四项均须达到固定目标或各自控制器的期望数。逐个用 `images.patch.json` 核对所有就绪 Pod 的 `app_container.image_id`。普通滚动更新可有正在退出的额外 Pod。迁移重放格式时，过渡代还须确认旧 API Pod 已全部退出。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
 
 ## 合并后自动部署
+
+从 `feature/*` 向集成目标 `integration/*` 提交 PR，例如 `integration/team/site`。PR 按合并提交的双亲检查。首次推送以事件中默认分支的可见提交为基线，之后按推送前后提交检查。集成推送只运行检查。转入 `dev` 时重新核验变更，只有 `dev` 和 `main` 的推送分别有资格更新预发布和生产环境。
+
+新建远端集成分支时，GitHub 会先检查所选提交。若收到 GH013，提示缺少必需的 `check`，先确认远端没有创建分支。可把本地集成提交原样推到 `feature/*`，向 `dev` 提交草稿 PR。核对受检树与本地树相同，确认同一提交的 `check` 和 `Template contract authorization` 都通过，再从该提交创建集成分支。无需合并送检草稿。若提交或目标变化，重新核对适用的检查。
+
+在 PR 页核对目标分支和最新提交。打开同次 **Publish Nyx app** 运行，确认 `files / check` 和汇总 `check` 成功，再核对该提交的 `Template contract authorization`。集成推送的汇总名是 `App checks`，`publish` 和 `deploy` 应跳过。若授权缺失，按[契约流程](../spec/template-contract.zh.md#授权和发布顺序)处理，不能把推送的结果当作 PR 授权。
 
 每个环境的 API 服务可用 `L4H_GROWTH_START` 设置增长图的 UTC 首日，格式为 `YYYY-MM-DD`，最早为 1970-01-01。默认值为 2026-12-12。预发布环境设为 2026-12-02，覆盖首批公开题。格式错误会阻止服务启动。起点晚于快照日期时仅展示当前构成。
 
@@ -47,7 +53,7 @@
 
 1. 核查当前部署、归档服务和是否存在独立 Zenodo 集成。停止旧实例外发后再切换。混合版本期间不要提交新的归档指令。核对已发记录、未发批次和外部操作未决三类，保存版本与原句柄。
 2. 新批次写入 `zenodoReviewBatches`，保留 `platform=review-v1`。旧服务只读取 `zenodoSubmissions` 中布尔值为 true 的批次。切换前确认旧库中没有已接收的 `review-v1` 批次，若有则保留原句柄、暂停切换并先迁移核对。首次收件核实 `zenodo_review_indexes` 为 `ready`。必需的版本和批次唯一索引失败时停止接收，查原件和原通知，不重新提交论文。新实例启动只冻结旧队列并核对原请求，保留已发历史。缺本版依据的旧稿需重新提交有效材料。核对实际副本均使用新镜像后，再用测试件检查未审零外发、撤回、获批和修订。组织级 hook 无权限时保留未知范围。
-3. 回退时先停外发，保留数据库、审核历史和未决句柄。只回退到保留逐版门槛的候选。若必须运行门槛前版本，保持发布凭据禁用并暂停交稿。按原记录和双文件核对未决请求，不重发。恢复审核版本和原站对应服务后再恢复处理。
+3. 回退时先停外发，保留数据库、审核历史和未决句柄。按账本原文件清单回读未决发布。单 PDF 账本只核对 PDF，历史双文件账本同时核对源码包。候选缺少逐版门槛或无法识别现有账本格式时，保持发布凭据禁用并暂停交稿。待原站所有副本都运行兼容版本后恢复处理。
 
 ### 在 staging 签发和验收测试 DOI
 

@@ -41,8 +41,8 @@ pub(crate) fn repository_owner() -> &'static str {
 pub(super) const TEMPLATE: &str = "the-omega-institute/lean4human-prover-template";
 const STAGING_TEMPLATE: &str = "the-omega-institute/lean4human-prover-template-staging";
 
-// verus-boundary 48bc042cf95c36c48e281048ba3ebfeb6824e599cb05e5cfc4795d5a36ca95cc Maps the configured GitHub organization to its canonical template repository and numeric ID.
-fn template_source(owner: &str) -> (&'static str, u64) {
+// verus-boundary bf3aba093e7894dc5999fe1763b7d0b1a625ebfd641f89313586c369652a916d Maps the configured GitHub organization to its canonical template repository and numeric ID.
+pub(crate) fn template_source(owner: &str) -> (&'static str, u64) {
     if owner.eq_ignore_ascii_case("lean4human-staging") {
         (STAGING_TEMPLATE, 1_494_331_159)
     } else {
@@ -1179,7 +1179,7 @@ impl RequestBuilder {
 }
 
 impl GitHub {
-    // verus-boundary 7ccd4ec3d5b9e035269dfb578322cd14f0bb369f630ac819d6dd9848cc7792bb Parses the deployment App id and RSA key and builds the non-redirecting, non-retrying HTTP client.
+    // verus-boundary b30e9bead24555a0591f7ce8129670ab8fe9519387db84df36d07c5566b737b0 Parses the deployment App id and RSA key and builds the non-redirecting, non-retrying HTTP client.
     pub fn new(settings: &crate::Settings) -> Result<Option<Self>, ConfigError> {
         let app = settings.get("GITHUB_APP_ID");
         let installation = settings.get("GITHUB_APP_INSTALLATION_ID");
@@ -1194,6 +1194,7 @@ impl GitHub {
         }
         let key = EncodingKey::from_rsa_pem(key.as_bytes()).map_err(|_| ConfigError)?;
         let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(crate::outbound_tls())
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(REQUEST_TIMEOUT)

@@ -231,7 +231,7 @@ async fn hashes_lengths_and_http_failures_stop_without_retry() {
 fn public_verification_can_be_sent_to_the_host_runtime() {
     fn assert_send(_: impl Send) {}
     let w = work();
-    assert_send(verified("https://zenodo.org", &w, DOI));
+    assert_send(verified("https://zenodo.org", &w, DOI, rdm::Files::Pdf));
 }
 
 #[tokio::test]
@@ -258,58 +258,88 @@ async fn partial_content_is_rejected_even_with_an_ok_status_and_correct_digest()
 }
 
 #[tokio::test]
-async fn sandbox_requires_both_public_files_and_one_series_without_production_requests() {
+async fn sandbox_reads_historical_and_pdf_only_versions_on_one_series() {
     let mut w = work();
     let mut records = Vec::new();
-    for (index, version) in [(1, "42"), (2, "43")] {
+    for (index, version, format) in [(1, "42", rdm::Files::Legacy), (2, "43", rdm::Files::Pdf)] {
         w["current_version"] = json!(index);
         if index == 2 {
             w["previous_record"] = json!("42");
             w["parent_record"] = json!("41");
         }
         let mut r = published(&w);
+        if format == rdm::Files::Pdf {
+            r["files"]["entries"]
+                .as_object_mut()
+                .unwrap()
+                .remove("source.zip");
+        }
         let doi = format!("10.5072/zenodo.{version}");
         r["id"] = json!(version);
         r["versions"]["index"] = json!(index);
         r["pids"]["doi"]["identifier"] = json!(doi);
         r["parent"]["pids"]["doi"]["identifier"] = json!("10.5072/zenodo.41");
-        records.push((w.clone(), r, doi));
+        records.push((w.clone(), r, doi, format));
     }
     for index in [0, 1, 0] {
-        let (w, r, doi) = &records[index];
+        let (w, r, doi, format) = &records[index];
+        let calls = RefCell::new(Vec::new());
         let send = async |req: Request| {
             assert_eq!(req.url().host_str(), Some("sandbox.zenodo.org"));
-            assert!(!req.headers().contains_key(header::AUTHORIZATION));
             let base = format!("/api/records/{}", r["id"].as_str().unwrap());
-            let data = match req.url().path().strip_prefix(&base).unwrap() {
+            let path = req.url().path().strip_prefix(&base).unwrap();
+            request_is_public(&req, if path.is_empty() { RDM } else { "*/*" });
+            calls.borrow_mut().push(path.to_owned());
+            let data = match path {
                 "" => r.to_string().into_bytes(),
                 "/files/paper.pdf/content" => b"pdf".to_vec(),
-                "/files/source.zip/content" => b"zip".to_vec(),
+                "/files/source.zip/content" if *format == rdm::Files::Legacy => b"zip".to_vec(),
                 _ => panic!("unexpected URL"),
             };
             Some(response(200, data))
         };
         assert_eq!(
-            verified_parent("https://sandbox.zenodo.org", w, doi, send)
+            verified_parent("https://sandbox.zenodo.org", w, doi, *format, &send)
                 .await
                 .as_deref(),
             Some("41")
+        );
+        assert_eq!(
+            calls.borrow().as_slice(),
+            if *format == rdm::Files::Legacy {
+                &["", "/files/paper.pdf/content", "/files/source.zip/content"][..]
+            } else {
+                &["", "/files/paper.pdf/content"][..]
+            }
         );
         assert!(verified_parent(
             "https://sandbox.zenodo.org",
             w,
             &doi.replace("5072", "5281"),
-            send
+            *format,
+            &send
         )
         .await
         .is_none());
         let mut changed = w.clone();
         changed["parent_record"] = json!("77");
         assert!(
-            verified_parent("https://sandbox.zenodo.org", &changed, doi, send)
+            verified_parent("https://sandbox.zenodo.org", &changed, doi, *format, &send)
                 .await
                 .is_none()
         );
+        let wrong_format = if *format == rdm::Files::Legacy {
+            rdm::Files::Pdf
+        } else {
+            rdm::Files::Legacy
+        };
+        calls.borrow_mut().clear();
+        assert!(
+            verified_parent("https://sandbox.zenodo.org", w, doi, wrong_format, &send)
+                .await
+                .is_none()
+        );
+        assert_eq!(calls.borrow().as_slice(), [""]);
     }
 }
 

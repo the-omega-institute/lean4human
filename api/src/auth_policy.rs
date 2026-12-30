@@ -240,6 +240,51 @@ pub fn signed_viewer(proxy: bool, has_token: bool, same_subject: bool) -> bool {
     proxy && !has_token && same_subject
 }
 
+pub enum InventoryAnswer<T> {
+    Full(T),
+    MetadataOnly,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(rows => ensures
+    rows.is_some() == (answer is Full),
+    answer matches InventoryAnswer::Full(value) ==> rows == Some(value),
+))]
+pub fn full_inventory<T>(answer: InventoryAnswer<T>) -> Option<T> {
+    match answer {
+        InventoryAnswer::Full(rows) => Some(rows),
+        InventoryAnswer::MetadataOnly => None,
+    }
+}
+
+/// An unrecognized source cannot establish whether the caller already owns a connection.
+pub enum KeyOwner {
+    Personal,
+    Org,
+    Unknown,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(personal => ensures
+    personal.is_none() == (owner is Unknown),
+    (personal == Some(true)) == (owner is Personal),
+    (personal == Some(false)) == (owner is Org),
+))]
+pub fn personal_key(owner: KeyOwner) -> Option<bool> {
+    match owner {
+        KeyOwner::Personal => Some(true),
+        KeyOwner::Org => Some(false),
+        KeyOwner::Unknown => None,
+    }
+}
+
+/// Bound each successful management response, including bodies without a Content-Length.
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+pub const SETUP_RESPONSE_LIMIT: usize = 20 * 1024 * 1024;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(accept => ensures
+    accept == (received + chunk <= limit),
+))]
+pub fn setup_chunk(received: usize, chunk: usize, limit: usize) -> bool {
+    received <= limit && chunk <= limit - received
+}
+
 pub enum Inventory {
     Ignore,
     Personal,
@@ -865,6 +910,19 @@ pub(crate) fn paper_author_name(length: usize, forbidden: bool) -> bool {
     length <= 100 && !forbidden
 }
 
+/// An omitted given name denotes one indivisible public name. A supplied
+/// second component must itself be valid, even if the full name is nonempty.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (family_valid && (!given_present || given_valid)),
+))]
+pub(crate) fn zenodo_name_parts(
+    family_valid: bool,
+    given_present: bool,
+    given_valid: bool,
+) -> bool {
+    family_valid && (!given_present || given_valid)
+}
+
 /// Revision zero is the absent document. Only that revision may insert.
 /// Reserve one exact JSON integer for the successful write receipt.
 #[cfg_attr(verus_keep_ghost, verus_spec(plan => ensures
@@ -944,10 +1002,25 @@ pub fn zenodo_file_receipt(
     same_file && ((upload && pending) || (completed && exact_size))
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (if legacy { count == 2 } else { count == 1 }),
+))]
+pub fn zenodo_file_count(count: usize, legacy: bool) -> bool {
+    count == if legacy { 2 } else { 1 }
+}
+
+/// The legacy and PDF-only plans have the same confirmed prefix up to init.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (prepared && (init == 1 || init == 2) && cursor <= init),
+))]
+pub fn zenodo_switch_to_pdf(cursor: usize, init: usize, prepared: bool) -> bool {
+    prepared && (init == 1 || init == 2) && cursor <= init
+}
+
 /// Every earlier step must already be confirmed. An outstanding write
 /// blocks every subsequent write, including a second publish.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == ((length==7 || length==8) && cursor < length && !uncertain &&
+    ok == ((length==5 || length==6) && cursor < length && !uncertain &&
         ((prepared && !prior) || (rejected && prior && same_request))),
 ))]
 pub fn zenodo_may_write(
@@ -959,7 +1032,7 @@ pub fn zenodo_may_write(
     prior: bool,
     same_request: bool,
 ) -> bool {
-    (length == 7 || length == 8)
+    (length == 5 || length == 6)
         && cursor < length
         && !uncertain
         && ((prepared && !prior) || (rejected && prior && same_request))

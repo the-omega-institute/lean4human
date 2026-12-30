@@ -24,6 +24,7 @@ pub(crate) use policy::{retry_problem_input, source_review_head, SourceReviewHea
 mod receipt;
 pub(crate) use receipt::{solution_doi, staging_byline, PaperOrigin};
 pub(crate) mod recheck;
+pub(crate) use receipt::upgrade;
 pub(crate) mod recheck_policy;
 
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
@@ -2770,7 +2771,7 @@ async fn history(
     }))
 }
 
-// verus-boundary 62a9f084a944c4e810887c8ee662355fd81034c691442adbf51c4d0a51ba2e3e Registers the GitHub webhook and public proof, replay, merge and reconciliation endpoints in Axum.
+// verus-boundary 8e846313e503260929cf9b153c2376b4ef5d82ad5a06d00f5c3fb0790ad08b45 Registers the GitHub webhook and public proof, replay, merge and reconciliation endpoints in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -2779,6 +2780,7 @@ pub(crate) fn routes() -> Router<App> {
         )
         .route("/api/v1/problems/{problemId}/proofs", get(history))
         .route(recheck::PATH, get(recheck::handle).post(recheck::handle))
+        .route(upgrade::PATH, get(upgrade::handle).post(upgrade::handle))
         .route(
             "/api/v1/admin/problems/{problemId}/accepted-solution/reconcile",
             post(acceptance::reconcile),

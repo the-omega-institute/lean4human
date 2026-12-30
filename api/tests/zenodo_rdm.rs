@@ -10,12 +10,8 @@ pub(crate) fn fixture(bytes: &[u8]) -> Original {
 }
 
 fn fixture_bytes(url: &str) -> Vec<u8> {
-    for bytes in [b"pdf", b"zip"] {
-        if url == fixture(bytes).url {
-            return bytes.to_vec();
-        }
-    }
-    panic!("unexpected object")
+    assert_eq!(url, fixture(b"pdf").url, "unexpected CDN object");
+    b"pdf".to_vec()
 }
 
 #[test]
@@ -137,6 +133,7 @@ impl Checkpoints for Memory {
 struct Mock {
     draft: Value,
     writes: usize,
+    reads: Vec<String>,
     timeout: usize,
     reject: usize,
     rejection_status: Option<u16>,
@@ -145,11 +142,12 @@ struct Mock {
     changed: bool,
     hide: bool,
     foreign: bool,
+    extra_file: bool,
     create_owner: Option<Value>,
     final_owner: Option<Value>,
 }
 fn list(status: &str) -> Value {
-    json!({"enabled":true,"entries":[{"key":"paper.pdf","size":3,"status":status},{"key":"source.zip","size":3,"status":status}]})
+    json!({"enabled":true,"entries":[{"key":"paper.pdf","size":3,"status":status}]})
 }
 impl Transport for Mock {
     fn source(&mut self, file: &Original) -> Result<Reader> {
@@ -171,7 +169,9 @@ impl Transport for Mock {
 }
 impl Mock {
     fn request(&mut self, m: &str, p: &str, b: &[u8], limit: usize) -> Result<Vec<u8>> {
-        if m != "GET" {
+        if m == "GET" {
+            self.reads.push(p.to_owned());
+        } else {
             self.writes += 1;
             if self.reject == self.writes {
                 self.reject = 0;
@@ -201,7 +201,7 @@ impl Mock {
                 self.draft = serde_json::from_slice(b).unwrap();
                 let meta = &self.draft["metadata"];
                 assert_eq!(
-                    meta["creators"][1]["person_or_org"]["type"],
+                    meta["creators"].as_array().unwrap().last().unwrap()["person_or_org"]["type"],
                     "organizational"
                 );
                 assert_eq!(meta["rights"][0]["id"], "cc-by-4.0");
@@ -227,7 +227,7 @@ impl Mock {
             ("POST", "/42/draft/files") => {
                 assert_eq!(
                     serde_json::from_slice::<Value>(b).unwrap(),
-                    json!([{"key":"paper.pdf"},{"key":"source.zip"}])
+                    json!([{"key":"paper.pdf"}])
                 );
                 list("pending")
             }
@@ -238,25 +238,20 @@ impl Mock {
                 }
                 json!({"key":"paper.pdf","status":"pending"})
             }
-            ("PUT", "/42/draft/files/source.zip/content") => {
-                assert_eq!(b, b"zip");
-                if self.readable_on_put {
-                    return Ok(list("completed")["entries"][1].to_string().into_bytes());
-                }
-                json!({"key":"source.zip","status":"pending"})
-            }
             ("POST", "/42/draft/files/paper.pdf/commit") => list("completed")["entries"][0].clone(),
-            ("POST", "/42/draft/files/source.zip/commit") => {
-                list("completed")["entries"][1].clone()
+            ("GET", "/42/draft/files") => {
+                let mut files = list("completed");
+                if self.extra_file {
+                    files["entries"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"key":"source.zip","size":3,"status":"completed"}));
+                }
+                files
             }
-            ("GET", "/42/draft/files") => list("completed"),
             ("GET", "/42/draft/files/paper.pdf/content") => {
                 assert_eq!(limit, 3);
                 return Ok(if self.corrupt { b"bad" } else { b"pdf" }.to_vec());
-            }
-            ("GET", "/42/draft/files/source.zip/content") => {
-                assert_eq!(limit, 3);
-                return Ok(if self.corrupt { b"bad" } else { b"zip" }.to_vec());
             }
             ("POST", "/42/draft/actions/publish") => {
                 assert!(b.is_empty());
@@ -285,15 +280,7 @@ impl Mock {
     }
 }
 fn attempt(w: &Value, l: &mut Memory, h: &mut Mock) -> Result<String> {
-    run(
-        "77",
-        w,
-        &fixture(b"pdf"),
-        &fixture(b"zip"),
-        l,
-        &|_| Ok(()),
-        h,
-    )
+    run("77", w, &fixture(b"pdf"), l, &|_| Ok(()), h)
 }
 
 #[test]
@@ -307,52 +294,45 @@ fn readable_put_uses_normal_file_commit_and_exactly_one_publish() {
         attempt(&work(1), &mut ledger, &mut h).unwrap(),
         "10.5281/zenodo.42"
     );
-    assert_eq!(h.writes, 7);
+    assert_eq!(h.writes, 5);
 }
 
 #[test]
 fn acknowledged_put_recovers_only_the_original_readable_bytes() {
-    for (step, write, index) in [("put_pdf", 3, 0), ("put_source", 5, 1)] {
-        let w = work(1);
-        let mut h = Mock {
-            timeout: write,
+    let w = work(1);
+    let mut h = Mock {
+        timeout: 3,
+        ..Default::default()
+    };
+    let mut ledger = Memory::default();
+    assert!(attempt(&w, &mut ledger, &mut h).is_err());
+    let mut original = ledger.0.unwrap();
+    original["steps"]["put_pdf"]["response_sha256"] =
+        json!(sha(list("completed")["entries"][0].to_string().as_bytes()));
+    for fail in ["request", "bytes", "owner", "receipt", ""] {
+        let mut l = Memory(Some(original.clone()));
+        let mut server = Mock {
+            draft: h.draft.clone(),
             ..Default::default()
         };
-        let mut ledger = Memory::default();
-        assert!(attempt(&w, &mut ledger, &mut h).is_err());
-        let mut original = ledger.0.unwrap();
-        original["steps"][step]["response_sha256"] = json!(sha(list("completed")["entries"]
-            [index]
-            .to_string()
-            .as_bytes()));
-        for fail in ["request", "bytes", "owner", "receipt", ""] {
-            let mut l = Memory(Some(original.clone()));
-            let mut server = Mock {
-                draft: h.draft.clone(),
-                ..Default::default()
-            };
-            if fail == "request" {
-                l.0.as_mut().unwrap()["steps"][step]["request_sha256"] = json!("0".repeat(64));
+        match fail {
+            "request" => {
+                l.0.as_mut().unwrap()["steps"]["put_pdf"]["request_sha256"] = json!("0".repeat(64))
             }
-            if fail == "receipt" {
-                l.0.as_mut().unwrap()["steps"][step]["response_sha256"] = Value::Null;
-            }
-            if fail == "owner" {
-                server.final_owner = Some(json!(78));
-            }
-            if fail == "bytes" {
-                server.corrupt = true;
-            }
-            let result = attempt(&w, &mut l, &mut server);
-            if fail.is_empty() {
-                assert_eq!(result.unwrap(), "10.5281/zenodo.42");
-                assert_eq!(server.writes, 7 - write);
-                assert!(attempt(&w, &mut l, &mut server).is_ok());
-                assert_eq!(server.writes, 7 - write);
-            } else {
-                assert!(result.is_err(), "{fail}");
-                assert_eq!(server.writes, 0, "{fail}");
-            }
+            "receipt" => l.0.as_mut().unwrap()["steps"]["put_pdf"]["response_sha256"] = Value::Null,
+            "owner" => server.final_owner = Some(json!(78)),
+            "bytes" => server.corrupt = true,
+            _ => {}
+        }
+        let result = attempt(&w, &mut l, &mut server);
+        if fail.is_empty() {
+            assert_eq!(result.unwrap(), "10.5281/zenodo.42");
+            assert_eq!(server.writes, 2);
+            assert!(attempt(&w, &mut l, &mut server).is_ok());
+            assert_eq!(server.writes, 2);
+        } else {
+            assert!(result.is_err(), "{fail}");
+            assert_eq!(server.writes, 0, "{fail}");
         }
     }
 }
@@ -363,7 +343,7 @@ fn two_independent_editions_do_not_repeat_publication() {
         let (mut l, mut h) = (Memory::default(), Mock::default());
         for _ in 0..2 {
             assert_eq!(attempt(&w, &mut l, &mut h).unwrap(), "10.5281/zenodo.42");
-            assert_eq!(h.writes, 7);
+            assert_eq!(h.writes, 5);
         }
         let j = l.0.unwrap();
         assert_eq!(j["phase"], "published");
@@ -377,33 +357,24 @@ fn two_independent_editions_do_not_repeat_publication() {
 }
 #[test]
 fn revoke_at_each_boundary_then_resume_without_duplicate_writes() {
-    for stop in 1..=7 {
+    for stop in 1..=5 {
         let w = work(1);
         let (mut l, mut h) = (Memory::default(), Mock::default());
         let calls = std::cell::Cell::new(0);
         let check = |publishing| {
             calls.set(calls.get() + 1);
-            assert_eq!(publishing, calls.get() == 7);
+            assert_eq!(publishing, calls.get() == 5);
             ensure(calls.get() != stop, "withdrawn")
         };
-        assert!(run(
-            "77",
-            &w,
-            &fixture(b"pdf"),
-            &fixture(b"zip"),
-            &mut l,
-            &check,
-            &mut h
-        )
-        .is_err());
+        assert!(run("77", &w, &fixture(b"pdf"), &mut l, &check, &mut h).is_err());
         assert_eq!(h.writes, stop - 1);
         attempt(&w, &mut l, &mut h).unwrap();
-        assert_eq!(h.writes, 7);
+        assert_eq!(h.writes, 5);
     }
 }
 #[test]
 fn uncertain_write_survives_restart_without_resend() {
-    for timeout in 1..=7 {
+    for timeout in 1..=5 {
         let w = work(1);
         let mut l = Memory::default();
         let mut h = Mock {
@@ -415,7 +386,7 @@ fn uncertain_write_survives_restart_without_resend() {
         assert_eq!(h.writes, timeout);
         h.hide = false;
         let result = attempt(&w, &mut l, &mut h);
-        if timeout == 7 {
+        if timeout == 5 {
             assert_eq!(result.unwrap(), "10.5281/zenodo.42");
         } else {
             assert!(result.is_err());
@@ -438,7 +409,7 @@ fn refuses_invalid_or_cited_work_before_any_write() {
         ("/creators/0/person_or_org/family_name", json!("Other")),
         ("/creators/1/affiliations/0/name", json!("not approved")),
         ("/pdf/sha256", json!("0".repeat(64))),
-        ("/source/bytes", json!(1)),
+        ("/source/bytes", json!(0)),
     ] {
         let mut w = work(1);
         *w.pointer_mut(path).unwrap() = value;
@@ -459,13 +430,17 @@ fn blocks_another_record_or_draft_changed_before_publish() {
             corrupt: true,
             ..Default::default()
         },
+        Mock {
+            extra_file: true,
+            ..Default::default()
+        },
     ] {
         let mut h = h;
         let mut l = Memory::default();
         let w = work(1);
         for _ in 0..2 {
             assert!(attempt(&w, &mut l, &mut h).is_err());
-            assert_eq!(h.writes, 6);
+            assert_eq!(h.writes, 4);
         }
     }
     let (mut l, mut h) = (
@@ -480,18 +455,18 @@ fn blocks_another_record_or_draft_changed_before_publish() {
             attempt(&work(1), &mut l, &mut h),
             Err(Error::Uncertain(_))
         ));
-        assert_eq!(h.writes, 7);
+        assert_eq!(h.writes, 5);
     }
     h.foreign = false;
     assert_eq!(
         attempt(&work(1), &mut l, &mut h).unwrap(),
         "10.5281/zenodo.42"
     );
-    assert_eq!(h.writes, 7);
+    assert_eq!(h.writes, 5);
 }
 #[test]
 fn definite_rejection_only_allows_the_exact_same_request() {
-    for (reject, status) in (1..=7).flat_map(|step| [(step, 422), (step, 401)]) {
+    for (reject, status) in (1..=5).flat_map(|step| [(step, 422), (step, 401)]) {
         let w = work(1);
         let mut h = Mock {
             reject,
@@ -511,7 +486,7 @@ fn definite_rejection_only_allows_the_exact_same_request() {
         ));
         assert_eq!(h.writes, reject);
         attempt(&w, &mut l, &mut h).unwrap();
-        assert_eq!(h.writes, 8);
+        assert_eq!(h.writes, 6);
     }
 }
 
@@ -537,7 +512,7 @@ impl Checkpoints for Loss {
 }
 #[test]
 fn crash_before_intent_or_after_send_does_not_resend() {
-    for fail in 1..=15 {
+    for fail in 1..=11 {
         let mut l = Loss {
             store: Memory::default(),
             fail,
@@ -545,28 +520,81 @@ fn crash_before_intent_or_after_send_does_not_resend() {
         };
         let mut h = Mock::default();
         let w = work(1);
-        assert!(run(
-            "77",
-            &w,
-            &fixture(b"pdf"),
-            &fixture(b"zip"),
-            &mut l,
-            &|_| Ok(()),
-            &mut h
-        )
-        .is_err());
+        assert!(run("77", &w, &fixture(b"pdf"), &mut l, &|_| Ok(()), &mut h).is_err());
         let first = h.writes;
-        assert_eq!(first, (fail / 2).min(7));
+        assert_eq!(first, (fail / 2).min(5));
         let next = attempt(&w, &mut l.store, &mut h);
-        if fail % 2 == 0 && fail <= 12 {
+        if fail % 2 == 0 && fail <= 8 {
             assert!(matches!(next, Err(Error::Uncertain(_))));
             assert_eq!(h.writes, first);
         } else {
             assert!(next.is_ok(), "{fail} {next:?}");
-            assert_eq!(h.writes, 7);
+            assert_eq!(h.writes, 5);
         }
     }
 }
+#[test]
+fn unsegmented_deposit_checks_the_normalized_registry_name_and_recovers_once() {
+    for name in ["paper-author", "星河", "Zhao Ling", "de la Cruz"] {
+        let mut w = work(1);
+        w["authors"][0]["name"] = json!(name);
+        w["creators"][0]["person_or_org"] = json!({"type":"personal","family_name":name});
+        let key = operation_key(&w).unwrap();
+        let expected = metadata::preview(&w, &key).unwrap();
+        let person = &expected["metadata"]["creators"][0]["person_or_org"];
+        assert_eq!(person, &w["creators"][0]["person_or_org"]);
+        assert_eq!(expected, metadata::draft(&w, &key).unwrap());
+        let mut h = Mock {
+            timeout: 5,
+            hide: true,
+            ..Default::default()
+        };
+        let mut l = Memory::default();
+        assert!(attempt(&w, &mut l, &mut h).is_err());
+        assert_eq!(h.writes, 5);
+        h.hide = false;
+        h.draft["metadata"]["creators"][0]["person_or_org"]["name"] = json!(name);
+        assert_eq!(attempt(&w, &mut l, &mut h).unwrap(), "10.5281/zenodo.42");
+        assert_eq!(h.writes, 5);
+        h.draft["metadata"]["creators"][0]["person_or_org"]["name"] = json!(format!("{name}, "));
+        assert!(metadata::verify(&h.draft, &expected, &w, 42, true).is_err());
+    }
+}
+
+#[test]
+fn same_display_name_binds_each_identifier_to_its_position() {
+    let mut w = work(1);
+    for (i, id) in ["0000-0002-1825-0097", "0000-0001-5109-3700"]
+        .iter()
+        .enumerate()
+    {
+        if i == 1 {
+            w["authors"].as_array_mut().unwrap().insert(1, Value::Null);
+            w["creators"].as_array_mut().unwrap().insert(1, Value::Null);
+        }
+        w["authors"][i] = json!({"name":"星河","orcid":id});
+        w["creators"][i] = json!({"person_or_org":{"type":"personal","family_name":"星河",
+            "identifiers":[{"scheme":"orcid","identifier":id}]}});
+    }
+    let expected = metadata::draft(&w, &operation_key(&w).unwrap()).unwrap();
+    let mut h = Mock::default();
+    attempt(&w, &mut Memory::default(), &mut h).unwrap();
+    let mut saved = h.draft;
+    metadata::verify(&saved, &expected, &w, 42, true).unwrap();
+    saved["metadata"]["creators"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    assert!(metadata::verify(&saved, &expected, &w, 42, true).is_err());
+    for id in ["0000-0002-1825-0097", "0000-0002-1825-0098"] {
+        w["authors"][1]["orcid"] = json!(id);
+        w["creators"][1]["person_or_org"]["identifiers"][0]["identifier"] = json!(id);
+        let mut blocked = Mock::default();
+        assert!(attempt(&w, &mut Memory::default(), &mut blocked).is_err());
+        assert_eq!(blocked.writes, 0);
+    }
+}
+
 #[test]
 fn orcid_preserved_and_registry_response_must_be_well_formed() {
     let mut w = work(1);
@@ -614,7 +642,6 @@ fn shared_store_keeps_distinct_works_and_conflicting_draft_pid_is_blocked() {
             "77",
             &work(seed),
             &fixture(b"pdf"),
-            &fixture(b"zip"),
             &mut ledger,
             &|_| Ok(()),
             h,
@@ -628,7 +655,7 @@ fn shared_store_keeps_distinct_works_and_conflicting_draft_pid_is_blocked() {
     two.draft["pids"] = json!({});
     call(2, &mut two).unwrap();
     call(1, &mut one).unwrap();
-    assert_eq!(one.writes, 7);
+    assert_eq!(one.writes, 5);
     assert_eq!(ledger.0.len(), 2);
 }
 
@@ -652,7 +679,6 @@ fn ambiguous_create_acknowledgement_is_read_only_on_replay() {
             "77",
             &work(1),
             &fixture(b"pdf"),
-            &fixture(b"zip"),
             &mut ledger,
             &|_| Ok(()),
             &mut http,
@@ -676,8 +702,8 @@ mod request_builder {
             ("POST", "", b"{}".as_slice(), RDM),
             (
                 "PUT",
-                "/42/draft/files/source.zip/content",
-                b"zip",
+                "/42/draft/files/paper.pdf/content",
+                b"pdf",
                 "application/json",
             ),
             ("GET", "/42/draft/files/paper.pdf/content", b"", "*/*"),
@@ -740,7 +766,7 @@ fn owner_checked_on_create_and_again_just_before_publish() {
                     attempt(&work(1), &mut ledger, &mut h).is_err(),
                     "mismatched draft owner accepted: {user}, create={create}"
                 );
-                assert_eq!(h.writes, if create { 1 } else { 6 });
+                assert_eq!(h.writes, if create { 1 } else { 4 });
             }
         }
     }
@@ -861,7 +887,6 @@ fn failed_reads_leave_the_put_unsent_but_a_lost_write_cannot_be_replayed() {
                         "77",
                         &work(1),
                         &fixture(b"pdf"),
-                        &fixture(b"zip"),
                         ledger,
                         &|_| Ok(()),
                     )
@@ -884,14 +909,14 @@ fn failed_reads_leave_the_put_unsent_but_a_lost_write_cannot_be_replayed() {
                     }
                     "draft" => {
                         assert_eq!(job["phase"], "prepared");
-                        assert_eq!(writes.get(), 6);
+                        assert_eq!(writes.get(), 4);
                     }
                     _ => {
                         assert_eq!(job["phase"], "prepared");
                         assert!(job["steps"].get("put_pdf").is_none());
                         assert_eq!(writes.get(), 2);
                         assert_eq!(submit(&mut ledger).unwrap(), "10.5281/zenodo.42");
-                        assert_eq!(writes.get(), 7);
+                        assert_eq!(writes.get(), 5);
                     }
                 }
             },
@@ -902,7 +927,7 @@ fn failed_reads_leave_the_put_unsent_but_a_lost_write_cannot_be_replayed() {
 #[test]
 fn blocking_deposit_recovers_only_original_record_for_same_platform() {
     let mut mock = Mock {
-        timeout: 7,
+        timeout: 5,
         create_owner: Some(json!("77")),
         ..Default::default()
     };
@@ -951,7 +976,6 @@ fn blocking_deposit_recovers_only_original_record_for_same_platform() {
                     uploader,
                     &w,
                     &fixture(b"pdf"),
-                    &fixture(b"zip"),
                     &mut ledger,
                     &|_| {
                         checks.set(checks.get() + 1);
@@ -960,14 +984,14 @@ fn blocking_deposit_recovers_only_original_record_for_same_platform() {
                 )
             };
             assert!(matches!(call("mock-first", "77"), Err(Error::Uncertain(_))));
-            assert_eq!(calls.borrow().len(), 11);
+            assert_eq!(calls.borrow().len(), 8);
             assert!(matches!(call("mock-second", "78"), Err(Error::Conflict(_))));
-            assert_eq!(calls.borrow().len(), 11);
+            assert_eq!(calls.borrow().len(), 8);
             for _ in 0..2 {
                 assert_eq!(call("mock-second", "77").unwrap(), "10.5281/zenodo.42");
             }
-            assert_eq!(checks.get(), 7);
-            assert_eq!(calls.borrow()[11..], [("GET".to_owned(), "/42".to_owned())]);
+            assert_eq!(checks.get(), 5);
+            assert_eq!(calls.borrow()[8..], [("GET".to_owned(), "/42".to_owned())]);
             assert!(!ledger.0.unwrap().to_string().contains("mock-"));
         },
     );
@@ -987,7 +1011,6 @@ fn account_and_original_owner_are_required_before_a_resumed_write() {
                 uploader,
                 &w,
                 &fixture(b"pdf"),
-                &fixture(b"zip"),
                 &mut ledger,
                 &|_| Ok(()),
                 &mut h
@@ -1018,7 +1041,7 @@ fn account_and_original_owner_are_required_before_a_resumed_write() {
 fn public_record_may_redact_owner_but_must_not_contradict_it() {
     let w = work(1);
     let mut h = Mock {
-        timeout: 7,
+        timeout: 5,
         ..Default::default()
     };
     let mut ledger = Memory::default();
@@ -1036,7 +1059,7 @@ fn public_record_may_redact_owner_but_must_not_contradict_it() {
         attempt(&w, &mut ledger, &mut h).unwrap(),
         "10.5281/zenodo.42"
     );
-    assert_eq!(h.writes, 7);
+    assert_eq!(h.writes, 5);
 }
 
 #[test]
@@ -1078,14 +1101,14 @@ fn version_update_recovers_publication_on_the_original_parent() {
     assert_ne!(first, operation_key(&w).unwrap());
     let mut ledger = Memory::default();
     let mut h = Mock {
-        timeout: 8,
+        timeout: 6,
         ..Mock::default()
     };
     assert!(matches!(
         attempt(&w, &mut ledger, &mut h),
         Err(Error::Uncertain(_))
     ));
-    assert_eq!(h.writes, 8);
+    assert_eq!(h.writes, 6);
     assert_eq!(h.draft["parent"]["id"], "40");
     h.draft["parent"]["id"] = json!("99");
     assert!(attempt(&w, &mut ledger, &mut h).is_err());
@@ -1094,7 +1117,105 @@ fn version_update_recovers_publication_on_the_original_parent() {
         attempt(&w, &mut ledger, &mut h).unwrap(),
         "10.5281/zenodo.42"
     );
-    assert_eq!(h.writes, 8);
+    assert_eq!(h.writes, 6);
+}
+
+#[test]
+fn old_draft_switches_in_place_only_before_file_initialization() {
+    let w = work(1);
+    let digest = operation_key(&w).unwrap();
+    let mut ledger = Memory::default();
+    let mut h = Mock::default();
+    let checks = std::cell::Cell::new(0);
+    let pause_before_init = |_: bool| {
+        checks.set(checks.get() + 1);
+        ensure(checks.get() == 1, "pause before file initialization")
+    };
+    assert!(run(
+        "77",
+        &w,
+        &fixture(b"pdf"),
+        &mut ledger,
+        &pause_before_init,
+        &mut h
+    )
+    .is_err());
+    assert_eq!(h.writes, 1);
+    let mut old = ledger.0.unwrap();
+    old["kind"] = json!(LEGACY_KIND);
+    assert_eq!(old["cursor"], 1);
+    assert_eq!(old["deposit_id"], 42);
+
+    let mut uncertain = old.clone();
+    uncertain["phase"] = json!("uncertain");
+    uncertain["steps"]["init"] =
+        json!({"status":"uncertain","request_sha256":digest_legacy_init()});
+    let mut unresolved = Memory(Some(uncertain.clone()));
+    assert!(matches!(
+        attempt(&w, &mut unresolved, &mut h),
+        Err(Error::Uncertain(_))
+    ));
+    assert_eq!(unresolved.0, Some(uncertain));
+    assert!(h.reads.is_empty());
+    assert_eq!(h.writes, 1);
+
+    let mut resumable = Memory(Some(old));
+    assert_eq!(
+        attempt(&w, &mut resumable, &mut h).unwrap(),
+        "10.5281/zenodo.42"
+    );
+    let completed = resumable.0.unwrap();
+    assert_eq!(completed["key"], digest);
+    assert_eq!(completed["deposit_id"], 42);
+    assert_eq!(completed["kind"], KIND);
+    assert_eq!(h.writes, 5);
+}
+
+fn digest_legacy_init() -> String {
+    let old_files = json!([{"key":"paper.pdf"},{"key":"source.zip"}]);
+    digest(&json!([
+        "POST",
+        "/42/draft/files",
+        sha(old_files.to_string().as_bytes())
+    ]))
+}
+
+#[test]
+fn uncertain_legacy_publish_reads_the_original_record_without_writing() {
+    let w = work(1);
+    let mut ledger = Memory::default();
+    let mut h = Mock {
+        timeout: 5,
+        ..Default::default()
+    };
+    assert!(matches!(
+        attempt(&w, &mut ledger, &mut h),
+        Err(Error::Uncertain(_))
+    ));
+    let job = ledger.0.as_mut().unwrap();
+    job["kind"] = json!(LEGACY_KIND);
+    job["cursor"] = json!(6);
+    job["steps"]["init"]["request_sha256"] = json!(digest_legacy_init());
+    job["steps"]["put_source"] = json!({"status":"confirmed",
+        "request_sha256":digest(&json!(["PUT", "/42/draft/files/source.zip/content", sha(b"zip")]))});
+    job["steps"]["commit_source"] = json!({"status":"confirmed",
+        "request_sha256":digest(&json!(["POST", "/42/draft/files/source.zip/commit", sha(&[])]))});
+    h.reads.clear();
+    assert_eq!(
+        attempt(&w, &mut ledger, &mut h).unwrap(),
+        "10.5281/zenodo.42"
+    );
+    assert_eq!(h.reads, ["/42"]);
+    assert_eq!(h.writes, 5);
+    let job = ledger.0.as_ref().unwrap();
+    assert_eq!(job["kind"], LEGACY_KIND);
+    assert_eq!(job["cursor"], 7);
+    assert_eq!(
+        attempt(&w, &mut ledger, &mut h).unwrap(),
+        "10.5281/zenodo.42"
+    );
+    assert_eq!(h.reads, ["/42"]);
+    assert_eq!(h.writes, 5);
 }
 
 impl LostPublish {
@@ -1109,14 +1230,14 @@ impl LostPublish {
             return Ok(fixture_bytes(req.url().as_str()));
         }
         let mut server = self.0.lock().unwrap();
-        server.0.timeout = 7;
+        server.0.timeout = 5;
         let method = req.method().as_str();
         let path = req
             .url()
             .as_str()
             .strip_prefix("https://sandbox.zenodo.org/api/records")
             .unwrap();
-        if server.0.writes == 7 {
+        if server.0.writes == 5 {
             assert_eq!((method, path), ("GET", "/42"));
         }
         server.1 += 1;
@@ -1189,7 +1310,7 @@ fn publisher_repair_is_limited_to_the_original_rejected_publication() {
     let w = work(1);
     let mut ledger = Memory::default();
     let mut server = Mock {
-        reject: 7,
+        reject: 5,
         ..Default::default()
     };
     assert!(matches!(
@@ -1244,15 +1365,7 @@ fn publisher_repair_is_limited_to_the_original_rejected_publication() {
                 Ok(())
             }
         };
-        let result = run(
-            "77",
-            &input,
-            &fixture(b"pdf"),
-            &fixture(b"zip"),
-            &mut l,
-            &check,
-            &mut h,
-        );
+        let result = run("77", &input, &fixture(b"pdf"), &mut l, &check, &mut h);
         match case {
             "ok" | "lost" => {
                 if case == "lost" {

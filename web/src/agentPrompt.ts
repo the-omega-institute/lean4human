@@ -1,4 +1,5 @@
 import type { Locale } from './locale.ts'
+import { bylineOrcid } from './paperCitation.ts'
 import agreement from '../../api/src/research-agreement.json' with { type: 'json' }
 
 export const researchScopes = ['research', 'proof', 'inventory', 'paper', 'joint', 'identity', 'transfer', 'github', 'zenodo'] as const
@@ -32,10 +33,26 @@ export type ResearchTask = {
   route?: 'github' | 'private' | 'account'
   proofOnly?: boolean
   researchScopes?: readonly ResearchScope[]
+  byline?: ResearchByline
   site?: string
 }
 
 export type SkillTask = ResearchTask | { skill: 'chrono-app-participate'; goal: string }
+
+export type ResearchByline = { name: string; orcid: string }
+
+export function bylineName(raw: string) {
+  if (/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(raw)) return null
+  const name = raw.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+  return [...name].length <= 100 ? name : null
+}
+
+export function publicByline({ name, orcid }: ResearchByline): ResearchByline | 'invalidName' | 'invalidOrcid' {
+  const clean = bylineName(name)
+  if (!clean) return 'invalidName'
+  const id = orcid.trim() ? bylineOrcid(orcid) : ''
+  return id === null ? 'invalidOrcid' : { name: clean, orcid: id }
+}
 
 export function validResearchScopes(scopes: readonly ResearchScope[]) {
   const has = (scope: ResearchScope) => scopes.includes(scope)
@@ -43,6 +60,21 @@ export function validResearchScopes(scopes: readonly ResearchScope[]) {
     (!has('joint') || has('paper')) &&
     (!has('github') || has('identity') && has('transfer') && has('paper')) &&
     (!has('zenodo') || has('github') && has('joint'))
+}
+
+// The home dialog, account write and copied goal must all use the same decision.
+// Keep invalid combinations invalid rather than silently repairing them on copy.
+export function researchProposal(scopes: readonly ResearchScope[], author?: ResearchByline): {
+  scopes: ResearchScope[]
+  byline?: ResearchByline
+  error?: 'invalidName' | 'invalidOrcid'
+} {
+  if (!scopes.includes('github') || !validResearchScopes(scopes)) return { scopes: [...scopes] }
+  if (!author || bylineName(author.name) === '') {
+    return { scopes: scopes.filter(scope => scope === 'research' || scope === 'proof' || scope === 'inventory') }
+  }
+  const byline = publicByline(author)
+  return typeof byline === 'string' ? { scopes: [...scopes], error: byline } : { scopes: [...scopes], byline }
 }
 
 function researchMandate(scopes: readonly ResearchScope[] = [], copy: Record<string, string>) {
@@ -85,8 +117,17 @@ function researchGoal(task: ResearchTask, copy: Record<string, string>) {
   }
   if (!research) return task.route === 'account'
     ? [goal, copy.agentAccountTask, proofOnly && copy.agentProofOnly, link].filter(Boolean).join(' ') : goal
-  const limits = researchMandate(task.researchScopes, copy)
-  return [goal, limits, link].join(limits === copy.agentPrivate ? ' ' : '\n')
+  const { scopes, byline, error } = researchProposal(task.researchScopes ?? [], task.byline)
+  const limits = error ? copy.agentPrivate : researchMandate(scopes, copy)
+  if (limits === copy.agentPrivate) return [goal, limits, link].join(' ')
+  const lines = [goal, limits]
+  if (byline) {
+    lines.push(copy.directByline.replace('{name}', () => JSON.stringify(byline.name)))
+    if (byline.orcid) lines.push(copy.directOrcid.replace('{orcid}', byline.orcid))
+  } else if (scopes.length > 1 && !scopes.includes('paper')) {
+    lines.push(copy.directNoPaper)
+  }
+  return [...lines, link].join('\n')
 }
 
 export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {

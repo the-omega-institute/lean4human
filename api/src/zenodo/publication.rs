@@ -1,17 +1,18 @@
 //! Anonymous readback of the specific publication returned by Zenodo.
 //! A failed post-publication check must never cause another deposit.
 use super::rdm;
+use crate::auth_policy as policy;
 use reqwest::{header, Client, Method, Request, Response, Url};
 use serde_json::Value;
 use std::{future::Future, time::Duration};
 
 const RDM: &str = "application/vnd.inveniordm.v1+json";
 const CAP: usize = 2 * 1024 * 1024;
-const FILES: [(&str, &str); 2] = [("pdf", "paper.pdf"), ("source", "source.zip")];
 
-// verus-boundary 321c1abde53c26b968e4757d8ffa8170807b7e7cd095602aa3ca51e1790bfef0 Build a credential-free HTTPS client with a per-read deadline and no proxy, redirects or retries.
+// verus-boundary 79de3703bd244c156e65efd9429839514d9a20fc6a5356d68d6dd719ea4c6ed7 Build a credential-free HTTPS client with a per-read deadline and no proxy, redirects or retries.
 fn client() -> Option<Client> {
     Client::builder()
+        .tls_backend_preconfigured(crate::outbound_tls())
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -66,8 +67,15 @@ fn draft(work: &Value) -> Option<Value> {
     rdm::metadata::draft(work, &rdm::operation_key(work).ok()?).ok()
 }
 
-// verus-boundary 2049359f8df6c70d36596b99314f889119f9d9b85d4ae52eb92abd68e456c375 Bind the public RDM publication, version PID, distinct parent and exact file inventory to the approved draft.
-fn same_record(r: &Value, expected: &Value, work: &Value, id: u64, doi: &str) -> bool {
+// verus-boundary b5d848000deae37ef575378537da29f0edabc4462165c78900e2b9f29e9caf84 Bind the public RDM publication, version PID, distinct parent and exact file inventory to the approved draft.
+fn same_record(
+    r: &Value,
+    expected: &Value,
+    work: &Value,
+    id: u64,
+    doi: &str,
+    format: rdm::Files,
+) -> bool {
     let Some(parent) = r["parent"]["id"].as_str() else {
         return false;
     };
@@ -82,8 +90,8 @@ fn same_record(r: &Value, expected: &Value, work: &Value, id: u64, doi: &str) ->
             .parse::<u64>()
             .is_ok_and(|n| n > 0 && n != id && n.to_string() == parent)
         && work.get("parent_record").is_none_or(|p| p == parent)
-        && files.len() == FILES.len()
-        && FILES.iter().all(|&(kind, name)| {
+        && policy::zenodo_file_count(files.len(), format == rdm::Files::Legacy)
+        && format.entries().iter().all(|&(kind, name)| {
             files.get(name).is_some_and(|item| {
                 item["key"] == name
                     && item.get("status").is_none_or(|s| s == "completed")
@@ -109,11 +117,12 @@ async fn same_file(r: Response, descriptor: &Value) -> bool {
     descriptor["sha256"] == hash
 }
 
-// verus-boundary 4e5a074d62b4ad62774c9f1ac993fb20bb267ddc77bd8fb1b15b71184748962f Check the Zenodo version record and both files at the configured origin.
+// verus-boundary e5a441c73b78e7b7f08904cf558395705047a04443553f10caa705da0b75aef9 Check the version record and the files bound to its journal at the configured origin.
 async fn verified_parent<F: Future<Output = Option<Response>>>(
     origin: &str,
     work: &Value,
     doi: &str,
+    format: rdm::Files,
     send: impl Fn(Request) -> F,
 ) -> Option<String> {
     let base = format!("{origin}/api/records");
@@ -126,14 +135,14 @@ async fn verified_parent<F: Future<Output = Option<Response>>>(
     }
     let expected = draft(work)?;
     let record: Value = read(&send, Url::parse(&format!("{base}/{id}")).ok()?, RDM).await?;
-    if !same_record(&record, &expected, work, id, doi) {
+    if !same_record(&record, &expected, work, id, doi, format) {
         return None;
     }
     let parent = record["parent"]["id"].as_str()?;
     if record["parent"]["pids"]["doi"]["identifier"] != format!("{prefix}/zenodo.{parent}") {
         return None;
     }
-    for (kind, name) in FILES {
+    for &(kind, name) in format.entries() {
         let mut response = send(get(
             Url::parse(&format!("{base}/{id}/files/{name}/content")).ok()?,
             "*/*",
@@ -155,15 +164,20 @@ async fn verify_with<F: Future<Output = Option<Response>>>(
     doi: &str,
     send: impl Fn(Request) -> F,
 ) -> bool {
-    verified_parent("https://zenodo.org", work, doi, send)
+    verified_parent("https://zenodo.org", work, doi, rdm::Files::Legacy, send)
         .await
         .is_some()
 }
 
-// verus-boundary 12e8085801bc804f019007f0fc68beeac325b003f081c3369a2bc3e50a553b7f Use the original publishing service to verify the version and concept identifier.
-pub(super) async fn verified(origin: &str, work: &Value, doi: &str) -> Option<String> {
+// verus-boundary 0ff9179f899dbf23fd563bf76c7d6cad6a224733c3fe7a5ce4a02bee8e330a8b Use the original publishing service to verify the version and concept identifier.
+pub(super) async fn verified(
+    origin: &str,
+    work: &Value,
+    doi: &str,
+    format: rdm::Files,
+) -> Option<String> {
     let client = client()?;
-    verified_parent(origin, work, doi, |req| {
+    verified_parent(origin, work, doi, format, |req| {
         let client = &client;
         async move {
             let stage = if req.url().origin().ascii_serialization() != origin {

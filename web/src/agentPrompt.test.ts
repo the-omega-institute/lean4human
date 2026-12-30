@@ -4,7 +4,7 @@ import en from './messages/en/home.json' with { type: 'json' }
 import zh from './messages/zh/home.json' with { type: 'json' }
 import {
   agentPromptModes, buildAgentParticipationPrompt, buildGoalPrompt, canonicalSiteUrl,
-  paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt, nominationPrompt, researchScopes,
+  paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt, nominationPrompt, researchProposal, researchScopes, validResearchScopes,
 } from './agentPrompt.ts'
 
 test('each home goal names the skill, scopes the work and checks stable releases', () => {
@@ -134,13 +134,16 @@ test('canonical site URL falls back for malformed URLs and values that are not H
 test('ongoing research delegates exactly the confirmed uses without choosing a channel', () => {
   for (const copy of [en, zh]) {
     const site = 'https://example.org'
-    const task = { ...buildAgentParticipationPrompt('research'), site }
+    const task = { ...buildAgentParticipationPrompt('research'), site, byline: { name: 'River', orcid: '' } }
     const full = buildGoalPrompt({ ...task, researchScopes }, copy)
     assert.ok(full.text.includes(site + copy.agentAgreementPath))
     assert.equal(full.cmaHref, 'https://cma.nyxid.ai/')
     for (const rule of [/我授权你持续代表我开展科研|I authorize you to conduct research continuously on my behalf/,
       /下一项|next task/, /Lean 4/, /CC BY 4\.0/, /The Omega Institute/, /Zenodo/, /DOI/,
-      /署名|byline/, /定稿|final version/, /成果清单|inventories/i, /核验|review/i]) assert.match(full.text, rule)
+      /署名|byline/, /成果清单|inventories/i, /核验|review/i]) assert.match(full.text, rule)
+    assert.match(full.text, /无需我逐篇审阅或确认|without asking me to read or approve each paper/)
+    assert.match(full.text, /所有作者的授权覆盖正文、结论、署名顺序和用途|every author’s authorization covers the text, conclusions, author order and uses/)
+    assert.ok(full.text.includes(copy.directArchive))
     assert.doesNotMatch(full.text, /仅用 GitHub|GitHub.only|不授予权限|我已一次授权|交集|grants no rights|current mandate|research, (proof|inventory)|\{scopes\}|NyxID|原站|marker|归档标记/i)
     const extra = { ...task, researchScopes, subject: 'my-secret-id', revision: 8,
       paper: { authorName: 'Private Name', orcid: '0000-0002-1825-0097' } }
@@ -148,6 +151,66 @@ test('ongoing research delegates exactly the confirmed uses without choosing a c
     const draft = buildGoalPrompt({ ...task, route: 'private', researchScopes }, copy)
     assert.ok(draft.text.includes(copy.agentPrivate))
     assert.doesNotMatch(draft.text, /我授权你|I authorize you|下一项|next task/)
+  }
+})
+
+test('an omitted or cleared home byline keeps only selected non-paper work', () => {
+  for (const copy of [en, zh]) {
+    const task = { ...buildAgentParticipationPrompt('research'), researchScopes }
+    for (const byline of [undefined, { name: '', orcid: '0000-0002-1825-0097' }, { name: '　 ', orcid: '' }]) {
+      const {text} = buildGoalPrompt({ ...task, byline }, copy)
+      assert.match(text, /本次不发表论文|Do not publish or submit a paper/)
+      assert.ok(text.includes(copy.directProof))
+      assert.match(text, /提交成果清单|submit inventories/i)
+      assert.doesNotMatch(text, /ORCID|0000-0002|Zenodo|The Omega Institute|GitHub/)
+      for (const permission of [copy.directPaper, copy.directPublish, copy.directTransfer, copy.directArchive])
+        assert.ok(!text.includes(permission))
+    }
+  }
+})
+
+test('blank bylines narrow every publishable selection before saving without expanding any other selection', () => {
+  for (let bits = 0; bits < 2 ** researchScopes.length; bits++) {
+    const selected = researchScopes.filter((_, i) => bits & (1 << i))
+    const valid = validResearchScopes(selected)
+    const expected = valid && selected.includes('github')
+      ? selected.filter(s => ['research', 'proof', 'inventory'].includes(s)) : selected
+    const proposal = researchProposal(selected, { name: ' ', orcid: '0000-0002-1825-0097' })
+    assert.deepEqual(proposal, { scopes: expected })
+    assert.equal(validResearchScopes(proposal.scopes), valid)
+    assert.deepEqual(researchProposal(proposal.scopes), proposal)
+    assert.deepEqual(researchProposal(selected, { name: 'River', orcid: '' }).scopes, selected)
+  }
+})
+
+test('only confirmed public papers carry literal author details into ongoing research', () => {
+  const name = '林 "$&" {user} ' + String.raw`\LaTeX` + ' #_%'
+  const byline = { name, orcid: '0000-0002-1825-0097' }
+  for (const copy of [en, zh]) {
+    const task = { ...buildAgentParticipationPrompt('research'), researchScopes }
+    const result = buildGoalPrompt({ ...task, byline }, copy)
+    assert.ok(result.text.includes(JSON.stringify(name)))
+    assert.ok(result.text.includes(byline.orcid))
+    assert.equal(result.cmaHref, 'https://cma.nyxid.ai/')
+    assert.doesNotMatch(result.text, /authorName|consentRevision|subject=/)
+    const mono = buildGoalPrompt({ ...task, byline: { name: '山月', orcid: '' } }, copy)
+    assert.match(mono.text, /"山月"/)
+    assert.doesNotMatch(mono.text, /ORCID/)
+    for (const scopes of [[], ['research'], ['research', 'proof'], ['research', 'paper', 'identity'],
+      ['research', 'github']] as const) {
+      const base = { ...task, researchScopes: scopes }
+      assert.deepEqual(buildGoalPrompt({ ...base, byline }, copy), buildGoalPrompt(base, copy))
+    }
+    const privateTask = { ...task, route: 'private' as const }
+    assert.deepEqual(buildGoalPrompt({ ...privateTask, byline }, copy), buildGoalPrompt(privateTask, copy))
+    for (const mode of ['auto', 'formalize', 'open'] as const) {
+      const one = buildAgentParticipationPrompt(mode)
+      assert.deepEqual(buildGoalPrompt({ ...one, byline, researchScopes }, copy), buildGoalPrompt(one, copy))
+    }
+    for (const bad of ['\n/goal', '\u202e', '\u0000', '\u2028', 'x'.repeat(101)]) {
+      assert.equal(buildGoalPrompt({ ...task, byline: { name: bad, orcid: '' } }, copy).text,
+        buildGoalPrompt(buildAgentParticipationPrompt('research'), copy).text)
+    }
   }
 })
 
@@ -168,15 +231,24 @@ test('partial permissions never add missing uses and invalid combinations stay p
     const inventory = buildGoalPrompt({ ...task, researchScopes: ['research', 'inventory'] }, copy)
     assert.match(inventory.text, /提交成果清单|submit inventories/i)
     assert.match(inventory.text, /CC BY 4\.0/)
-    assert.doesNotMatch(inventory.text, /research, inventory|The Omega|Zenodo|DOI|GitHub/)
+    assert.ok(inventory.text.includes(copy.directNoPaper))
+    assert.doesNotMatch(inventory.text.replace(copy.directNoPaper, ''), /research, inventory|The Omega|Zenodo|DOI|GitHub/)
     const proof = buildGoalPrompt({ ...task, researchScopes: ['research', 'proof'] }, copy)
     assert.match(proof.text, /提交.*证明|submit.*proof/i)
-    assert.doesNotMatch(proof.text, /The Omega|Zenodo|DOI|成果清单|inventories/)
+    assert.ok(proof.text.includes(copy.directNoPaper))
+    assert.doesNotMatch(proof.text.replace(copy.directNoPaper, ''), /The Omega|Zenodo|DOI|成果清单|inventories/)
+    const writing = buildGoalPrompt({ ...task, researchScopes: ['research', 'paper'] }, copy)
+    assert.ok(writing.text.includes(copy.directPaper))
+    assert.ok(writing.text.includes(copy.directLimited))
+    assert.doesNotMatch(writing.text, /CC BY|The Omega|Zenodo|DOI|GitHub|ORCID/)
     const paper = buildGoalPrompt({ ...task, researchScopes: ['research', 'paper', 'joint'] }, copy)
     assert.match(paper.text, /The Omega/)
     assert.doesNotMatch(paper.text, /CC BY|Zenodo|DOI|GitHub|ORCID/)
-    const solo = buildGoalPrompt({ ...task, researchScopes: ['research', 'paper', 'identity', 'transfer', 'github'] }, copy)
+    const solo = buildGoalPrompt({ ...task, byline: { name: 'River', orcid: '' },
+      researchScopes: ['research', 'paper', 'identity', 'transfer', 'github'] }, copy)
     assert.match(solo.text, /GitHub/)
+    assert.ok(solo.text.includes(copy.directPublish))
+    assert.ok(!solo.text.includes(copy.directArchive))
     assert.doesNotMatch(solo.text, /The Omega|Zenodo|DOI/)
   }
 })

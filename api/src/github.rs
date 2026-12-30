@@ -242,9 +242,10 @@ struct Provider {
     mock_provider: Option<(reqwest::Client, Url)>,
 }
 
-// verus-boundary 14a7ae1afa8d35bf8fa27e98938782a35aa007a7788bf9613867a37d97b05b56 Disables redirects and automatic retries for GitHub OAuth exchanges and sets an eight-second timeout.
+// verus-boundary a3093a3057f8a64db94bd9c7fee9292d17af27fe32789ef9d9e13ad0f9aad75f Disables redirects and automatic retries for GitHub OAuth exchanges and sets an eight-second timeout.
 fn provider_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
+        .tls_backend_preconfigured(crate::outbound_tls())
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(8))

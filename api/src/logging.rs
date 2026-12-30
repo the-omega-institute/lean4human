@@ -141,6 +141,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn capture<T>(work: impl Future<Output = T>) -> (T, Vec<serde_json::Value>) {
+        // https://github.com/tokio-rs/tracing/issues/3611
+        // A lone capture can cache the first caller's thread-local filter.
+        // Register the unsubscribed case without changing any thread's default.
+        use std::sync::LazyLock;
+        use summer::tracing::{subscriber::NoSubscriber, Dispatch};
+        static UNSUBSCRIBED: LazyLock<Dispatch> =
+            LazyLock::new(|| Dispatch::new(NoSubscriber::default()));
+        LazyLock::force(&UNSUBSCRIBED);
         let bytes = Buffer::default();
         let writer = bytes.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -155,5 +163,19 @@ pub(crate) mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         (result, records)
+    }
+
+    #[tokio::test]
+    async fn capture_observes_an_event_first_emitted_on_an_unsubscribed_thread() {
+        fn emit(origin: &'static str) {
+            summer::tracing::info!(event = "capture_probe", origin);
+        }
+        let (_, logs) = capture(async {
+            std::thread::spawn(|| emit("other")).join().unwrap();
+            emit("captured");
+        })
+        .await;
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0]["fields"]["origin"], "captured");
     }
 }
