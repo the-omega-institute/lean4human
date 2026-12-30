@@ -94,14 +94,14 @@ rust_contracts: true
 strict_host_adapters: {}
 tool_install_channels: pinned
 tool_versions:
-    chrono-harness: v0.3.1
-    chrono-host-release: v0.2.3
-    chrono-inputs: v0.2.2
-    chrono-instructions: v0.1.28
-    chrono-judge-filemap: v0.1.24
-    chrono-judge-projects: v0.2.1
-    chrono-judge-registration: v0.2.6
-    chrono-judge-routes: v0.2.1
+    chrono-harness: v0.4.2
+    chrono-host-release: v0.2.4
+    chrono-inputs: v0.2.3
+    chrono-instructions: v0.1.29
+    chrono-judge-filemap: v0.1.25
+    chrono-judge-projects: v0.2.2
+    chrono-judge-registration: v0.2.9
+    chrono-judge-routes: v0.2.2
     chrono-pr: v0.3.0
-    chrono-worktree: v0.3.1
+    chrono-worktree: v0.3.6
 worktree_maintenance: false
