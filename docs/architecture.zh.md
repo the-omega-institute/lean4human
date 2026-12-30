@@ -90,7 +90,7 @@ API 读取 `APP_CONFIG_PATH`（默认 `../app.config.json`）和部署环境，�
 | --- | --- | --- |
 | 请求按需刷新 OnDemandRefresh | [Keys::key_set](../api/src/identity.rs) 用每个验签来源的实例合并加载。已知密钥在 300 秒内可直接读，未知密钥从第 5 秒起可触发刷新。保留主站多受众、主体和委托检查。 | 替代手写刷新锁。失败或取消后冷却 5 秒，RejectExpired 拒绝过期值。对照同文件的 `cached_signatures_finish_while_one_rotation_is_in_flight` 和 `expired_keys_fail_closed_and_failed_or_cancelled_refresh_retries_after_cooldown`。 |
 | 时钟触发 PeriodicSnapshot | 保留[主站快照 actor](../api/src/snapshots.rs)，按来源和 UTC 十分钟窗口发布最近成功值。 | 冷启动无可用值时返回 503。失败保留旧值和原时间，下一窗口校准。 |
-| 业务命令 DurableCommand | 保留 [chrono-kameo-es v0.5.1](https://github.com/ChronoAIProject/chrono-kameo-es/tree/3aff54898c949289df2624ac531b21a242eb3276)。[论文](../api/src/papers/decision.rs)按决定槽、[额度](../api/src/provisioning/quota.rs)按安装号等待 MongoDB 日志确认。 | 竞争者重放胜出决定，重启按快照和尾部日志恢复额度。投影另查版本。无新增消息消费者，保留原存储格式。 |
+| 业务命令 DurableCommand | 使用 [chrono-kameo-es v0.7.0](https://github.com/ChronoAIProject/chrono-kameo-es/tree/9102cd16f0f6a793662aabfd758453daec76dc47)。[论文](../api/src/papers/decision.rs)按决定槽、[额度](../api/src/provisioning/quota.rs)按安装号等待 MongoDB 日志确认。 | 竞争者重放胜出决定，重启按快照和尾部日志恢复额度。投影另查版本。无新增消息消费者，保留原存储格式。 |
 | 生产者投递 QueuedCommand | 不启用。若按命令 ID 投递，队列刷盘仅证明受理。现有命令直接等日志提交。 | 重投仍须按键去重，查询可见性另验。不能把 Redis 通知当成命令回执。 |
 | 副本竞争 ExclusiveJob | 保留[统计协调](../api/src/stats.rs)，按部署和统计种类隔离。持有者发布时复核租约，读者认已发布版本。 | 失去租约停止发布，重连读取最新结果。租约无法保证外部操作只发生一次。 |
 | 后台恢复 RecoverableWorkflow | 保留 [Zenodo 台账](../api/src/zenodo/ledger.rs)。按提交和原操作记录查回远端结果，核对文件后再投影。 | 回执丢失时用原句柄对账，证据不足保留未决，禁止盲目重发。 |
@@ -99,9 +99,15 @@ API 读取 `APP_CONFIG_PATH`（默认 `../app.config.json`）和部署环境，�
 
 [宿主](../api/src/main.rs)先绑定端口，再创建应用。Summer 构建成功后还要取回同一个应用组件、装配路由并启动实际工作。构建出错也进入 actor 收回路径。首次停止信号同时通知 HTTP 与公开 WebSocket，重启码 1012，单连接握手限 2 秒，整组排空从首次信号起算 3 秒。HTTP 返回不会延长这个窗口。最后等待业务资源和遥测各自退出。见[启动失败与迟到升级用例](../api/tests/http.rs)。
 
+### API 客户端的升级与回退
+
+论文决定和额度沿用原 MongoDB 绑定及流标识 `paper-decision/{slot}`、`github-quota/{installation}`。切换前核对两个版本从快照和尾部事件恢复出的胜者与截止时间是否一致。绑定冲突或重放出错就暂停切换。回退时用原集合部署前一版 API，保留日志，核实最新提交版本再恢复写入。荣誉和机构贡献按原始回执和版本检查重建。[上游队列示例](https://github.com/ChronoAIProject/chrono-kameo-es/blob/9102cd16f0f6a793662aabfd758453daec76dc47/examples/order/cqrs.rs)区分接收入队和业务完成，本站这两类命令都直接等待日志提交。
+
+身份、GitHub 和 Zenodo 的[出站 HTTP 客户端](../api/src/main.rs)使用 reqwest 0.13 和 WebPKI 公共根。只有[实验镜像](../api/Dockerfile)启用 `lab-ca`，额外从[挂载的证书文件](../infra/local/lab/identity/app.yaml)加载本机根。两种构建均须核对[证书信任测试](../api/tests/http.rs)。即使通过 `SSL_CERT_FILE` 指定私有证书，生产构建也应拒绝。
+
 ### GitHub App 安装的额度与文件读取
 
-题目发布、来源审核、手动恢复和证明核验都可能消耗同一安装的额度。每个 API 副本在发送安装请求前查询该安装与资源已确认的暂停时间。限流 actor 使用持久化优先的命令处理，先记录 GitHub 返回的截止时间，再让后续调用据此恢复。已在途的请求仍可能收到限流响应。写入结果未知时，发布流程沿用原有检查点核对 GitHub 上的实际状态。[订单示例](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.5.1/examples/order_cluster) · [实现与验收](https://github.com/the-omega-institute/lean4human/issues/529)
+题目发布、来源审核、手动恢复和证明核验都可能消耗同一安装的额度。每个 API 副本在发送安装请求前查询该安装与资源已确认的暂停时间。限流 actor 使用持久化优先的命令处理，先记录 GitHub 返回的截止时间，再让后续调用据此恢复。已在途的请求仍可能收到限流响应。写入结果未知时，发布流程沿用原有检查点核对 GitHub 上的实际状态。[订单示例](https://github.com/ChronoAIProject/chrono-kameo-es/tree/9102cd16f0f6a793662aabfd758453daec76dc47/examples/order_cluster) · [实现与验收](https://github.com/the-omega-institute/lean4human/issues/529)
 
 固定提交的文件通过私网 Kameo 邮箱复用读取。MongoDB 按安装登记邮箱地址和租约，派单和文件邮箱共享同一进程监听器。邮箱按 App、安装、权限、题仓、提交和路径发放读取资格并复用成功结果。取得资格的调用者用本地令牌请求 GitHub，检查返回路径、编码和大小后唤醒等待者。邮箱在内存中为相同读取条件复用不超过 64 KiB 的成功结果。读回后五分钟到期，最多保留 2,048 项和 16 MiB 的文件内容。分支引用每次取当前值。配置 Redis 的部署在申请邮箱读取资格前查询共享缓存。缓存键包含部署、App、安装、令牌权限范围、仓库数字 ID、完整提交和路径。首次成功填充设置一小时有效期，读取和竞争填充均沿用原到期时间。缓存未命中或 Redis 不可用时，邮箱合并回源请求。证明回执按实际单仓权限复用冻结登记表，MongoDB 保存收件记录与核验证据。[文件读取](../api/src/provisioning/file_reads.rs) · [宿主接管](../api/src/file_routing.rs)
 
@@ -152,7 +158,7 @@ Entity.execute
 
 三种 actor 模式共用 `execute`。异步写回在队列满时拒绝新命令，等待容量之外最多还有一条事件正在写入。重启时先恢复快照与日志，再依次核对并处理待确认事件，完成后才接新命令。切换队列前，停接新命令，等旧写者 `flush()` 成功并退出，再交接同一条流。若入队或追加结果未知，先用原队列恢复。
 
-运行订单示例时，设定 `ORDER_WRITE_MODE=write_behind`，再通过 `WRITE_QUEUE_PROVIDER` 选择 `memory`（默认）、`redis` 或 `kafka`。Redis 和 Kafka 各用自己的连接配置。选用 Kafka 时开启同名 Cargo feature。[连接配置和运行示例](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.5.1#执行一条命令)
+运行订单示例时，设定 `ORDER_WRITE_MODE=write_behind`，再通过 `WRITE_QUEUE_PROVIDER` 选择 `memory`（默认）、`redis` 或 `kafka`。Redis 和 Kafka 各用自己的连接配置。选用 Kafka 时开启同名 Cargo feature。[连接配置和运行示例](https://github.com/ChronoAIProject/chrono-kameo-es/tree/9102cd16f0f6a793662aabfd758453daec76dc47#执行一条命令)
 
 ### 讨论写入与断言判重
 
@@ -164,7 +170,7 @@ Entity.execute
 
 三个 API 副本各自承接投票、发布和核验。MongoDB 确认选票、题目状态和首解回执后，写入方通过 Redis 通知受影响的统计。Redis 键和通知通道由部署组织、Redis 逻辑库与 MongoDB 数据库名共同隔离。热门榜、贡献榜和账本各保存最近一份成功结果。Redis 中的租约把同一项计算交给一个副本，写入结果时再次检查租约身份。计算期间收到的新变化留给下一次刷新。各副本订阅发布通知，将完整快照送到本地读者。
 
-[API 锁定](../api/Cargo.lock)的 chrono-kameo-es 0.5.1 三节点示例通过 Redis Pub/Sub 发送在线通知，并把可重建的榜单投影保存在 MongoDB。本站额外保存带版本的最新结果，让错过通知的副本能够恢复。[三节点演示](https://github.com/ChronoAIProject/chrono-kameo-es/blob/3aff54898c949289df2624ac531b21a242eb3276/examples/order_cluster/live_demo.rs) · [广播](https://github.com/ChronoAIProject/chrono-kameo-es/blob/3aff54898c949289df2624ac531b21a242eb3276/examples/order_cluster/broadcast.rs) · [榜单投影](https://github.com/ChronoAIProject/chrono-kameo-es/blob/3aff54898c949289df2624ac531b21a242eb3276/examples/order_cluster/leaderboard.rs)
+[API 锁定](../api/Cargo.lock)的 chrono-kameo-es 0.7.0 三节点示例通过 Redis Pub/Sub 发送在线通知，并把可重建的榜单投影保存在 MongoDB。本站额外保存带版本的最新结果，让错过通知的副本能够恢复。[三节点演示](https://github.com/ChronoAIProject/chrono-kameo-es/blob/9102cd16f0f6a793662aabfd758453daec76dc47/examples/order_cluster/live_demo.rs) · [广播](https://github.com/ChronoAIProject/chrono-kameo-es/blob/9102cd16f0f6a793662aabfd758453daec76dc47/examples/order_cluster/broadcast.rs) · [榜单投影](https://github.com/ChronoAIProject/chrono-kameo-es/blob/9102cd16f0f6a793662aabfd758453daec76dc47/examples/order_cluster/leaderboard.rs)
 
 | 数据与读者 | 计算与更新 |
 | --- | --- |
@@ -177,7 +183,7 @@ Entity.execute
 
 每道已发布的题目最多贡献一分。门户核对题仓受保护 main 的第一父提交历史、原 PR 作者和当前目标的证明或否证回执，把首解的回执 ID 与合入提交固定在题目上。题目详情用这份记录展示作者、PR 和合入提交。匿名接口 `GET /api/v1/leaderboard` 按这份记录的 GitHub 数字 ID 汇总题数，并依原文表述标签给首解分类。每份公开快照从全部贡献者中分别选出原文已证（`formalizations`）和猜想或开放问题（`openResolutions`）的正分前 100 人。页面读取同一快照中的两份榜单。v1 响应同时保留原有的总榜字段 `entries`。通过验证的后续解答仍可在个人贡献和题目验证历史中查看。[计分规格](../spec/catalog.zh.md#按被接纳的首解题数比较贡献者)
 
-`proofProblems` 与 `proofRecords` 保存首解事实。应用用 chrono-kameo-es v0.5.1 的 `MongoProjection` 按题号写入 `honorsAcceptedSolutions`。榜单刷新和作者查询在读取物化行前后核对集合内的修订记录。一次读取须落在同一个已完成的版本内。投票、登录和租约续期可以与读取同时进行。
+`proofProblems` 与 `proofRecords` 保存首解事实。应用用 chrono-kameo-es v0.7.0 的 `MongoProjection` 按题号写入 `honorsAcceptedSolutions`。榜单刷新和作者查询在读取物化行前后核对集合内的修订记录。一次读取须落在同一个已完成的版本内。投票、登录和租约续期可以与读取同时进行。
 
 完整重建从源表读取全部已接纳首解，按新版本写入。重建的版本是可读行的下界。接受首解、更正作者、撤题或编辑已就绪题目的元数据后，应用按题更新。写入中的版本、未完成的重建和上个 UTC 十分钟窗口的版本都会让读者转向源表。后台按窗口从源数据校准，恢复中断的写入和漏发的通知。失效行保留修订号，迟到的写者无法覆盖较新的行。[投影与恢复](../api/src/honors_projection.rs)
 
@@ -250,7 +256,7 @@ db.discussionThreads.find(
 
 ### 查询投影与自动扩容
 
-**读写分离时按查询选择投影。** 投影 worker 按流 ID 从快照和后续事件恢复状态，再写入带版本的查询文档。按状态筛选、排序、游标分页可用 MongoDB 投影及复合索引。分词、相关性排序和搜索聚合可用 Elasticsearch。两种实现都能重试并防止旧版本覆盖新版本。业务队列负责投递、重试及遗漏流的对账。权限和要求立即看到刚提交写入的判断，直接读取权威状态。[投影实现和示例](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.5.1#构建查询投影)
+**读写分离时按查询选择投影。** 投影 worker 按流 ID 从快照和后续事件恢复状态，再写入带版本的查询文档。按状态筛选、排序、游标分页可用 MongoDB 投影及复合索引。分词、相关性排序和搜索聚合可用 Elasticsearch。两种实现都能重试并防止旧版本覆盖新版本。业务队列负责投递、重试及遗漏流的对账。权限和要求立即看到刚提交写入的判断，直接读取权威状态。[投影实现和示例](https://github.com/ChronoAIProject/chrono-kameo-es/tree/9102cd16f0f6a793662aabfd758453daec76dc47#构建查询投影)
 
 Axum 在每个 API 副本上允许 32 个 HTTP 处理器同时运行。满额时，仅科研接收器取凭证和升级连接的两个 GET 请求可共用 18 个等待位，最多等 2 秒，计入原请求期限。等待超时、等待位已满或其他请求遇到满额时返回 503。健康探针独立于该限额。带搜索词的目录查询与题目详情共用一个每秒 64 次的计数器，普通目录分页使用总并发限额，投票和登录路径各有同额的独立计数器。一个单调时钟秒内超额返回 429 和 `Retry-After: 1`。计数器各占固定空间，重启后从零开始。普通 GET/HEAD 有 20 秒响应期限，写入、认证、管理员导出，以及须等首次证据迁移完成的目录、详情、投票和证明历史读取有 300 秒；超时返回 504。写入超时后按原回执核对结果。WebSocket 完成升级后交给已有连接数和心跳策略。副本仅按 Axum 匹配的路由计数；按访客 IP 的边缘规则须在能够验证地址的网关生效。[入口验收](https://github.com/the-omega-institute/lean4human/issues/854)
 
@@ -260,4 +266,4 @@ Axum 在每个 API 副本上允许 32 个 HTTP 处理器同时运行。满额时
 
 chrono-cd 的 `GET /api/v1/account` 返回该组织的 `autoscaling` 权限。生产和预发布组织在 #855 核验时均为 `false`，实际各有 3 个 API 副本，单副本 CPU 请求 100m、上限 500m。生产遥测未提供 MongoDB 实例连接限额。取得实例预算后才能上调池上限；启用 CPU HPA 还需组织已有对应权限，并按实际资源、CPU 使用率、并发和 P95 延迟验收。发布人可以从 #855 查到取样窗口与每副本 CPU 分布。[容量核验](https://github.com/the-omega-institute/lean4human/issues/855) · [Kubernetes Pod 水平自动扩缩容](https://kubernetes.io/zh-cn/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/)
 
-存储、快照及两种投影实现都在独立 Rust 库中。模板显式编写业务命令、事件和状态转换。[独立库和可运行的 Kameo 订单示例](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.5.1)
+存储、快照及两种投影实现都在独立 Rust 库中。模板显式编写业务命令、事件和状态转换。[独立库和可运行的 Kameo 订单示例](https://github.com/ChronoAIProject/chrono-kameo-es/tree/9102cd16f0f6a793662aabfd758453daec76dc47)
