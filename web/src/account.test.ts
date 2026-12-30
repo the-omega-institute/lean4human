@@ -1100,26 +1100,55 @@ test('account navigation and content follow the destination, deployment and conf
   }
 })
 
-test('public name candidates prefer the same account paper preference and never write it', async () => {
-  const { researchNameCandidate } = await import('./account.ts')
-  const signal = new AbortController().signal
+test('home prefill uses the saved byline before the binding and only reads the current account', async () => {
+  const { researchBylineCandidate } = await import('./account.ts')
+  const controller = new AbortController()
+  const { signal } = controller
   const paths: string[] = []
-  let name = 'Luna'
+  let preferences: PaperPreferences = { ...defaults, authorName: 'Luna', orcidSource: 'manual', orcid: manualId }
+  let binding: string | null = linkedId
   const request: typeof fetch = async (uri, options) => {
     assert.equal(options?.method ?? 'GET', 'GET')
     assert.equal(new Headers(options?.headers).get('X-Chrono-Expected-Subject'), 'Ada')
+    assert.equal(options?.signal, signal)
     paths.push(String(uri))
-    return Response.json(String(uri).endsWith('paper-preferences')
-      ? { authorName: name, revision: 2, mode: 'paper', orcid: null, orcidSource: 'none' }
-      : { enabled: true, identity: { githubId: '21', login: 'author21' },
-        delegation: 'none', renewRequested: false, accessExpiresAt: null, refreshExpiresAt: null })
+    if (String(uri).endsWith('paper-preferences')) return Response.json(preferences)
+    if (String(uri).endsWith('/orcid')) return Response.json({ enabled: true, orcid: binding, reward: 100 })
+    return Response.json({ enabled: true, identity: { githubId: '21', login: 'author21' },
+      delegation: 'none', renewRequested: false, accessExpiresAt: null, refreshExpiresAt: null })
   }
-  assert.equal(await researchNameCandidate('Ada', signal, request), 'Luna')
-  assert.deepEqual(paths, ['/api/v1/account/paper-preferences'])
-  name = ''
-  assert.equal(await researchNameCandidate('Ada', signal, request), 'author21')
-  assert.deepEqual(paths.slice(1), ['/api/v1/account/paper-preferences', '/api/auth/github/identity'])
-  await assert.rejects(researchNameCandidate('Ada', signal, async () => Response.json({}, { status: 409 })), /accountChanged/)
+  const read = () => researchBylineCandidate('Ada', signal, request)
+  assert.deepEqual(await read(), { name: 'Luna', orcid: manualId })
+  preferences = { ...preferences, orcidSource: 'linked', orcid: linkedId }
+  assert.deepEqual(await read(), { name: 'Luna', orcid: linkedId })
+  const paper = '/api/v1/account/paper-preferences'
+  assert.deepEqual(paths.splice(0), [paper, paper])
+  preferences = { ...defaults, authorName: 'Luna' }
+  assert.deepEqual(await read(), { name: 'Luna', orcid: linkedId })
+  assert.deepEqual(paths.splice(0), [paper, '/api/v1/account/orcid'])
+  preferences = defaults
+  assert.deepEqual(await read(), { name: 'author21', orcid: linkedId })
+  assert.deepEqual(paths.splice(0), [paper, '/api/auth/github/identity', '/api/v1/account/orcid'])
+  binding = null
+  assert.deepEqual(await read(), { name: 'author21', orcid: '' })
+  binding = '0000-0002-1825-0098'
+  assert.deepEqual(await read(), { name: 'author21', orcid: '' })
+  for (const endpoint of [paper, '/api/v1/account/orcid']) {
+    await assert.rejects(researchBylineCandidate('Ada', signal, (uri, options) =>
+      uri === endpoint ? Promise.resolve(Response.json({}, { status: 409 })) : request(uri, options)), /accountChanged/)
+  }
+  const unavailable = (endpoint: string) => researchBylineCandidate('Ada', signal, async (uri, options) =>
+    uri === endpoint ? Response.json({}, { status: 503 }) : request(uri, options))
+  assert.deepEqual(await unavailable('/api/v1/account/orcid'), { name: 'author21', orcid: '' })
+  preferences = { ...defaults, orcidSource: 'manual', orcid: manualId }
+  assert.deepEqual(await unavailable('/api/auth/github/identity'), { name: '', orcid: manualId })
+  await assert.rejects(researchBylineCandidate('Ada', signal, async (uri, options) =>
+    uri === '/api/auth/github/identity' ? Response.json({}, { status: 409 }) : request(uri, options)), /HTTP 409/)
+  preferences = defaults
+  await assert.rejects(researchBylineCandidate('Ada', signal, async (uri, options) => {
+    if (String(uri).endsWith('/orcid')) controller.abort()
+    return request(uri, options)
+  }), { name: 'AbortError' })
 })
 
 test('reopening a guest mandate distinguishes an omitted byline from explicitly excluding papers', async () => {
