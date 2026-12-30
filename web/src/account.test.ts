@@ -1122,6 +1122,26 @@ test('public name candidates prefer the same account paper preference and never 
   await assert.rejects(researchNameCandidate('Ada', signal, async () => Response.json({}, { status: 409 })), /accountChanged/)
 })
 
+test('reopening a guest mandate distinguishes an omitted byline from explicitly excluding papers', async () => {
+  const { homeResearchChoice } = await import('./account.ts')
+  const empty = { name: '　 ', orcid: '' }
+  const selection = ['research', 'proof', 'inventory', 'paper', 'joint', 'identity', 'transfer', 'github', 'zenodo'] as const
+  const blank = homeResearchChoice(selection, empty, true)
+  assert.deepEqual(blank.mandate, { scopes: ['research', 'proof', 'inventory'] })
+  assert.deepEqual(blank.editScopes, selection)
+  const excluded = homeResearchChoice(blank.mandate.scopes, empty, true)
+  assert.deepEqual(excluded.mandate, blank.mandate)
+  assert.ok(!excluded.editScopes.includes('github'))
+  const narrow = selection.filter(s => s !== 'inventory' && s !== 'joint' && s !== 'zenodo')
+  const guest = homeResearchChoice(narrow, empty, true)
+  assert.deepEqual(guest.mandate.scopes, ['research', 'proof'])
+  const named = homeResearchChoice(guest.editScopes, { name: '月', orcid: '' }, true)
+  assert.deepEqual(named.mandate, { scopes: narrow, byline: { name: '月', orcid: '' } })
+  assert.deepEqual(homeResearchChoice(named.editScopes, empty, true), guest)
+  const account = homeResearchChoice(selection, empty, false)
+  assert.deepEqual(account.editScopes, blank.mandate.scopes)
+})
+
 test('guest draft is limited to this tab, contains no consent and can be cleared', async () => {
   const { guestDraft, rememberGuestDraft } = await import('./account.ts')
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')

@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ShieldCheck, Square, SquareCheck } from 'lucide-react'
 import agreement from '../../api/src/research-agreement.json'
 import {
-  guestDraft, readResearchConsent, rememberGuestDraft,
+  guestDraft, homeResearchChoice, readResearchConsent, rememberGuestDraft,
   rememberResearchLogin, researchNameCandidate, saveResearchConsent, signInHref,
   type ResearchDecision,
 } from './account'
 import {
-  buildAgentParticipationPrompt, buildGoalPrompt, bylineName, researchProposal, researchScopes, validResearchScopes,
+  buildAgentParticipationPrompt, buildGoalPrompt, bylineName, researchScopes, validResearchScopes,
   type ResearchByline, type ResearchScope,
 } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
@@ -45,10 +45,10 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const trigger = useRef<HTMLButtonElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const [adjust, setAdjust] = useState(false)
-  const guest = home && subject === null
+  const guest = home === true && subject === null
   const [author, setAuthor] = useState(blank)
   const [restored, setRestored] = useState(false)
-  const [accepted, setAccepted] = useState<Mandate>()
+  const [accepted, setAccepted] = useState<ReturnType<typeof homeResearchChoice>>()
   const [copyNumber, setCopyNumber] = useState(0)
   const [record, setRecord] = useState<ResearchDecision>()
   const [draft, setDraft] = useState<ResearchScope[]>([...researchScopes])
@@ -103,26 +103,27 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const canEdit = guest || ready
   const selected = (scope: ResearchScope) => draft.includes(scope)
   const includeName = home && selected('github')
-  const proposal = includeName ? researchProposal(draft, author) : { scopes: draft }
+  const choice = home ? homeResearchChoice(draft, author, guest) : undefined
+  const proposal = choice?.mandate ?? { scopes: draft }
   const valid = validResearchScopes(proposal.scopes) && !proposal.error
   const changed = !record || JSON.stringify(record.scopes) !== JSON.stringify(proposal.scopes)
   const canConfirm = home || changed
   const full = proposal.scopes.length === researchScopes.length
   const unnamed = includeName && bylineName(author.name) === ''
   // An older account decision authorizes purposes but has no confirmed name for the clipboard.
-  const current = canEdit && accepted ? accepted
+  const current = canEdit && accepted ? accepted.mandate
     : active && !record.scopes.includes('github') ? { scopes: record.scopes } : undefined
-  const task = (choice?: Mandate) => ({
-    ...buildAgentParticipationPrompt('research'), researchScopes: choice?.scopes ?? [], byline: choice?.byline,
+  const task = (mandate?: Mandate) => ({
+    ...buildAgentParticipationPrompt('research'), researchScopes: mandate?.scopes ?? [], byline: mandate?.byline,
     site: typeof window === 'undefined' ? undefined : window.location.origin,
   })
   const time = (at: number) => formatEventTime(locale, new Date(at).toISOString())
 
   async function change(stop: boolean) {
     if (writing.current || !canEdit || (!stop && !(confirmed && valid && canConfirm))) return
-    if (guest) {
+    if (guest && choice) {
       rememberGuestDraft(proposal.byline)
-      setAccepted(proposal)
+      setAccepted(choice)
       setCopyNumber(n => n + 1)
       dialog.current?.close()
       return
@@ -143,8 +144,8 @@ export function ResearchConsent({ locale, subject, home }: Props) {
         JSON.stringify(saved.scopes) !== JSON.stringify(proposal.scopes))) throw new Error('unconfirmed')
       setRecord(saved)
       setDraft(saved.scopes)
-      if (home && !stop) {
-        setAccepted(proposal)
+      if (choice && !stop) {
+        setAccepted(choice)
         setCopyNumber(n => n + 1)
       }
       if (stop || changed) updates.current?.postMessage('refresh')
@@ -182,15 +183,21 @@ export function ResearchConsent({ locale, subject, home }: Props) {
     setAccepted(undefined)
   }
 
+  function cancelPrefill() {
+    lookup.current?.abort()
+    lookup.current = null
+  }
+
   function openTerms() {
     if (!canEdit) return
+    cancelPrefill()
     // A prior choice can initialize the editor, but only current scopes authorize work.
-    const previous = accepted?.scopes ?? record?.history.at(-1)?.scopes
+    const previous = accepted?.editScopes ?? record?.history.at(-1)?.scopes
     const scopes = previous?.length ? previous : [...researchScopes]
     setDraft(scopes)
     const stored = guest && !accepted ? guestDraft() : undefined
     setRestored(!!stored)
-    const initial = accepted?.byline ?? stored ?? blank
+    const initial = accepted?.mandate.byline ?? stored ?? blank
     setAuthor(initial)
     prefill(scopes, initial.name)
     setAdjust(false)
@@ -213,9 +220,10 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   </span>
   const editor = (guest || subject) && <dialog ref={dialog} className="research-dialog" aria-labelledby="research-dialog-title"
     onCancel={event => { if (writing.current) event.preventDefault() }}
-    onClose={() => {
-      lookup.current?.abort()
-      lookup.current = null
+    onClose={event => {
+      // A queued close event can arrive after a keyboard user has reopened the dialog.
+      if (event.currentTarget.open) return
+      cancelPrefill()
       setConfirmed(false)
       setAuthor(blank)
     }}>
