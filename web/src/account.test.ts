@@ -1100,6 +1100,58 @@ test('account navigation and content follow the destination, deployment and conf
   }
 })
 
+test('public name candidates prefer the same account paper preference and never write it', async () => {
+  const { researchNameCandidate } = await import('./account.ts')
+  const signal = new AbortController().signal
+  const paths: string[] = []
+  let name = 'Luna'
+  const request: typeof fetch = async (uri, options) => {
+    assert.equal(options?.method ?? 'GET', 'GET')
+    assert.equal(new Headers(options?.headers).get('X-Chrono-Expected-Subject'), 'Ada')
+    paths.push(String(uri))
+    return Response.json(String(uri).endsWith('paper-preferences')
+      ? { authorName: name, revision: 2, mode: 'paper', orcid: null, orcidSource: 'none' }
+      : { enabled: true, identity: { githubId: '21', login: 'author21' },
+        delegation: 'none', renewRequested: false, accessExpiresAt: null, refreshExpiresAt: null })
+  }
+  assert.equal(await researchNameCandidate('Ada', signal, request), 'Luna')
+  assert.deepEqual(paths, ['/api/v1/account/paper-preferences'])
+  name = ''
+  assert.equal(await researchNameCandidate('Ada', signal, request), 'author21')
+  assert.deepEqual(paths.slice(1), ['/api/v1/account/paper-preferences', '/api/auth/github/identity'])
+  await assert.rejects(researchNameCandidate('Ada', signal, async () => Response.json({}, { status: 409 })), /accountChanged/)
+})
+
+test('guest draft is limited to this tab, contains no consent and can be cleared', async () => {
+  const { guestDraft, rememberGuestDraft } = await import('./account.ts')
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  let stored: string | null = null
+  try {
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+      setItem: (_: string, value: string) => { stored = value },
+      getItem: () => stored, removeItem: () => { stored = null },
+    } })
+    const draft = { name: '纸舟', orcid: '' }
+    rememberGuestDraft(draft)
+    assert.deepEqual(guestDraft(), draft)
+    assert.doesNotMatch(String(stored), /scope|confirmed|revision/)
+    stored = '{"name":"Someone","orcid":"","confirmed":true}'
+    assert.equal(guestDraft(), undefined)
+    stored = JSON.stringify({ ...draft, name: '\u202eRiver' })
+    assert.equal(guestDraft(), undefined)
+    stored = JSON.stringify({ ...draft, orcid: 'invalid' })
+    assert.equal(guestDraft(), undefined)
+    rememberGuestDraft(undefined)
+    assert.equal(stored, null)
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, get() { throw new Error('denied') } })
+    rememberGuestDraft(draft)
+    assert.equal(guestDraft(), undefined)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'sessionStorage')
+  }
+})
+
 test('account-scoped consent validates the exact current decision before use', async () => {
   const { readResearchConsent, saveResearchConsent } = await import('./account.ts')
   const { default: agreement } = await import('../../api/src/research-agreement.json', { with: { type: 'json' } })
@@ -1138,8 +1190,11 @@ test('home and agreement render a bilingual opt-in without a public identity or 
   const { ResearchConsent, ResearchAgreement } = await vite.ssrLoadModule('/src/ResearchConsent.tsx')
   for (const locale of ['zh', 'en']) {
     const guest = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true, subject: null }))
-    assert.match(guest, /type="checkbox"/)
-    assert.doesNotMatch(guest, /注册或登录|Sign up or sign in/)
+    const guestDialog = guest.match(/<dialog\b[\s\S]*?<\/dialog>/)?.[0] ?? ''
+    assert.match(guestDialog, /type="checkbox"/)
+    assert.match(guestDialog, /公开论文署名|Public byline/)
+    assert.match(guestDialog, /确认授权并复制目标|Confirm and copy/)
+    assert.doesNotMatch(guest.replace(guestDialog, ''), /<input|ORCID|<fieldset|\/api\/auth/)
     const panel = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true, subject: 'private-owner' }))
     const dialog = panel.match(/<dialog\b[\s\S]*?<\/dialog>/)?.[0] ?? ''
     const home = panel.replace(dialog, '')
@@ -1164,7 +1219,7 @@ test('home and agreement render a bilingual opt-in without a public identity or 
     assert.match(settings, /id="research-consent"[^>]*aria-labelledby="research-consent-heading"/)
     assert.match(settings, /<h2 id="research-consent-heading"/)
     const terms = renderToStaticMarkup(createElement(ResearchAgreement, { locale }))
-    for (const literal of ['2026-12-29.1', 'ChronoAI Pte. Ltd.', 'The Omega Institute', 'CC0', 'contact@lean4human.org', 'authorize-doi']) {
+    for (const literal of ['2026-12-30.1', 'ChronoAI Pte. Ltd.', 'The Omega Institute', 'CC0', 'contact@lean4human.org', 'authorize-doi']) {
       assert.ok(terms.includes(literal))
     }
   }
@@ -1179,7 +1234,8 @@ test('home always offers a copyable ongoing research goal without assuming conse
     assert.match(guest, /type="checkbox"/)
     assert.match(guest, /登录|[Ss]ign in/)
     assert.ok(guest.includes('/' + locale + '/papers#contribution-terms'))
-    assert.doesNotMatch(guest, / checked|<dialog/)
+    assert.match(guest, /aria-haspopup="dialog"/)
+    assert.doesNotMatch(guest, / checked|<dialog[^>]* open/)
     assert.doesNotMatch(render(), /type="checkbox"|\/api\/auth/)
     assert.match(render('secret-account'), /<dialog.*type="checkbox"/s)
     const signedOut = renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject: null, needsGuestChoice: true }))

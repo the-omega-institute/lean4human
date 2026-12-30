@@ -1,4 +1,4 @@
-import { researchScopes, validResearchScopes, type ResearchScope } from './agentPrompt.ts'
+import { bylineName, publicByline, researchScopes, validResearchScopes, type ResearchByline, type ResearchScope } from './agentPrompt.ts'
 import agreement from '../../api/src/research-agreement.json' with { type: 'json' }
 import { z } from 'zod'
 import { pageHref, type Locale } from './locale.ts'
@@ -165,10 +165,25 @@ export async function readZenodoSubmissions(subject: string, signal: AbortSignal
 
 const preferencesPath = '/api/v1/account/paper-preferences'
 
-function bylineName(raw: string) {
-  if (/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(raw)) return null
-  const name = raw.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
-  return [...name].length <= 100 ? name : null
+// A draft never carries the scope or a record of agreement. Reopening always needs a choice.
+const guestDraftKey = 'lean4human:byline-draft'
+const draftFields = z.strictObject({ name: z.string(), orcid: z.string() })
+
+export function guestDraft(): ResearchByline | undefined {
+  try {
+    const value = sessionStorage.getItem(guestDraftKey)
+    if (value) {
+      const draft = publicByline(draftFields.parse(JSON.parse(value)))
+      if (typeof draft === 'object') return draft
+    }
+  } catch { /* Blocked storage or an unfamiliar draft. */ }
+}
+
+export function rememberGuestDraft(value?: ResearchByline) {
+  try {
+    if (value) sessionStorage.setItem(guestDraftKey, JSON.stringify(value))
+    else sessionStorage.removeItem(guestDraftKey)
+  } catch { /* The current page works without storage. */ }
 }
 
 // A saved linked preference can outlive the binding. Keep the other fields editable.
@@ -187,6 +202,15 @@ export async function readPaperPreferences(
   const value = await readAccountSample(preferencesPath, paperPreferences, subject, signal, request)
   signal.throwIfAborted()
   return value
+}
+
+export async function researchNameCandidate(subject: string, signal: AbortSignal, request: typeof fetch = fetch) {
+  const { authorName } = await readPaperPreferences(subject, signal, request)
+  if (authorName) return authorName
+  // The binding API exposes a verified login and numeric ID. Never infer a name from the session.
+  const { identity } = await requestGitHubAccount('status', subject, { signal, request })
+  signal.throwIfAborted()
+  return identity?.login ?? ''
 }
 
 export async function savePaperPreferences(
