@@ -133,7 +133,7 @@ impl Lab {
         active.cookie = next.cookie;
         Ok(())
     }
-    // verus-boundary 632c0b9dc656140e1cc668f16d949c21300e661b8dc4499cdd86b9fdd70179ef Read the voter and CA files and configure loopback-only HTTP and WebSocket clients.
+    // verus-boundary 50e715209c56ffa3e1dcfcba6c5f43249858219592731b719fb783dca219ec9d Read the voter and CA files and configure loopback-only HTTP and WebSocket clients.
     pub fn open(ca: &str, voter: Option<&str>) -> Result<Self> {
         let pem = fs::read(ca).context("read lab CA")?;
         let root = CertificateDer::from_pem_slice(&pem)?;
@@ -151,7 +151,7 @@ impl Lab {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .resolve(HOST, LOCAL)
-            .use_preconfigured_tls(config.clone())
+            .tls_backend_preconfigured(config.clone())
             .timeout(TIMEOUT)
             .build()?;
         let voter = voter

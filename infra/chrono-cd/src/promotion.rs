@@ -2,7 +2,7 @@
 use crate::promotion_policy::{self as policy, Destination, ReleaseMode};
 use crate::release::{deployment_target, manifest_digests};
 use anyhow::{bail, ensure, Context, Result};
-use reqwest::{blocking::Client, redirect::Policy};
+use reqwest::blocking::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -391,11 +391,10 @@ fn append(path: &str, content: &str) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 620a83e58a3eb6bfca042e27339fd3e12e15fa2ea8220fa405d4bdec354b8169 Configures the reqwest client for bounded HTTP reads with redirects disabled.
+// verus-boundary 329cc21ebd5629a3169c5c1fad3a395218ea1addc814ba6408f3c4ea8c746afd Configures the reqwest client for bounded HTTP reads with redirects disabled.
 fn http_client(timeout: u64) -> Result<Client> {
-    Ok(Client::builder()
+    Ok(crate::public_client()?
         .user_agent("lean4human-infra")
-        .redirect(Policy::none())
         .timeout(Duration::from_secs(timeout))
         .build()?)
 }

@@ -9,7 +9,7 @@ autotests = false
 [features]
 dispatch-load = []
 local-cluster = []
-lab-ca = ["reqwest/rustls-tls-native-roots"]
+lab-ca = ["dep:rustls-native-certs"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
@@ -22,7 +22,7 @@ tracing-opentelemetry = { version = "=0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 casbin = { version = "3.0.0", default-features = false, features = ["runtime-tokio"] }
 chrono-app-runtime = { git = "https://github.com/ChronoAIProject/chrono-app-runtime", rev = "52d947849e89f43cd702556e1184dd4afe92a28c" }
-chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.5.1" }
+chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.7.0" }
 axum = "0.8"
 base64 = "0.23"
 bson = { version = "3", features = ["serde_json-1"] }
@@ -39,9 +39,10 @@ mathesis-verifier = { git = "https://github.com/the-omega-institute/mathesis", r
 mathesis-proof-harness = { git = "https://github.com/the-omega-institute/mathesis", rev = "823039f81f40306bc9598ff6a7b7f120f5102cc2" }
 mongodb = { version = "3", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
 redis = { version = "1", default-features = false, features = ["connection-manager", "tokio-rustls-comp", "tls-rustls-webpki-roots"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "stream"] }
+reqwest = { version = "0.13.6", default-features = false, features = ["json", "rustls", "form", "query", "blocking", "stream"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls-native-certs = { version = "0.8", optional = true }
 rmp-serde = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -56,12 +57,14 @@ url = { version = "2", features = ["serde"] }
 utoipa = { package = "meteroid-utoipa", version = "6.0", features = ["axum_extras"] }
 validator = { version = "0.21", features = ["derive"] }
 uuid = { version = "1", features = ["v4"] }
+webpki-roots = "1"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
+rcgen = "0.14.12"
 tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.30"
 tracing-subscriber = { version = "0.3", features = ["json"] }

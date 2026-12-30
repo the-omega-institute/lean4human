@@ -60,6 +60,9 @@ fn both_services_use_tested_digests_and_the_selected_owner() {
 
 #[test]
 fn long_app_and_unsuitable_package_names_use_stable_hashes() {
+    let target = deployment_target("Owner/.github", "apps", "tenant-service", "").unwrap();
+    assert_eq!(target.prefix, "app-4195b2819b99db95");
+    assert_eq!(target.image_prefix, "ghcr.io/owner/app-bdcc6a2a85f645f6");
     let long = "x".repeat(40);
     let second = format!("{}y", "x".repeat(39));
     let mut prefixes = std::collections::BTreeSet::new();

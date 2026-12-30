@@ -26,7 +26,7 @@ impl OAuth {
     fn cache_key(&self) -> String {
         auth::sha256(&format!("{}/{}", self.origin, self.client))
     }
-    // verus-boundary 2ee2d81029b9f07bc19d7445eeb1211c19d8d50b41dc57b72466d3cff3fcd670 Read platform settings and build the no-proxy, no-redirect, no-retry client only with an available sealing key.
+    // verus-boundary aa837fb3797b4bd09378bcc290546afe1d9e64a275b71953748c37dbf122a72a Read platform settings and build the no-proxy, no-redirect, no-retry client only with an available sealing key.
     pub(crate) fn configured(
         env: &Settings,
         browser: Option<&Browser>,
@@ -46,6 +46,7 @@ impl OAuth {
             return Err("zenodo_base_url");
         }
         let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(crate::outbound_tls())
             .no_proxy()
             .user_agent("Lean4Human-Zenodo/1.0 (+https://lean4human.org)")
             .redirect(reqwest::redirect::Policy::none())
