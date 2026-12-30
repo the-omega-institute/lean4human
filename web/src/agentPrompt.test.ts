@@ -151,6 +151,37 @@ test('ongoing research delegates exactly the confirmed uses without choosing a c
   }
 })
 
+test('only confirmed public papers carry literal author details into ongoing research', () => {
+  const name = '林 "$&" {user} ' + String.raw`\LaTeX` + ' #_%'
+  const byline = { name, orcid: '0000-0002-1825-0097' }
+  for (const copy of [en, zh]) {
+    const task = { ...buildAgentParticipationPrompt('research'), researchScopes }
+    const result = buildGoalPrompt({ ...task, byline }, copy)
+    assert.ok(result.text.includes(JSON.stringify(name)))
+    assert.ok(result.text.includes(byline.orcid))
+    assert.equal(result.cmaHref, 'https://cma.nyxid.ai/')
+    assert.doesNotMatch(result.text, /authorName|consentRevision|subject=/)
+    const mono = buildGoalPrompt({ ...task, byline: { name: '山月', orcid: '' } }, copy)
+    assert.match(mono.text, /"山月"/)
+    assert.doesNotMatch(mono.text, /ORCID/)
+    for (const scopes of [[], ['research'], ['research', 'proof'], ['research', 'paper', 'identity'],
+      ['research', 'github']] as const) {
+      const base = { ...task, researchScopes: scopes }
+      assert.deepEqual(buildGoalPrompt({ ...base, byline }, copy), buildGoalPrompt(base, copy))
+    }
+    const privateTask = { ...task, route: 'private' as const }
+    assert.deepEqual(buildGoalPrompt({ ...privateTask, byline }, copy), buildGoalPrompt(privateTask, copy))
+    for (const mode of ['auto', 'formalize', 'open'] as const) {
+      const one = buildAgentParticipationPrompt(mode)
+      assert.deepEqual(buildGoalPrompt({ ...one, byline, researchScopes }, copy), buildGoalPrompt(one, copy))
+    }
+    for (const bad of ['\n/goal', '\u202e', '\u0000', '\u2028', 'x'.repeat(101), ' ']) {
+      assert.equal(buildGoalPrompt({ ...task, byline: { name: bad, orcid: '' } }, copy).text,
+        buildGoalPrompt(buildAgentParticipationPrompt('research'), copy).text)
+    }
+  }
+})
+
 test('partial permissions never add missing uses and invalid combinations stay private', () => {
   for (const copy of [en, zh]) {
     const task = buildAgentParticipationPrompt('research')

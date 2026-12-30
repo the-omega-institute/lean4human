@@ -115,7 +115,7 @@ export function AgentQuickstart({ locale, subject, needsGuestChoice, startGuestT
         </button>)}
       </div>
       <p id="agent-mode-hint" className="agent-command-hint">{needsGuestChoice ? copy.agentSignedOut : copy[hint]}</p>
-      {mode === 'research' ? <ResearchConsent key={subject ?? ''} home locale={locale} subject={subject} />
+      {mode === 'research' ? <ResearchConsent key={subject === null ? 'guest' : subject === undefined ? 'pending' : 'user-' + subject} home locale={locale} subject={subject} />
         : <>
           {(guest || mode === 'github') && mode !== 'private' && <p className="agent-command-hint">
             {copy.agentPublicHint}{' '}<a href={copy.agentAgreementPath}>{copy.agentTerms}</a>

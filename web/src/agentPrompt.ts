@@ -1,4 +1,5 @@
 import type { Locale } from './locale.ts'
+import { bylineOrcid } from './paperCitation.ts'
 import agreement from '../../api/src/research-agreement.json' with { type: 'json' }
 
 export const researchScopes = ['research', 'proof', 'inventory', 'paper', 'joint', 'identity', 'transfer', 'github', 'zenodo'] as const
@@ -32,10 +33,26 @@ export type ResearchTask = {
   route?: 'github' | 'private' | 'account'
   proofOnly?: boolean
   researchScopes?: readonly ResearchScope[]
+  byline?: ResearchByline
   site?: string
 }
 
 export type SkillTask = ResearchTask | { skill: 'chrono-app-participate'; goal: string }
+
+export type ResearchByline = { name: string; orcid: string }
+
+export function bylineName(raw: string) {
+  if (/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(raw)) return null
+  const name = raw.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+  return [...name].length <= 100 ? name : null
+}
+
+export function publicByline({ name, orcid }: ResearchByline): ResearchByline | 'invalidName' | 'invalidOrcid' {
+  const clean = bylineName(name)
+  if (!clean) return 'invalidName'
+  const id = orcid.trim() ? bylineOrcid(orcid) : ''
+  return id === null ? 'invalidOrcid' : { name: clean, orcid: id }
+}
 
 export function validResearchScopes(scopes: readonly ResearchScope[]) {
   const has = (scope: ResearchScope) => scopes.includes(scope)
@@ -86,7 +103,15 @@ function researchGoal(task: ResearchTask, copy: Record<string, string>) {
   if (!research) return task.route === 'account'
     ? [goal, copy.agentAccountTask, proofOnly && copy.agentProofOnly, link].filter(Boolean).join(' ') : goal
   const limits = researchMandate(task.researchScopes, copy)
-  return [goal, limits, link].join(limits === copy.agentPrivate ? ' ' : '\n')
+  if (limits === copy.agentPrivate) return [goal, limits, link].join(' ')
+  const lines = [goal, limits]
+  if (task.researchScopes?.includes('github') && task.byline) {
+    const author = publicByline(task.byline)
+    if (typeof author === 'string') return [goal, copy.agentPrivate, link].join(' ')
+    lines.push(copy.directByline.replace('{name}', () => JSON.stringify(author.name)))
+    if (author.orcid) lines.push(copy.directOrcid.replace('{orcid}', author.orcid))
+  }
+  return [...lines, link].join('\n')
 }
 
 export function buildGoalPrompt(task: SkillTask, copy: Record<string, string>) {
