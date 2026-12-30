@@ -85,7 +85,7 @@ pub(super) struct Client {
     bearer: header::HeaderValue,
 }
 impl Client {
-    // verus-boundary 28d71c0ab8e48f97a4ab5d887bb0ab4bbc852f2bc8486faf0dbe1f57780a76e0 Construct a sensitive bearer header and blocking HTTPS-only client without proxies, redirects or automatic retries.
+    // verus-boundary 2f69520c5a532e4c921490d708d4f39339c76cd1a2d1ca90e9c6a9f668ea2f1e Construct a sensitive bearer header and blocking HTTPS-only client without proxies, redirects or automatic retries.
     pub(super) fn new(token: &str, origin: &str) -> Result<Self> {
         ensure(
             !token.is_empty()
@@ -99,6 +99,7 @@ impl Client {
             .map_err(|_| Error::Invalid("invalid bearer"))?;
         bearer.set_sensitive(true);
         let http = blocking::Client::builder()
+            .tls_backend_preconfigured(crate::outbound_tls())
             .no_proxy()
             .https_only(true)
             .redirect(Policy::none())

@@ -363,3 +363,54 @@ fn startup_selects_tls_provider_before_dispatch() {
         .with_safe_default_protocol_versions()
         .unwrap();
 }
+
+#[test]
+fn outbound_http_trusts_private_ca_only_in_lab() {
+    use rustls::{
+        client::{danger::ServerCertVerifier, WebPkiServerVerifier},
+        pki_types::{pem::PemObject, CertificateDer, UnixTime},
+    };
+
+    // Scope the simulated lab mount to a fresh process. Other tests also open TLS clients.
+    const CHILD: &str = "L4H_TEST_OUTBOUND_ROOTS";
+    if std::env::var_os(CHILD).is_none() {
+        let ca = tempfile::NamedTempFile::new().unwrap();
+        let leaf = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        std::fs::write(ca.path(), leaf.cert.pem()).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "test_http::outbound_http_trusts_private_ca_only_in_lab",
+            ])
+            .env(CHILD, "1")
+            .env("SSL_CERT_FILE", ca.path())
+            .env_remove("SSL_CERT_DIR")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let roots = crate::outbound_roots();
+    assert!(roots.roots.starts_with(webpki_roots::TLS_SERVER_ROOTS));
+    let leaf = CertificateDer::from_pem_file(std::env::var_os("SSL_CERT_FILE").unwrap()).unwrap();
+    let verifier = WebPkiServerVerifier::builder_with_provider(
+        roots.into(),
+        rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .build()
+    .unwrap();
+    for (name, expected) in [
+        ("localhost", cfg!(feature = "lab-ca")),
+        ("other.test", false),
+    ] {
+        let result = verifier.verify_server_cert(
+            &leaf,
+            &[],
+            &name.try_into().unwrap(),
+            &[],
+            UnixTime::now(),
+        );
+        assert_eq!(result.is_ok(), expected, "{name} {result:?}");
+    }
+}

@@ -117,6 +117,30 @@ fn display_locales(locale: &str) -> impl Iterator<Item = &str> {
 type Settings = HashMap<String, String>;
 type App = Arc<Application>;
 type Result<T> = std::result::Result<T, ApiError>;
+
+// reqwest 0.13 defaults to platform trust. Keep WebPKI in every build and
+// add native roots (SSL_CERT_FILE in the local cluster) only in the lab image.
+// verus-boundary e36dfcd8fc5bfba37f023f99ddf0969b50a6af829bc66f4438c715e3b1bac286 Loads WebPKI trust anchors and imports native certificates only with the lab-ca feature.
+fn outbound_roots() -> rustls::RootCertStore {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    #[cfg(feature = "lab-ca")]
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    roots
+}
+
+// verus-boundary 85bd5b9442b476d471a0fac2048f04bd1d1f1eb42c9feb2630792c3d21f94a83 Builds the HTTP TLS configuration with the selected rustls provider and outbound trust anchors.
+fn outbound_tls() -> rustls::ClientConfig {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| rustls::crypto::aws_lc_rs::default_provider().into());
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("provider supports safe TLS versions")
+        .with_root_certificates(outbound_roots())
+        .with_no_client_auth()
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ApiError(StatusCode, &'static str);
 type JsonError = (StatusCode, Json<Value>);
@@ -203,7 +227,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary ea54b0804326aaa4e094a8cdfcfed52108a3fe924bb685af824b28b85e22941a Construct the database and file clients and apply organization_config and separate_webhook_secrets before starting the quota and snapshot actors.
+    // verus-boundary 40c368227d7c5c2c7b829c635e6efd3d2b223581d117e07e98a8d53db390b7bc Construct the database and file clients and apply organization_config and separate_webhook_secrets before starting the quota and snapshot actors.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -217,6 +241,7 @@ impl Application {
         .cloned();
         let spec = catalog::document(&config);
         let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(outbound_tls())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(8))
             .build()
