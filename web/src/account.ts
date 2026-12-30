@@ -1,4 +1,4 @@
-import { bylineName, publicByline, researchScopes, validResearchScopes, type ResearchByline, type ResearchScope } from './agentPrompt.ts'
+import { bylineName, publicByline, researchProposal, researchScopes, validResearchScopes, type ResearchByline, type ResearchScope } from './agentPrompt.ts'
 import agreement from '../../api/src/research-agreement.json' with { type: 'json' }
 import { z } from 'zod'
 import { pageHref, type Locale } from './locale.ts'
@@ -164,6 +164,13 @@ export async function readZenodoSubmissions(subject: string, signal: AbortSignal
 }
 
 const preferencesPath = '/api/v1/account/paper-preferences'
+
+export function homeResearchChoice(selection: readonly ResearchScope[], author: ResearchByline, guest: boolean) {
+  const mandate = researchProposal(selection, author)
+  // A guest can revisit the same checkboxes even if a blank byline narrowed the goal.
+  // Signed-in users reopen their saved permissions and never expand them from a draft.
+  return { mandate, editScopes: guest ? [...selection] : mandate.scopes }
+}
 
 // A draft never carries the scope or a record of agreement. Reopening always needs a choice.
 const guestDraftKey = 'lean4human:byline-draft'
