@@ -865,6 +865,19 @@ pub(crate) fn paper_author_name(length: usize, forbidden: bool) -> bool {
     length <= 100 && !forbidden
 }
 
+/// An omitted given name denotes one indivisible public name. A supplied
+/// second component must itself be valid, even if the full name is nonempty.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (family_valid && (!given_present || given_valid)),
+))]
+pub(crate) fn zenodo_name_parts(
+    family_valid: bool,
+    given_present: bool,
+    given_valid: bool,
+) -> bool {
+    family_valid && (!given_present || given_valid)
+}
+
 /// Revision zero is the absent document. Only that revision may insert.
 /// Reserve one exact JSON integer for the successful write receipt.
 #[cfg_attr(verus_keep_ghost, verus_spec(plan => ensures

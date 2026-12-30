@@ -9,6 +9,7 @@ async fn platform_only_no_browser_authorization() {
     let h = browser(&app, "ada", None);
     for path in ["/api/openapi.json", "/api/nyxid/openapi.json"] {
         let spec = expect(&app, Method::GET, path, &h, Value::Null, 200).await;
+        assert_eq!(spec["x-lean4human-zenodo-unsegmented-name"], true, "{path}");
         let paths = &spec["paths"];
         assert!(paths.get("/api/auth/zenodo/start").is_none());
         assert!(paths.get("/api/auth/zenodo/callback").is_none());
@@ -432,6 +433,70 @@ async fn standing_authority_is_server_bound_and_does_not_supply_rights() {
         *bad.approval.work.pointer_mut(path).unwrap() = value;
         assert!(bad.validate(&a).is_err(), "{path}");
     }
+}
+
+#[test]
+fn unsegmented_release_names_are_preserved_without_inferring_personal_details() {
+    let mut note = json!({"title":"Test","abstract":"Test","authors":[
+        {"family":"星河","contribution":"proof","orcid":"0000-0002-1825-0097","affiliation":"Example"},
+        {"family":"Zhao Ling","contribution":"checking"},
+        {"given":"Alex","family":"Example","contribution":"writing"}],
+        "project_contribution":"research","ai_use":"none"});
+    let parse = |work: &mut Value, note: &Value| {
+        release::byline(work, format!("% Lean4Human-Zenodo-v1 {note}").as_bytes())
+    };
+    let mut w = json!({});
+    assert!(parse(&mut w, &note).unwrap());
+    assert_eq!(w["authors"][0]["name"], "星河");
+    assert_eq!(w["authors"][1]["name"], "Zhao Ling");
+    assert_eq!(w["authors"][2]["name"], "Alex Example");
+    assert_eq!(w["authors"][3]["name"], "The Omega Institute");
+    assert_eq!(
+        w["creators"][0],
+        json!({"person_or_org":{"type":"personal","family_name":"星河",
+        "identifiers":[{"scheme":"orcid","identifier":"0000-0002-1825-0097"}]},
+        "affiliations":[{"name":"Example"}]})
+    );
+    assert_eq!(
+        w["authorship"]["contributions"],
+        json!(["proof", "checking", "writing", "research"])
+    );
+    assert_ne!(w["authorship"]["authors_approved"], true);
+    for invalid in [Value::Null, json!(""), json!("  "), json!(123)] {
+        let mut bad = note.clone();
+        bad["authors"][0]["given"] = invalid;
+        assert!(parse(&mut json!({}), &bad).is_err());
+    }
+    for name in ["", "  ", " A", "A\nB", "A\u{202e}B"] {
+        let mut bad = note.clone();
+        bad["authors"][0]["family"] = json!(name);
+        assert!(parse(&mut json!({}), &bad).is_err());
+    }
+    note["authors"][1]["orcid"] = json!("0000-0002-1825-0097");
+    assert!(parse(&mut json!({}), &note).is_err());
+}
+
+#[tokio::test]
+async fn unsegmented_account_name_is_bound_to_the_approved_edition() {
+    let mut env = settings();
+    env.insert("PUBLIC_BASE_URL".into(), ORIGIN.into());
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let mut r = agent_edition(1);
+    let split = r.id();
+    r.approval.work["authors"][0]["name"] = json!("paper-author");
+    r.approval.work["creators"][0]["person_or_org"] =
+        json!({"type":"personal","family_name":"paper-author"});
+    r.validate(&app).unwrap();
+    let id = r.id();
+    assert_ne!(id, split);
+    for invalid in [Value::Null, json!(""), json!("  "), json!(false)] {
+        let mut bad = r.clone();
+        bad.approval.work["creators"][0]["person_or_org"]["given_name"] = invalid;
+        assert!(bad.validate(&app).is_err());
+    }
+    r.approval.work["authors"][0]["name"] = json!("different");
+    assert!(r.validate(&app).is_err());
+    assert_ne!(r.id(), id);
 }
 
 #[test]
