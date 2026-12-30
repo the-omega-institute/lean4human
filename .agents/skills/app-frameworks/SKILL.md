@@ -7,7 +7,7 @@ description: 业务需求分解、架构设计及接入应用功能时使用。�
 
 先确定谁触发工作、谁持有状态、读者需要看到多新的结果。从宿主的 `api/Cargo.lock` 和 `web/package-lock.json` 核对所选版本，再选择已有入口。
 
-Lean4Human 生产环境已启用 Redis。本仓首次创建只申请 MongoDB，[上游模板](https://github.com/ChronoAIProject/chrono-app-template/blob/4ddf0b217c7b51ae9f98796f0c996b347753ba89/infra/chrono-cd/src/release.rs)新建应用默认申请 MongoDB 和 Redis。升级沿用原绑定。先看[本站业务写入与恢复路径](../../../docs/architecture.zh.md#business-design)。
+Lean4Human 生产环境已启用 Redis。本仓首次创建只申请 MongoDB，[上游模板](https://github.com/ChronoAIProject/chrono-app-template/blob/ff8e36b553d778c9b453ae45900893afcb10f306/infra/chrono-cd/src/release.rs)新建应用默认申请 MongoDB 和 Redis。升级沿用原绑定。先看[本站业务写入与恢复路径](../../../docs/architecture.zh.md#business-design)。
 
 ## 从需求到可验收的架构
 

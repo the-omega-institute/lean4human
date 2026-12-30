@@ -18,13 +18,7 @@ struct Connection {
     catalog_service_id: Option<String>,
     catalog_service_slug: Option<String>,
     is_active: bool,
-    credential_source: Source,
-}
-
-#[derive(Deserialize)]
-struct Source {
-    #[serde(rename = "type")]
-    kind: String,
+    credential_source: policy::KeyOwner,
 }
 
 const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
@@ -71,20 +65,29 @@ pub async fn start(
     })
 }
 
-// verus-boundary 15806b175b00500ffee97512c57768ad6ba6dd52ec75f1052b1835aab02aa35a Executes the provider HTTP request and uses org_reply to decode JSON or return the corresponding sign-in/service error.
+// verus-boundary 765cc08256db2beca0b749230e43a1c228e9ea482780120534e43f405a08dc84 Applies org_reply before reading HTTP bodies and setup_chunk before buffering each chunk for JSON decoding.
 async fn provider_json<T: serde::de::DeserializeOwned>(
     request: reqwest::RequestBuilder,
 ) -> Result<T> {
-    let response = request.send().await.map_err(|_| UNAVAILABLE)?;
+    let mut response = request.send().await.map_err(|_| UNAVAILABLE)?;
     match policy::org_reply(response.status().as_u16(), false) {
-        policy::OrgReply::Read => response.json().await.map_err(|_| UNAVAILABLE),
+        policy::OrgReply::Read => {
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+                if !policy::setup_chunk(body.len(), chunk.len()) {
+                    return Err(UNAVAILABLE);
+                }
+                body.extend_from_slice(&chunk);
+            }
+            serde_json::from_slice(&body).map_err(|_| UNAVAILABLE)
+        }
         policy::OrgReply::SignIn => Err(LOGIN),
         policy::OrgReply::NoMembership | policy::OrgReply::Unavailable => Err(UNAVAILABLE),
     }
 }
 
-// verus-boundary 63e1453fa4ed6ddfa79b52ada46a8b6dccfd4c2340e788166cd4c36872c96d2a Interprets the live key inventory with inventory_key and connection, verifies catalog_destination and hosted_link, and builds the user-facing setup redirect.
-async fn destination(
+// verus-boundary ace955af46eee093b88179dd7c8effa0bdf461e5eac169ee708d72f625bf6b6d Uses personal_key, inventory_key and connection for the live inventory, checks catalog_destination before a single-use POST and checks hosted_link before redirecting.
+pub(super) async fn destination(
     app: &App,
     token: &str,
     service: &catalog::AgentService,
@@ -99,7 +102,7 @@ async fn destination(
         match policy::inventory_key(
             key.catalog_service_id.as_deref() == Some(&service.id),
             key.catalog_service_slug.as_deref().map(|s| s == slug),
-            key.credential_source.kind == "personal",
+            policy::personal_key(key.credential_source).ok_or(UNAVAILABLE)?,
         ) {
             policy::Inventory::Conflict => return Err(UNAVAILABLE),
             policy::Inventory::Personal => personal.push(key),
@@ -156,7 +159,11 @@ async fn destination(
         app.http
             .post(api("/api/v1/connect-links")?)
             .bearer_auth(token)
-            .json(&json!({"service_slug":slug})),
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            // A one-shot body prevents reqwest from cloning a link creation for retry.
+            .body(reqwest::Body::wrap(
+                json!({"service_slug":slug}).to_string(),
+            )),
     )
     .await?;
     let url = endpoint(&link.connect_url, false).map_err(|_| UNAVAILABLE)?;
