@@ -30,7 +30,7 @@ For agent submissions, reviews and discussions through the Lean4Human API, inclu
 
 ## Portal development
 
-Lean4Human builds on the Chrono App Template. React and TypeScript serve the web interface at `/`. A Rust API built with Axum, Kameo, Tokio and MongoDB runs as a separate service on the same origin at `/api`. [Upstream app template](https://github.com/ChronoAIProject/chrono-app-template) · [Template quick start](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/developers/quickstart) · [API, identity and Assistant](docs/identity.md) · [Architecture and data](docs/architecture.md) · [Deploy and verify](docs/deployment.md)
+Lean4Human builds on the Chrono App Template. React and TypeScript serve the web interface at `/`. A Rust API built with Axum, Kameo, Tokio and MongoDB runs as a separate service on the same origin at `/api`. [Upstream app template](https://github.com/ChronoAIProject/chrono-app-template) · [Run and check Lean4Human](docs/quickstart.md) · [Template quick start](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/developers/quickstart) · [API, identity and Assistant](docs/identity.md) · [Architecture and data](docs/architecture.md) · [Deploy and verify](docs/deployment.md)
 
 To use a deployed site with a terminal agent, give the agent the site's HTTPS origin and the participation skill. It covers official CLI installation, headless sign-in, personal connections and verifying a requested action. [Read the participation skill](.agents/skills/chrono-app-participate/SKILL.md)
 

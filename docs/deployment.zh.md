@@ -19,7 +19,7 @@
 
 如有需要且清单存在，可查阅 `git rev-parse --path-format=absolute --git-common-dir` 返回目录下的 `lean4human/local-resources.md`。
 
-打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `phase: ready`、Web 与 API 的就绪副本数分别达到固定副本数或各自扩缩容控制器的期望数，且 `route.serving: true`。用 `images.patch.json` 核对 `pods[].app_container.image_id` 中的运行镜像摘要。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
+打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `generation` 与本次响应一致、集群和两项服务均为 `ready`、`route.serving` 为 `true`。分别核对 Web 和 API 的 `replicas`、`ready`、`updated` 和实际就绪 Pod 数，四项均须达到固定目标或各自控制器的期望数。逐个用 `images.patch.json` 核对所有就绪 Pod 的 `app_container.image_id`。普通滚动更新可有正在退出的额外 Pod。迁移重放格式时，过渡代还须确认旧 API Pod 已全部退出。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
 
 ## 合并后自动部署
 

@@ -71,7 +71,8 @@ jobs:
             -w '%header{cache-control}')
           cmp "$RUNNER_TEMP/original.js" "$RUNNER_TEMP/recovered.js"
           test "$cache" = "public, max-age=31536000, immutable"
-          for path in "$module?query=1" /assets/missing-AbCdEf01.js; do
+          test "$(curl -fsSI -o /dev/null -w '%{http_code} %{size_download}' "http://127.0.0.1:8081$module")" = '200 0'
+          for path in "$module?query=1" /assets/missing.js /assets/missing-AbCdEf01.js; do
             test "$(curl -sS -o /dev/null -w '%{http_code} %header{cache-control}' \
               "http://127.0.0.1:8081$path")" = "404 no-store"
           done
