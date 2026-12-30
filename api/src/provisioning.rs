@@ -5,8 +5,8 @@ mod quota;
 mod target;
 pub(crate) use target::FailedReviewEvidence;
 pub(crate) use target::{
-    complete_review_packets, lean_input, publication_manuscript, validate_review_proposal,
-    ReviewInputError,
+    complete_review_packets, git_blob_oid, lean_input, publication_manuscript,
+    validate_review_proposal, workspace_registry, ReviewInputError,
 };
 
 use crate::{problem_ids, publishing::Frozen};
