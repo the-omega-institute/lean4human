@@ -7,7 +7,7 @@ import {
   type ResearchDecision,
 } from './account'
 import {
-  buildAgentParticipationPrompt, buildGoalPrompt, publicByline, researchScopes, validResearchScopes,
+  buildAgentParticipationPrompt, buildGoalPrompt, bylineName, researchProposal, researchScopes, validResearchScopes,
   type ResearchByline, type ResearchScope,
 } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
@@ -101,14 +101,14 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const ready = !busy && status !== 'unknown' && !!record
   const active = ready && !!record.scopes.length
   const canEdit = guest || ready
-  const changed = !record || JSON.stringify(record.scopes) !== JSON.stringify(draft)
-  const canConfirm = home || changed
-  const full = draft.length === researchScopes.length
   const selected = (scope: ResearchScope) => draft.includes(scope)
   const includeName = home && selected('github')
-  const checked = includeName ? publicByline(author) : undefined
-  const valid = validResearchScopes(draft) && typeof checked !== 'string'
-  const proposal = { scopes: draft, byline: typeof checked === 'object' ? checked : undefined }
+  const proposal = includeName ? researchProposal(draft, author) : { scopes: draft }
+  const valid = validResearchScopes(proposal.scopes) && !proposal.error
+  const changed = !record || JSON.stringify(record.scopes) !== JSON.stringify(proposal.scopes)
+  const canConfirm = home || changed
+  const full = proposal.scopes.length === researchScopes.length
+  const unnamed = includeName && bylineName(author.name) === ''
   // An older account decision authorizes purposes but has no confirmed name for the clipboard.
   const current = canEdit && accepted ? accepted
     : active && !record.scopes.includes('github') ? { scopes: record.scopes } : undefined
@@ -136,11 +136,11 @@ export function ResearchConsent({ locale, subject, home }: Props) {
     setConfirmed(false)
     try {
       const saved = stop || changed
-        ? await saveResearchConsent(subject, record, stop ? [] : draft, controller.signal)
+        ? await saveResearchConsent(subject, record, stop ? [] : proposal.scopes, controller.signal)
         : await readResearchConsent(subject, controller.signal)
       if (controller.signal.aborted) return
       if (!stop && !changed && (record.revision !== saved.revision || record.termsDigest !== saved.termsDigest ||
-        JSON.stringify(saved.scopes) !== JSON.stringify(draft))) throw new Error('unconfirmed')
+        JSON.stringify(saved.scopes) !== JSON.stringify(proposal.scopes))) throw new Error('unconfirmed')
       setRecord(saved)
       setDraft(saved.scopes)
       if (home && !stop) {
@@ -226,7 +226,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
     <div ref={body} className="research-body">
       <div className="research-scope-bar">
         <strong>{full ? copy.researchFull : copy.researchScope}</strong>
-        {adjust && !full && <button type="button" disabled={!canEdit}
+        {adjust && draft.length !== researchScopes.length && <button type="button" disabled={!canEdit}
           onClick={() => selectScopes([...researchScopes])}>{copy.researchAll}</button>}
         <button type="button" disabled={!canEdit} aria-expanded={adjust}
           onClick={() => setAdjust(!adjust)}>{adjust ? copy.researchCollapse : copy.researchAdjust}</button>
@@ -245,29 +245,30 @@ export function ResearchConsent({ locale, subject, home }: Props) {
         <li>{copy.researchPaper}</li>
         <li>{copy.researchDeposit}</li>
       </ul> : <ul>
-        {draft.map(scope => <li key={scope}>{t[scope]}</li>)}
+        {proposal.scopes.map(scope => <li key={scope}>{t[scope]}</li>)}
       </ul>}
       {includeName && <div className="research-byline">
         <label>{copy.researchName}
-          <input type="text" autoComplete="off" required disabled={!canEdit}
+          <input type="text" autoComplete="off" disabled={!canEdit}
             value={author.name} placeholder={copy.researchNameHint}
             onChange={event => {
               lookup.current?.abort()
               setConfirmed(false)
-              setAuthor({ ...author, name: event.currentTarget.value })
+              const name = event.currentTarget.value
+              setAuthor({ name, orcid: bylineName(name) === '' ? '' : author.orcid })
             }} />
         </label>
         <label>{copy.researchOrcid}
-          <input type="text" autoComplete="off" disabled={!canEdit} placeholder="XXXX-XXXX-XXXX-XXXX"
+          <input type="text" autoComplete="off" disabled={!canEdit || unnamed} placeholder="XXXX-XXXX-XXXX-XXXX"
             value={author.orcid} onChange={event => {
               setConfirmed(false)
               setAuthor({ ...author, orcid: event.currentTarget.value })
             }} />
         </label>
-        <span>{copy.researchDisclosure}</span>
+        <span>{unnamed ? copy.researchNoName : copy.researchDisclosure}</span>
       </div>}
-      {checked === 'invalidName' && author.name && <p role="alert">{copy.researchInvalidName}</p>}
-      {checked === 'invalidOrcid' && <p role="alert">{copy.researchInvalidOrcid}</p>}
+      {proposal.error === 'invalidName' && <p role="alert">{copy.researchInvalidName}</p>}
+      {proposal.error === 'invalidOrcid' && <p role="alert">{copy.researchInvalidOrcid}</p>}
       {restored && <button type="button" className="research-login" onClick={clearGuest}>{copy.researchClearDraft}</button>}
       {home && <p>{guest ? copy.researchGuest : copy.researchAccount}</p>}
       {guest && <button type="button" className="research-login" onClick={() => {
@@ -278,7 +279,11 @@ export function ResearchConsent({ locale, subject, home }: Props) {
       <p>{copy.researchReview}</p>
       {canConfirm && <label className="research-confirm">
         <input type="checkbox" disabled={!canEdit || !valid} checked={confirmed}
-          onChange={event => setConfirmed(event.currentTarget.checked)} />
+          onChange={event => {
+            // A late preference must not turn a confirmed blank into permission to publish.
+            lookup.current?.abort()
+            setConfirmed(event.currentTarget.checked)
+          }} />
         <span>{t.accept}</span>
       </label>}
       {home && valid && confirmed && <details className="research-preview">

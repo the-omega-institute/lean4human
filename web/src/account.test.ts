@@ -1192,7 +1192,9 @@ test('home and agreement render a bilingual opt-in without a public identity or 
     const guest = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true, subject: null }))
     const guestDialog = guest.match(/<dialog\b[\s\S]*?<\/dialog>/)?.[0] ?? ''
     assert.match(guestDialog, /type="checkbox"/)
-    assert.match(guestDialog, /公开论文署名|Public byline/)
+    assert.match(guestDialog, /公开论文署名（选填）|Public byline \(optional\)/)
+    assert.doesNotMatch(guestDialog, /<input[^>]* required/)
+    assert.match(guestDialog, /留空不发表论文|Leave blank to skip publication/)
     assert.match(guestDialog, /确认授权并复制目标|Confirm and copy/)
     assert.doesNotMatch(guest.replace(guestDialog, ''), /<input|ORCID|<fieldset|\/api\/auth/)
     const panel = renderToStaticMarkup(createElement(ResearchConsent, { locale, home: true, subject: 'private-owner' }))
@@ -1208,7 +1210,8 @@ test('home and agreement render a bilingual opt-in without a public identity or 
     assert.doesNotMatch(dialog, /<dialog[^>]* open/)
     assert.match(dialog, /aria-expanded="false"/)
     assert.ok(dialog.includes('/' + locale + '/papers#contribution-terms'))
-    for (const literal of ['CC BY 4.0', 'GitHub', 'Zenodo', 'DOI', 'ORCID', 'The Omega Institute']) assert.ok(dialog.includes(literal))
+    for (const literal of ['CC BY 4.0', 'GitHub', 'Zenodo', 'DOI', 'ORCID']) assert.ok(dialog.includes(literal))
+    assert.doesNotMatch(dialog, /The Omega Institute/)
     const settings = renderToStaticMarkup(createElement(ResearchConsent, { locale, subject: 'private-owner' }))
     const settingsDialog = settings.match(/<dialog\b[\s\S]*?<\/dialog>/)?.[0] ?? ''
     assert.equal(settingsDialog.match(/type="checkbox"/g)?.length, 1)
