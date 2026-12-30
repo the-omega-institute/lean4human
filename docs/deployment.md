@@ -19,7 +19,7 @@ Open the successful run’s **Summary**. Run its first command block to sign in 
 
 If needed and available, consult `lean4human/local-resources.md` in the directory returned by `git rev-parse --path-format=absolute --git-common-dir`.
 
-Open the `url` from the create or update response. Run the Summary’s status command and check for `phase: ready`, ready replica counts for both services that meet their fixed or autoscaling targets, and `route.serving: true`. Compare the running image digests in `pods[].app_container.image_id` with `images.patch.json`. Open `/api/app` on the same origin and check the published `name`, `layout` and `theme`.
+Open the `url` from the create or update response. Run the Summary’s status command. Match `generation` to the response, confirm that the cluster and both services are `ready` and check that `route.serving` is `true`. For each service, `replicas`, `ready`, `updated` and the count of ready Pods must each meet the fixed or autoscaling target. Compare every ready Pod’s `app_container.image_id` with `images.patch.json`. A rolling update may still have extra Pods shutting down. During a replay format migration, also confirm that all old API Pods have exited at the transition generation. Open `/api/app` on the same origin and check the published `name`, `layout` and `theme`.
 
 ## Deploy on merge
 

@@ -313,17 +313,17 @@ HAL-Ω（读作 HAL Omega）是 Lean4Human 站内助手的名称。临时通话�
 
 ### 刷新页面、切换账户或断开连接
 
-在支持的浏览器中，SDK 用 AES-GCM 加密子凭据，密文保存在本站 localStorage，不可导出的密钥保存在本站 IndexedDB。恢复前，SDK 会向 NyxID 核验凭据。无法使用安全存储时，子凭据仅放在当前页面内存中。标签页的 sessionStorage 保存面板开合状态、输入草稿和最近的文字对话。核验授权后，挂件恢复当前标签页、门户账户（或访客）与已验证助手授权对应的记录。切换账户或 Key 后会进入各自的对话。尚未完成的授权可在到期前回到原标签页继续。[SDK 会话存储](https://github.com/ChronoAIProject/nyx-assistant-sdk/blob/919e98cbe38bfa83a87e306e597743c5c0c362e8/src/widget-session.ts)
+在支持的浏览器中，SDK 用 AES-GCM 加密子凭据，密文保存在本站 localStorage，不可导出的密钥保存在本站 IndexedDB。恢复前，SDK 会向 NyxID 核验凭据。无法使用安全存储时，子凭据仅放在当前页面内存中。标签页的 sessionStorage 保存面板开合状态、输入草稿和最近的文字对话。核验授权后，挂件恢复当前标签页、门户账户（或访客）与已验证助手授权对应的记录。切换账户或 Key 后会进入各自的对话。尚未完成的授权可在到期前回到原标签页继续。[SDK 会话存储](https://github.com/ChronoAIProject/nyx-assistant-sdk/blob/a1c01df7b81b6d4e0154d4a8134fb540edbcd442/src/widget-session.ts)
 
-在浏览器退出登录或切换账户后，助手连接仍属于原来的 Key。子凭据到期后需要重新连接。「断开连接」会撤销本次连接取得的子凭据。父 Key 和其他子凭据各有自己的有效期。要换用另一把 Key，先断开再连接。如果撤销失败，请到 NyxID 核对子凭据状态。[SDK 授权与撤销](https://github.com/ChronoAIProject/nyx-assistant-sdk/blob/919e98cbe38bfa83a87e306e597743c5c0c362e8/src/widget-auth.ts) · [NyxID 子凭据生命周期](https://github.com/ChronoAIProject/NyxID/blob/f1661b635c79e1d08dbf3c483ebae218b2f30338/backend/src/services/auth_agent_key_login_service.rs)
+退出登录会关闭当前账户的助手。访客有单独的连接。切换账户时，挂件会核对个人 Key 的所有者，再恢复该账户的连接。原账户返回时仍可使用其有效的子凭据。子凭据到期后需要重新连接。「断开连接」会撤销本次连接取得的子凭据。父 Key 和其他子凭据各有自己的有效期。要换用另一把 Key，先断开再连接。如果撤销失败，请到 NyxID 核对子凭据状态。[SDK 授权与撤销](https://github.com/ChronoAIProject/nyx-assistant-sdk/blob/a1c01df7b81b6d4e0154d4a8134fb540edbcd442/src/widget-auth.ts) · [NyxID 子凭据生命周期](https://github.com/ChronoAIProject/NyxID/blob/f1661b635c79e1d08dbf3c483ebae218b2f30338/backend/src/services/auth_agent_key_login_service.rs)
 
 ### 让助手操作门户
 
-文字聊天和临时语音可以在题库与账号页间跳转、切换语言，并打开登录入口。通过助手读取账号详情或退出登录，需要与当前网页登录账号匹配的个人 Key。
+文字聊天和临时语音可以在题库与账号页间跳转、切换语言，并打开登录入口。通过助手读取账号详情或退出登录，需要与当前网页登录账号匹配的个人 Key。 [网页锁文件](../web/package-lock.json)固定 Nyx Assistant SDK 0.4.1。[挂件](../web/src/Assistant.tsx)核对个人 Key 的所有者，[账号工具](../web/src/portalTools.ts)读回后再次核对当前身份。读取期间换号，助手拿不到原账号的详情。
 
 ### 为新增的受保护工具绑定身份
 
-1. 在服务端验证浏览器会话，通过可信签发方和 `sub` 标识用户。向 NyxID 核验 Agent Key，读取 SDK 的 `ownerType` 和 `ownerId`（对应 NyxID 的 `owner_type` 和 `owner_id`）、标识父 Agent Key 的 `keyId`、标识子凭据的 `credentialId`，并核对有效期和实际可访问服务。旧版响应可能省略 `ownerType`，依赖所有者类型的绑定应等到类型得到核验后才生效。显示名称和邮箱用于展示。[SDK 身份字段](https://github.com/ChronoAIProject/nyx-assistant-sdk/blob/919e98cbe38bfa83a87e306e597743c5c0c362e8/src/agent-identity.ts)
+1. 在服务端验证浏览器会话，通过可信签发方和 `sub` 标识用户。向 NyxID 核验 Agent Key，读取 SDK 的 `ownerType` 和 `ownerId`（对应 NyxID 的 `owner_type` 和 `owner_id`）、标识父 Agent Key 的 `keyId`、标识子凭据的 `credentialId`，并核对有效期和实际可访问服务。旧版响应可能省略 `ownerType`，依赖所有者类型的绑定应等到类型得到核验后才生效。显示名称和邮箱用于展示。[SDK 身份字段](https://github.com/ChronoAIProject/nyx-assistant-sdk/blob/a1c01df7b81b6d4e0154d4a8134fb540edbcd442/src/agent-identity.ts)
 2. 个人绑定要求所有者类型为 `personal`，所有者 ID 与同一 NyxID 实例中已核验的浏览器主体一致。登记挂件工具时，读取 SDK 已核验的 `widget.access?.ownerType` 和 `widget.access?.ownerId`。挂件支持用 `data-owner-id` 绑定个人，并用 `data-catalog-services` 指定必需的目录服务。连接前设置目标身份，切换账户或工作区时重新创建挂件。后端须独立核验每项受保护操作的授权。
 3. 组织 Key 要核对组织 ID、用户目前的成员身份及访问目标资源所需的角色。批准这把 Key 的人、拥有它的组织和浏览器用户可以是不同主体。同时核对服务、操作及资源权限。身份、成员资格或范围无法确认时，拒绝受保护操作。
 4. 分别验证个人账户不匹配、组织成员权限不足、子凭据已撤销、浏览器会话已到期和其他标签页切换账户。绑定失败后，受保护的操作应不可用。界面应提示用户更换哪个账户或连接，以及断开时会撤销哪项访问权。[NyxID Agent Key 登录实现](https://github.com/ChronoAIProject/NyxID/blob/f1661b635c79e1d08dbf3c483ebae218b2f30338/backend/src/services/auth_agent_key_login_service.rs)

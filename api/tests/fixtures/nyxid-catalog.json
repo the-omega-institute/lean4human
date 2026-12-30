@@ -1,0 +1,23 @@
+{
+  "slug": "studio",
+  "name": "Studio",
+  "base_url": "https://site.example",
+  "auth_key_name": "Authorization",
+  "auth_method": "none",
+  "byok_pricing": null,
+  "has_platform_oauth_credentials": false,
+  "import_source": null,
+  "oauth_request_headers": {},
+  "offering_kind": "service",
+  "platform_key": {"available": false, "pricing": null},
+  "recommended_skill_refs": null,
+  "requires_credential": false,
+  "requires_gateway_url": false,
+  "resource_uri": "https://api.example/api/v1/catalog/studio",
+  "service_type": "http",
+  "skills_manifest_digest": "",
+  "skills_revision": 0,
+  "supplier": null,
+  "supports_oauth_scopes": false,
+  "topics": []
+}
