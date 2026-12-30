@@ -3,7 +3,7 @@ import { ChevronDown, ShieldCheck, Square, SquareCheck } from 'lucide-react'
 import agreement from '../../api/src/research-agreement.json'
 import {
   guestDraft, homeResearchChoice, readResearchConsent, rememberGuestDraft,
-  rememberResearchLogin, researchNameCandidate, saveResearchConsent, signInHref,
+  rememberResearchLogin, researchBylineCandidate, saveResearchConsent, signInHref,
   type ResearchDecision,
 } from './account'
 import {
@@ -164,8 +164,8 @@ export function ResearchConsent({ locale, subject, home }: Props) {
     if (!home || !subject || !scopes.includes('github') || name || lookup.current) return
     const request = new AbortController()
     lookup.current = request
-    void researchNameCandidate(subject, request.signal).then(name => {
-      if (!request.signal.aborted) setAuthor(value => ({ ...value, name }))
+    void researchBylineCandidate(subject, request.signal).then(candidate => {
+      if (!request.signal.aborted) setAuthor(candidate)
     }, () => { /* Manual entry remains available. Identity is checked again at confirmation. */ })
   }
 
@@ -267,8 +267,10 @@ export function ResearchConsent({ locale, subject, home }: Props) {
             }} />
         </label>
         <label>{copy.researchOrcid}
-          <input type="text" autoComplete="off" disabled={!canEdit || unnamed} placeholder="XXXX-XXXX-XXXX-XXXX"
+          <input type="text" dir="ltr" autoComplete="off" spellCheck={false} disabled={!canEdit || unnamed}
+            placeholder="XXXX-XXXX-XXXX-XXXX"
             value={author.orcid} onChange={event => {
+              lookup.current?.abort()
               setConfirmed(false)
               setAuthor({ ...author, orcid: event.currentTarget.value })
             }} />
