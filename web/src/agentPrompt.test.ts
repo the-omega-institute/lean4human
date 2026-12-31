@@ -31,6 +31,27 @@ test('each home goal names the skill, scopes the work and checks stable releases
   }
 })
 
+for (const [locale, copy, unanswered, originalAssumptions] of [
+  ['en', en, /open problem with no known complete answer/i, /under its original assumptions/i],
+  ['zh', zh, /尚无已知完整解答的开放问题/, /保留原假设/],
+] as const) {
+  test(`${locale} home presents and copies the right scope for each single-problem task`, () => {
+    assert.match(copy.agentModeAutoHint, unanswered)
+    assert.ok(copy.agentModeAutoHint.includes(copy.agentModeFormalize))
+
+    for (const route of ['github', 'account'] as const) {
+      const auto = buildGoalPrompt({ ...buildAgentParticipationPrompt('auto'), route }, copy).text
+      assert.match(auto, /lean4human-prove \(mode=auto\)/)
+      assert.match(auto, unanswered)
+
+      const formalize = buildGoalPrompt({ ...buildAgentParticipationPrompt('formalize'), route }, copy).text
+      assert.match(formalize, /lean4human-prove \(mode=formalize\)/)
+      assert.match(formalize, originalAssumptions)
+      assert.match(formalize, /paper=lean/)
+    }
+  })
+}
+
 test('home preserves three lines and bounds autonomous research without changing single tasks', () => {
   for (const copy of [en, zh]) {
     for (const mode of agentPromptModes) {
