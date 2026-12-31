@@ -47,14 +47,19 @@ const NEXT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const OFFICIAL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ISSUER: &str = "https://issuer.test";
 
-fn signed() -> HeaderMap {
-    let claims = json!({"iss":ISSUER,"sub":"alice","aud":"portal","sa":false,"nyx_service_id":"service",
+fn signed_identity(service_account: bool) -> HeaderMap {
+    let claims = json!({"iss":ISSUER,"sub":"alice","aud":"portal","sa":service_account,"nyx_service_id":"service",
         "iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()});
     let mut h = HeaderMap::new();
     h.insert(
         auth::IDENTITY_HEADER,
         signed_with_kid(&claims, "test").parse().unwrap(),
     );
+    h
+}
+
+fn signed() -> HeaderMap {
+    let mut h = signed_identity(false);
     h.insert(auth::DELEGATION_HEADER, "alice".parse().unwrap());
     h
 }
@@ -525,6 +530,81 @@ async fn template_upgrade_current_never_publishes() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn template_upgrade_names_missing_credential_on_verified_identity() {
+    let (app, _, provider, _server) = fixture().await;
+    let (status, _, me) = call(
+        &app,
+        Method::GET,
+        "/api/v1/me",
+        signed_identity(false),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me, json!({"subject":"alice", "serviceId":"service"}));
+
+    let path = ENDPOINT.replace("{problemId}", TOPIC);
+    for method in [Method::GET, Method::POST] {
+        let mut ambiguous = signed();
+        ambiguous.insert("authorization", "Bearer alice".parse().unwrap());
+        let mut malformed = signed_identity(false);
+        malformed.insert(auth::DELEGATION_HEADER, "".parse().unwrap());
+        let cases = [
+            (
+                signed_identity(false),
+                StatusCode::FORBIDDEN,
+                "proof_participant_credential_required",
+            ),
+            (signed_identity(true), StatusCode::FORBIDDEN, "forbidden"),
+            (ambiguous, StatusCode::FORBIDDEN, "forbidden"),
+            (malformed, StatusCode::UNAUTHORIZED, "invalid_identity"),
+        ];
+        for (headers, status, error) in cases {
+            let body = if method == Method::POST {
+                Body::from(json!({"agentDisclosure":{"agents":[{
+                    "tool":"test-client", "model":"fixture-v1", "role":"exercise the original route"
+                }]}}).to_string())
+            } else {
+                Body::empty()
+            };
+            let mut request = Request::builder()
+                .uri(&path)
+                .method(method.clone())
+                .header("content-type", "application/json")
+                .body(body)
+                .unwrap();
+            request.headers_mut().extend(headers);
+            let (parts, body) = router(app.clone())
+                .await
+                .unwrap()
+                .oneshot(request)
+                .await
+                .unwrap()
+                .into_parts();
+            let bytes = axum::body::to_bytes(body, 1024).await.unwrap();
+            let report: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(parts.status, status, "{report}");
+            assert_eq!(report["error"], error);
+            assert!(parts.headers.contains_key("x-request-id"));
+        }
+    }
+
+    assert_eq!(provider.lock().unwrap().reads, 0);
+    assert!(provider.lock().unwrap().writes.is_empty());
+    assert_eq!(
+        app.store
+            .durable_collection(REQUESTS)
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(read(&app, StatusCode::OK).await["status"], "available");
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn template_upgrade_requires_accepted_solution_and_live_rights() {
     let (a, b, state, _server) = fixture().await;
     let url = ENDPOINT.replace("{problemId}", TOPIC);
@@ -543,7 +623,10 @@ async fn template_upgrade_requires_accepted_solution_and_live_rights() {
         .update_one(doc! {"githubId":"17"}, doc! {"$set":{"githubId":"18"}})
         .await
         .unwrap();
-    read(&a, StatusCode::FORBIDDEN).await;
+    assert_eq!(
+        read(&a, StatusCode::FORBIDDEN).await["error"],
+        "proof_author_or_write_access_required"
+    );
     assert_eq!(
         call(&a, Method::POST, &url, signed(), json!({})).await.0,
         StatusCode::FORBIDDEN

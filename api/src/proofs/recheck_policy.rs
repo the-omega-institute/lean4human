@@ -3,11 +3,25 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok <==> person && (delegation != bearer),
+pub enum Participant {
+    Allowed,
+    CredentialRequired,
+    Rejected,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(decision => ensures
+    (decision matches Participant::Allowed) <==> person && (delegation != bearer),
+    (decision matches Participant::CredentialRequired) <==> person && !delegation && !bearer,
+    (decision matches Participant::Rejected) <==> !person || (delegation && bearer),
 ))]
-pub fn participant(person: bool, delegation: bool, bearer: bool) -> bool {
-    person && delegation != bearer
+pub fn participant(person: bool, delegation: bool, bearer: bool) -> Participant {
+    if !person || (delegation && bearer) {
+        Participant::Rejected
+    } else if delegation || bearer {
+        Participant::Allowed
+    } else {
+        Participant::CredentialRequired
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
