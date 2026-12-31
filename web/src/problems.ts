@@ -358,7 +358,7 @@ export type ProblemDetail = Summary & {
   assumptions: string
   leanStatement: string
   references: Reference[]
-  repository: { id: string; url: string; sourceUrl: string; proofUrl: string; contributionUrl?: string }
+  repository: { id: string; url: string; sourceUrl: string; proofUrl?: string; contributionUrl?: string }
   target: { id: string; digest: string; baselineSha: string; sourcePath: string; proofPath: string }
   proofs: Proof[]
   nextProofBefore: string | null

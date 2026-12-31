@@ -487,6 +487,12 @@ async fn public_problem_openapi_lists_only_supported_statuses() {
         );
     }
     let schemas = &contract["components"]["schemas"];
+    let repository = &schemas["Repository"];
+    assert!(repository["properties"]["proofUrl"].is_object());
+    assert!(!repository["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("proofUrl")));
     let option = &schemas["TagOption"]["allOf"];
     assert!(option[0]["properties"]["key"].is_object());
     assert!(option[0].get("additionalProperties").is_none());
@@ -776,7 +782,7 @@ async fn public_catalog_inscription_and_overview_require_the_first_landed_receip
             "leanStatement": "theorem problem : True := by sorry",
             "repository": repository_row,
             "target": {"id": "target", "digest": digest, "baselineSha": &baseline,
-                       "sourcePath": "Lean/Statement.lean", "proofPath": "Lean/Proof.lean"}
+                       "sourcePath": "Lean/Statement.lean", "proofPath": "Lean/My Proof.lean"}
         };
         if let Some(verdict) = verdict {
             let decision = ObjectId::parse_str(format!("6b169660{index:016x}")).unwrap();
@@ -893,6 +899,11 @@ async fn public_catalog_inscription_and_overview_require_the_first_landed_receip
             "{name}"
         );
         if let Some(inscription) = detail.get("inscription") {
+            let merge = detail["acceptedSolution"]["mergeSha"].as_str().unwrap();
+            assert_eq!(
+                detail["repository"]["proofUrl"],
+                format!("{repository}/blob/{merge}/Lean/My%20Proof.lean")
+            );
             assert_eq!(
                 inscription["author"]["githubId"],
                 detail["acceptedSolution"]["githubId"]
@@ -911,6 +922,7 @@ async fn public_catalog_inscription_and_overview_require_the_first_landed_receip
             );
         } else {
             assert!(detail["acceptedSolution"].is_null(), "{name}");
+            assert!(detail["repository"].get("proofUrl").is_none(), "{name}");
         }
         if name == "Proved" {
             assert_eq!(detail["proofs"].as_array().unwrap().len(), 3);
@@ -5764,10 +5776,8 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         assert_eq!(problem["proofs"], json!([]));
     }
     assert_eq!(detail["target"]["baselineSha"], baseline);
-    assert_eq!(
-        detail["repository"]["proofUrl"],
-        format!("https://github.com/example/problem/blob/{baseline}/Lean/My%20Proof.lean")
-    );
+    assert!(detail["repository"].get("proofUrl").is_none());
+    assert_eq!(detail["target"]["proofPath"], "Lean/My Proof.lean");
     assert_eq!(detail["references"][0]["locator"], "Lemma 2");
     assert_eq!(detail["references"][1]["citation"], "Research notes");
     assert!(detail.get("internal").is_none());
