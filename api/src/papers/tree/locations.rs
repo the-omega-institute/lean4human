@@ -23,7 +23,7 @@ pub(in crate::papers) struct LocationWrite {
 #[serde(deny_unknown_fields)]
 struct Location {
     id: String,
-    target: Target,
+    target: PaperLocationTarget,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<Span>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -31,16 +31,24 @@ struct Location {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
-#[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
-enum Target {
-    Point {
-        point_key: String,
-    },
-    Reference {
-        problem_id: String,
-        ref_index: usize,
-        ref_digest: String,
-    },
+#[serde(untagged)]
+enum PaperLocationTarget {
+    Point(PaperPointLocationTarget),
+    Reference(PaperReferenceLocationTarget),
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PaperPointLocationTarget {
+    point_key: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PaperReferenceLocationTarget {
+    problem_id: String,
+    ref_index: usize,
+    ref_digest: String,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -124,7 +132,7 @@ fn formula_ranges(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-// verus-boundary b89bd22522a23cd78c0285b8f0a545775a09207faf12613448294413e51dc0ad Resolves point keys and document bounds before applying location_span and PDF coordinate checks.
+// verus-boundary a81861b1a04b67b9612c8be22ca81298e7a750185ea77545c5e83d77fe54241b Resolves point keys and document bounds before applying location_span and PDF coordinate checks.
 fn validate(
     input: &LocationWrite,
     view: &Value,
@@ -162,8 +170,10 @@ fn validate(
             ));
         }
         let known = match &location.target {
-            Target::Point { point_key } => keys.contains(point_key.as_str()),
-            Target::Reference { .. } => sources.contains(&json!(location.target).to_string()),
+            PaperLocationTarget::Point(target) => keys.contains(target.point_key.as_str()),
+            PaperLocationTarget::Reference(_) => {
+                sources.contains(&json!(location.target).to_string())
+            }
         };
         if !known {
             return Err(error(
