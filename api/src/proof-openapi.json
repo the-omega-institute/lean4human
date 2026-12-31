@@ -13,7 +13,7 @@
         "202": { "description": "The maintenance request is pending. Keep the original files.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TemplateUpgrade" } } } },
         "400": { "description": "Invalid identifier, disclosure, query or extra input." },
         "401": { "description": "A signed person identity with live credentials is required." },
-        "403": { "description": "The caller cannot maintain this topic." },
+        "403": { "description": "proof_participant_credential_required means the verified personal identity supplied neither a live delegation credential nor a forwarded access token. Other denials retain their original errors, including proof_author_or_write_access_required for missing topic maintenance rights." },
         "404": { "description": "No ready topic." },
         "409": { "description": "Incompatible template, changed registration, rights or revision." },
         "503": { "description": "Upstream or storage unavailable. Read the original result before retrying." }
@@ -28,7 +28,7 @@
         "200": { "description": "Read-only projection or latest recorded request for this topic.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TemplateUpgrade" } } } },
         "400": { "description": "Invalid identifier, body or query." },
         "401": { "description": "A signed person identity with live credentials is required." },
-        "403": { "description": "Person authorization failed." },
+        "403": { "description": "proof_participant_credential_required means the verified personal identity supplied neither a live delegation credential nor a forwarded access token. Other denials retain their original errors, including proof_author_or_write_access_required for missing topic maintenance rights." },
         "404": { "description": "No ready topic." },
         "409": { "description": "Missing first solution, incompatible template or identity mismatch." },
         "503": { "description": "template_upgrade_interrupted means no published PR could be confirmed and no active writer remains. Other errors leave the outcome unknown." }

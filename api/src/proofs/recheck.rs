@@ -33,9 +33,9 @@ struct Participant {
 }
 
 impl Participant {
-    // verus-boundary bb64774615fa3ff8b88cda4c4c32c8b83c3d64aed836a45cf837947bf8120407 Resolves a signed NyxID person to the MongoDB GitHub binding and decodes the numeric ID with decimal.
+    // verus-boundary ea8499fe58760d0ec13c0d20f8989e434bcd9f1aaac05f0bc5eadd1f14b0cb8d Resolves a signed NyxID person to the MongoDB GitHub binding and decodes the numeric ID with decimal.
     async fn identify(app: &App, headers: &HeaderMap) -> Result<Self> {
-        let (issuer, subject) = auth::proof_participant(app, headers).await?;
+        let (issuer, subject) = auth::proof_participant(app, headers, DENIED).await?;
         let principal = doc! {"issuer": issuer, "subject": subject};
         let binding = app
             .store
