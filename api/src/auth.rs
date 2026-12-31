@@ -1301,8 +1301,14 @@ pub(crate) async fn disclosure_principal(
 }
 
 /// A proof participant needs a live person, without a publisher or organization role.
-// verus-boundary a6aea54f373f3b772d78b244041890872e24d8346499ee08acfb7df57d0123c9 Verifies the NyxID connection and live credential, applies participant and unexpired, then records the authenticated disclosure.
-pub(crate) async fn proof_participant(app: &App, headers: &HeaderMap) -> Result<(String, String)> {
+// verus-boundary 047af1c893215a496dac638b0509e4ad2cc9e074da371f6e4c2a9166d8f27989 Verifies the NyxID assertion and projects the verified participant decision before checking the live credential and recording disclosure.
+pub(crate) async fn proof_participant(
+    app: &App,
+    headers: &HeaderMap,
+    missing_credential: ApiError,
+) -> Result<(String, String)> {
+    use proofs::recheck_policy::{self, Participant};
+
     if !headers.contains_key(IDENTITY_HEADER) {
         return Err(LOGIN);
     }
@@ -1310,12 +1316,14 @@ pub(crate) async fn proof_participant(app: &App, headers: &HeaderMap) -> Result<
     let issuer = claims["iss"].as_str().ok_or(BAD)?;
     let subject = claims["sub"].as_str().ok_or(BAD)?;
     expected(app, headers, Some(subject), true)?;
-    if !proofs::recheck_policy::participant(
+    match recheck_policy::participant(
         matches!(claims.get("sa"), None | Some(Value::Bool(false))),
         headers.contains_key(DELEGATION_HEADER),
         headers.contains_key("authorization"),
     ) {
-        return Err(DENIED);
+        Participant::Allowed => (),
+        Participant::CredentialRequired => return Err(missing_credential),
+        Participant::Rejected => return Err(DENIED),
     }
     // Personal connections already verified their delegation and live person profile.
     // Registered services must also prove current access for the signed subject.

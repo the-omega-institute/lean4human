@@ -322,9 +322,9 @@ fn site(app: &App) -> Result<&str> {
         .ok_or(UNAVAILABLE)
 }
 
-// verus-boundary 925cadd73e1732ec2a8ea94a52a40e5a0edf55b07c748adea5c59d9ea8d021ff Resolve only the original authenticated person through the host's existing NyxID participant verification.
+// verus-boundary 18d6493c6564aeba3ec53d029506389fcc8156cabf35d271ceac3f6a270b2e9e Resolve only the original authenticated person through the host's existing NyxID participant verification.
 async fn participant(app: &App, h: &HeaderMap) -> Result<String> {
-    let (issuer, subject) = auth::proof_participant(app, h).await?;
+    let (issuer, subject) = auth::proof_participant(app, h, DENIED).await?;
     Ok(auth::account_key(&issuer, &subject))
 }
 
