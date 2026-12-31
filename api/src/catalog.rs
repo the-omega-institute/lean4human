@@ -387,6 +387,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paper_location_requests_describe_point_and_reference_targets() {
+        let config: AppConfig =
+            serde_json::from_str(include_str!("../../app.config.json")).unwrap();
+        let public = document(&config);
+        let proxy = nyxid_document(public.clone());
+        for spec in [&public, &proxy] {
+            let resolve = |reference: &Value| {
+                spec.pointer(
+                    reference["$ref"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix('#')
+                        .unwrap(),
+                )
+                .unwrap()
+            };
+            let request = &spec["paths"]["/api/v1/account/paper-trees/{id}/locations"]["post"]
+                ["requestBody"]["content"]["application/json"]["schema"];
+            let location = resolve(&resolve(request)["properties"]["locations"]["items"]);
+            let target = &location["properties"]["target"];
+            assert_ne!(target["$ref"], "#/components/schemas/Target");
+            let variants = resolve(target)["oneOf"].as_array().unwrap();
+            assert_eq!(variants.len(), 2);
+            let point = resolve(&variants[0]);
+            assert_eq!(point["additionalProperties"], false);
+            assert_eq!(point["required"], json!(["pointKey"]));
+            assert_eq!(point["properties"]["pointKey"]["type"], "string");
+            let reference = resolve(&variants[1]);
+            assert_eq!(reference["additionalProperties"], false);
+            assert_eq!(
+                reference["required"],
+                json!(["problemId", "refIndex", "refDigest"])
+            );
+            assert_eq!(reference["properties"]["problemId"]["type"], "string");
+            assert_eq!(reference["properties"]["refIndex"]["type"], "integer");
+            assert_eq!(reference["properties"]["refDigest"]["type"], "string");
+            let response = &spec["paths"]["/api/v1/problems/{problemId}"]["get"]["responses"]
+                ["200"]["content"]["application/json"]["schema"];
+            let proof_target = resolve(response)["allOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find_map(|schema| schema.pointer("/properties/target"))
+                .unwrap();
+            assert_eq!(proof_target["$ref"], "#/components/schemas/Target");
+            assert_eq!(
+                resolve(proof_target)["required"],
+                json!(["id", "digest", "baselineSha", "sourcePath", "proofPath"])
+            );
+        }
+    }
+
+    #[test]
     fn write_schemas_show_inline_participants_at_the_root_only() {
         let config: AppConfig =
             serde_json::from_str(include_str!("../../app.config.json")).unwrap();
