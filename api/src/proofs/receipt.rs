@@ -3280,7 +3280,7 @@ fn read_upgrade_entries(bytes: &[u8]) -> Verification<(Plan, Value)> {
     Ok((plan, elaboration))
 }
 
-// verus-boundary 229156d3eb164180a00c0824248c37bd77b412431edb05f2d308d935d247ce98 Binds the decoded maintenance plan and elaboration to the installed checker and registration.
+// verus-boundary 28945537a92b578cece1360009e9f1ed45ae517c2e14d35d01c0361828ff3657 Binds the decoded maintenance plan and elaboration to the installed checker and the registered recovery topic.
 fn check_upgrade_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -3298,10 +3298,19 @@ fn check_upgrade_archive(
         .as_deref()
         .and_then(requested_template)
         .is_some();
+    let checker = migration_checker(&identity.harness_revision);
+    let recovery = matches!(checker, policy::Checker::SolutionPaper)
+        && policy::recovery_repository(attempt.repository, attempt.slug, &identity.base)
+        && policy::recovery_origin(
+            attempt.repository,
+            &identity.base,
+            checker,
+            identity.contributor_id,
+        );
     let approved = |pin: &str| {
         policy::maintenance_source(
             paper_policy(pin).is_some(),
-            policy::upgrade_base(migration_checker(pin)),
+            policy::upgrade_base(migration_checker(pin)) || recovery,
             requested,
         )
     };
@@ -3638,7 +3647,7 @@ fn portal_upgrade(
     .ok_or(OWNER_UNVERIFIED)
 }
 
-// verus-boundary fd8444a86dd0e6b837fc8906bb52dd69baa3f0768ff4905ac990c9997c8359a7 Normalizes stored publisher and checker revisions for recovery_history, managed_template_receipt and migration.
+// verus-boundary 77f2521fcc3195ba99a1a9be5539d06967ab0602df821ed0e5f20cb37342005f Normalizes stored publisher and checker revisions for recovery_history, managed_template_receipt and migration.
 fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification<&'static str> {
     let checker = evidence
         .get_str("checkerRevision")
@@ -3655,6 +3664,7 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         let pin = policy::recovery(base).ok_or(OWNER_UNVERIFIED)?;
         let paper = paper_policy(checker).ok_or(OWNER_UNVERIFIED)?;
         return policy::recovery_history(
+            base,
             migration_checker(checker),
             publisher.as_str() == Some(pin.publisher.revision),
             !evidence.contains_key("bookTemplateRevision"),

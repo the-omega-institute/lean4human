@@ -1504,6 +1504,108 @@ fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
 }
 
 #[test]
+fn staged_recovery_requires_its_current_checker_and_exact_original_topic() {
+    const BASE_5C7C: &str = "f23c6d84963b152f2831f1ad78c9c0921defbaf1";
+    const REPO_5C7C: u64 = 1494949400;
+    const SLUG_5C7C: &str =
+        "lean4human-staging/L4H-20261213-113405-5C7C-AdditiveDisplacementForSignedIntervals";
+    const ORIGINAL_CHECKER: &str = "84009d86218d9cbd7ae39fa138402d8f2b212e07";
+    let current_checker = crate::provisioning::SOLUTION_PAPER_CHECKER;
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let registration = registration();
+    let attempt = Attempt {
+        slug: SLUG_5C7C,
+        repository: REPO_5C7C,
+        ..attempt(&registration)
+    };
+    let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    run.path = PROOF_WORKFLOW.into();
+    run.event = "pull_request_target".into();
+    run.head_branch = Some("maintenance/archive-5c7c".into());
+    run.head_repository.id = REPO_5C7C;
+    let mut registry: Registry = serde_json::from_value(fixture["registry"].clone()).unwrap();
+    registry.repository = SLUG_5C7C.into();
+    registry.harness_revision = ORIGINAL_CHECKER.into();
+
+    let check = |base: &str, author, checker: &str| {
+        let mut identity = original_identity();
+        identity["repository"] = json!(SLUG_5C7C);
+        identity["base"] = json!(base);
+        identity["contributor_id"] = json!(author);
+        identity["harness_revision"] = json!(checker);
+        let archive = upgrade_archive(&fixture, identity);
+        check_upgrade_archive(
+            &attempt,
+            &run,
+            None,
+            &registry,
+            read_upgrade_entries(&archive).unwrap(),
+        )
+        .is_ok()
+    };
+    assert!(check(BASE_5C7C, RECOVERY_AUTHOR, current_checker));
+    assert!(!check(RECOVERY_BASE, RECOVERY_AUTHOR, current_checker));
+    assert!(!check(BASE_5C7C, RECOVERY_AUTHOR + 1, current_checker));
+    assert!(!check(BASE_5C7C, RECOVERY_AUTHOR, SIX_HOUR_PROOF_CHECKER));
+
+    let installed = migration_checker(current_checker);
+    assert!(policy::recovery_install(
+        REPO_5C7C,
+        SLUG_5C7C,
+        BASE_5C7C,
+        installed,
+        RECOVERY_AUTHOR,
+        true
+    ));
+    assert!(!policy::recovery_install(
+        RECOVERY_REPO,
+        RECOVERY_SLUG,
+        BASE_5C7C,
+        installed,
+        RECOVERY_AUTHOR,
+        true
+    ));
+
+    const PUBLISHER_5C7C: &str = "f8074e8b3f4a194b45fe0caf16d781c6008d9d2b";
+    const TREE_5C7C: &str = "940415dbf667564b83e3bb0b94c7eefb33b9a80f";
+    let workflow = std::str::from_utf8(RECOVERY_BYTES)
+        .unwrap()
+        .replace(RECOVERY_PUBLISHER, PUBLISHER_5C7C);
+    assert!(policy::recovery_workflow_digest(
+        BASE_5C7C,
+        &hash(workflow.as_bytes())
+    ));
+    assert!(!policy::recovery_workflow_digest(
+        RECOVERY_BASE,
+        &hash(workflow.as_bytes())
+    ));
+    assert!(policy::recovery_commit(BASE_5C7C, TREE_5C7C, true));
+    assert!(!policy::recovery_commit(BASE_5C7C, TEST_TREE, true));
+    assert!(!policy::recovery_commit(BASE_5C7C, TREE_5C7C, false));
+
+    let evidence = doc! {
+        "checkerRevision": current_checker,
+        "nextCheckerRevision": current_checker,
+        "recoveryPublisherRevision": PUBLISHER_5C7C,
+        "workflowRevision": BASE_5C7C,
+    };
+    assert_eq!(
+        next_policy_upgrade(Some(current_checker), &evidence),
+        Ok(current_checker),
+    );
+    let mut substituted = evidence.clone();
+    substituted.insert("recoveryPublisherRevision", RECOVERY_PUBLISHER);
+    assert_eq!(
+        next_policy_upgrade(None, &substituted),
+        Err(OWNER_UNVERIFIED),
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(ORIGINAL_CHECKER), &evidence),
+        Err(OWNER_UNVERIFIED),
+    );
+}
+
+#[test]
 fn fork_precheck_upgrade_follows_the_verified_topic_history() {
     let compiled = crate::provisioning::COMPILER_CHECKER;
     let publisher = crate::provisioning::SERIALIZED_PUBLISHER;
