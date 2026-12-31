@@ -86,7 +86,7 @@ function researchMandate(scopes: readonly ResearchScope[] = [], copy: Record<str
     switch (scope) {
       case 'research': return [copy.directResearch]
       case 'proof': return [copy.directProof]
-      case 'paper': return [copy.directPaper]
+      case 'paper': return [has('github') ? copy.directPublicPaper : copy.directPaper]
       case 'joint': return [copy.directJoint]
       case 'identity': return has('github') ? [] : [terms.identity + (zh ? '。' : '.')]
       case 'transfer': return has('github') ? [] : [copy.directTransfer]

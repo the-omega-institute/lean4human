@@ -184,7 +184,7 @@ test('an omitted or cleared home byline keeps only selected non-paper work', () 
       assert.ok(text.includes(copy.directProof))
       assert.match(text, /提交成果清单|submit inventories/i)
       assert.doesNotMatch(text, /ORCID|0000-0002|Zenodo|The Omega Institute|GitHub/)
-      for (const permission of [copy.directPaper, copy.directPublish, copy.directTransfer, copy.directArchive])
+      for (const permission of [copy.directPaper, copy.directPublicPaper, copy.directPublish, copy.directTransfer, copy.directArchive])
         assert.ok(!text.includes(permission))
     }
   }
@@ -289,7 +289,15 @@ test('consent limits work without changing the pre-consent research goal or addi
         const { text } = buildGoalPrompt({ ...task, researchScopes: scopes, byline }, copy)
         const expected = valid && scopes.includes('inventory') ? original : limited
         assert.equal(text.split('\n')[0], valid ? expected : [limited, copy.agentPrivate, canonicalSiteUrl(copy.agentAgreementPath)].join(' '))
-        assert.equal(text.includes(copy.directPublish), valid && scopes.includes('github') && !!byline)
+        const publishing = valid && scopes.includes('github') && !!byline
+        const writing = valid && scopes.includes('paper') && (!scopes.includes('github') || publishing)
+        assert.equal(text.includes(copy.directPublish), publishing)
+        assert.equal(/只有我明确指定为私稿的稿件才保留为私稿|Only keep a manuscript private if I explicitly mark it as private/.test(text), publishing)
+        assert.equal(/本次不对外发表|Do not publish them/.test(text), writing && !publishing)
+        const joint = writing && scopes.includes('joint')
+        assert.equal(/默认将 The Omega Institute 列为最后一位作者|List The Omega Institute as the last author by default/.test(text), joint)
+        assert.equal(text.includes('The Omega Institute'), joint)
+        assert.doesNotMatch(text, /其他成果保留私稿|Keep other results private|未经我授权公开的稿件|unless I authorize publication/)
         assert.equal(text.includes(copy.directProof), valid && scopes.includes('proof'))
         assert.doesNotMatch(text, /社区任务|订阅|个人连接|community tasks|subscri|personal connection|notify=|subject=|consentRevision/i)
       }
