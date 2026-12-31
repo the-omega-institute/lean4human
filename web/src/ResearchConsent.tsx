@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ShieldCheck, Square, SquareCheck } from 'lucide-react'
 import agreement from '../../api/src/research-agreement.json'
 import {
-  guestDraft, homeResearchChoice, readResearchConsent, rememberGuestDraft,
+  guestDraft, homeResearchChoice, homeResearchTarget, readResearchConsent, rememberGuestDraft,
   rememberResearchLogin, researchBylineCandidate, saveResearchConsent, signInHref,
   type ResearchDecision,
 } from './account'
@@ -63,6 +63,8 @@ export function ResearchConsent({ locale, subject, home }: Props) {
       const channel = new BroadcastChannel('lean4human:research-consent')
       updates.current = channel
       channel.onmessage = () => {
+        pending.current?.abort()
+        setStatus('reading')
         setAccepted(undefined)
         dialog.current?.close()
         setAttempt(n => n + 1)
@@ -110,9 +112,9 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const canConfirm = home || changed
   const full = proposal.scopes.length === researchScopes.length
   const unnamed = includeName && bylineName(author.name) === ''
-  // An older account decision authorizes purposes but has no confirmed name for the clipboard.
-  const current = canEdit && accepted ? accepted.mandate
-    : active && !record.scopes.includes('github') ? { scopes: record.scopes } : undefined
+  const { current, copyAfterSave } = homeResearchTarget(
+    ready ? record.scopes : [], canEdit ? accepted : undefined, copyNumber,
+  )
   const task = (mandate?: Mandate) => ({
     ...buildAgentParticipationPrompt('research'), researchScopes: mandate?.scopes ?? [], byline: mandate?.byline,
     site: typeof window === 'undefined' ? undefined : window.location.origin,
@@ -315,7 +317,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
         : status === 'unknown' ? recover
         : <button ref={trigger} type="button" aria-haspopup="dialog" disabled={!canEdit} onClick={openTerms}>
           {current ? <SquareCheck size={17} aria-hidden="true" /> : <Square size={17} aria-hidden="true" />}
-          {busy ? copy.researchChecking : current || active ? copy.researchEdit : copy.researchOpen}</button>}
+          {busy ? copy.researchChecking : current ? copy.researchEdit : copy.researchOpen}</button>}
       {active && <a href={pageHref(locale, 'account/settings') + '#research-consent'}>{copy.researchEnabled}</a>}
       {guest && accepted && <button type="button" onClick={() => {
         clearGuest()
@@ -323,8 +325,8 @@ export function ResearchConsent({ locale, subject, home }: Props) {
       }}>{copy.researchClear}</button>}
     </div>
     {editor}
-    <SkillInvocation key={current ? copyNumber : 'base'} locale={locale} label={copy.agentModeResearch}
-      copyAfterSave={current && copyNumber ? copyNumber : undefined}
+    <SkillInvocation key={copyAfterSave ?? 'base'} locale={locale} label={copy.agentModeResearch}
+      copyAfterSave={copyAfterSave}
       prompt={task(current)} />
   </section>
 
