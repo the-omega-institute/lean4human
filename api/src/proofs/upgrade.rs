@@ -16,6 +16,10 @@ const FORBIDDEN: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "proof_author_or_write_access_required",
 );
+const CREDENTIAL_REQUIRED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "proof_participant_credential_required",
+);
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -592,7 +596,7 @@ impl Topic<'_> {
     }
 }
 
-// verus-boundary 7f3da24c0b8eecda9ffd5c71d72c1013cc2ebef922ae505814232abcab647a45 Authenticates the signed participant and converts a single canonical Axum request and its reconciliation result to HTTP.
+// verus-boundary bc4849851c108acb98f625898c1ca1bfbc2a09a0fbfe9212921ff5d80da7fdf8 Authenticates the signed participant with the upgrade credential diagnostic and converts the reconciliation result to HTTP.
 pub(crate) async fn handle(
     State(app): State<App>,
     headers: HeaderMap,
@@ -601,7 +605,7 @@ pub(crate) async fn handle(
     Path(identifier): Path<String>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<TemplateUpgrade>)> {
-    let (issuer, subject) = auth::proof_participant(&app, &headers).await?;
+    let (issuer, subject) = auth::proof_participant(&app, &headers, CREDENTIAL_REQUIRED).await?;
     if !body.is_empty() || uri.query().is_some() {
         return Err(invalid("invalid_template_upgrade"));
     }
