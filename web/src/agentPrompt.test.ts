@@ -58,7 +58,7 @@ test('home preserves three lines and bounds autonomous research without changing
       const task = buildAgentParticipationPrompt(mode)
       const skill = mode === 'research' ? 'lean4human-auto' : 'lean4human-prove (mode=' + mode + ')'
       const goal = mode === 'research'
-        ? [copy.agentGoal_research, copy.agentPrivate, canonicalSiteUrl(copy.agentAgreementPath)].join(' ')
+        ? [copy.agentGoal_research.replace('{study}', copy.agentStudy), copy.agentPrivate, canonicalSiteUrl(copy.agentAgreementPath)].join(' ')
         : copy[`agentGoal_${mode}`]
       const header = copy.agentGoal.replace('{skill}', skill).replace('{goal}', goal)
       assert.equal(buildGoalPrompt(task, copy).text, [
@@ -274,44 +274,25 @@ test('partial permissions never add missing uses and invalid combinations stay p
   }
 })
 
-test('community subscriptions require a separate choice and only request the selected work', () => {
-  for (const copy of [en, zh]) {
+test('consent limits work without changing the pre-consent research goal or adding delivery instructions', () => {
+  // The production goal before paper mandates (a591cc0c, #2063).
+  for (const [copy, original] of [
+    [zh, '/goal 使用 lean4human-auto 技能，像科研专家团队一样分工，持续参与 Lean4Human 科研。攻关站内开放问题，也主动检索各学科的新旧论文，找出其中的猜想和开放问题。核验原文与后续研究，参与论文核验，尝试证明仍未解决的命题或构造反例。完成一项后继续下一项，直到我要求停止。'],
+    [en, '/goal Use the lean4human-auto skill. Work as a team of research experts. Tackle open problems on Lean4Human and independently search old and new papers across disciplines for conjectures and open questions. Review papers, check original sources and later work, and seek proofs or counterexamples for unresolved claims. After each contribution, take the next task until I ask you to stop.'],
+  ] as const) {
     const task = buildAgentParticipationPrompt('research')
-    const reviews = /独立核验|independent review/i
-    const proofs = /证明任务|proof tasks/i
-    const subscribe = /持续接收社区任务|keep receiving community tasks/i
-    const excluded = /参与论文核验|participate in paper reviews|持续接收社区任务|keep receiving community tasks/i
-    assert.doesNotMatch(buildGoalPrompt(task, copy).text, excluded)
+    const limited = original.replace('参与论文核验，', '').replace('Review papers, check', 'Check')
     for (let bits = 0; bits < 2 ** researchScopes.length; bits++) {
       const scopes = researchScopes.filter((_, i) => bits & (1 << i))
-      const base = { ...task, researchScopes: scopes }
-      const ordinary = buildGoalPrompt(base, copy)
-      assert.doesNotMatch(ordinary.text, excluded)
-      const selected = buildGoalPrompt({ ...base, community: true }, copy)
-      if (!validResearchScopes(scopes) || !scopes.includes('inventory') && !scopes.includes('proof')) {
-        assert.deepEqual(selected, ordinary)
-        continue
+      const valid = validResearchScopes(scopes)
+      for (const byline of [undefined, { name: 'River', orcid: '' }]) {
+        const { text } = buildGoalPrompt({ ...task, researchScopes: scopes, byline }, copy)
+        const expected = valid && scopes.includes('inventory') ? original : limited
+        assert.equal(text.split('\n')[0], valid ? expected : [limited, copy.agentPrivate, canonicalSiteUrl(copy.agentAgreementPath)].join(' '))
+        assert.equal(text.includes(copy.directPublish), valid && scopes.includes('github') && !!byline)
+        assert.equal(text.includes(copy.directProof), valid && scopes.includes('proof'))
+        assert.doesNotMatch(text, /社区任务|订阅|个人连接|community tasks|subscri|personal connection|notify=|subject=|consentRevision/i)
       }
-      assert.match(selected.text, subscribe)
-      assert.equal(reviews.test(selected.text), scopes.includes('inventory'))
-      assert.equal(proofs.test(selected.text), scopes.includes('proof'))
-      assert.match(selected.text, /已有且已验证的个人连接|existing verified personal connection/i)
-      assert.match(selected.text, /保持订阅|stay subscribed/i)
-      assert.match(selected.text, /继续.*研究|continue.*research/i)
-      assert.doesNotMatch(selected.text, /notify=|subject=|consentRevision/)
-    }
-    const signed = { ...task, researchScopes, byline: { name: 'River', orcid: '' } }
-    assert.doesNotMatch(buildGoalPrompt(signed, copy).text, excluded)
-    const combined = buildGoalPrompt({ ...signed, community: true }, copy).text
-    assert.match(combined, subscribe)
-    assert.match(combined, /GitHub/)
-    assert.match(combined, /"River"/)
-    for (const route of ['github', 'private'] as const) {
-      assert.doesNotMatch(buildGoalPrompt({ ...task, route, community: true }, copy).text, excluded)
-    }
-    for (const mode of ['auto', 'formalize', 'open'] as const) {
-      const one = buildAgentParticipationPrompt(mode)
-      assert.deepEqual(buildGoalPrompt({ ...one, researchScopes, community: true }, copy), buildGoalPrompt(one, copy))
     }
   }
 })

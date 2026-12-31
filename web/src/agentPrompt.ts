@@ -33,7 +33,6 @@ export type ResearchTask = {
   route?: 'github' | 'private' | 'account'
   proofOnly?: boolean
   researchScopes?: readonly ResearchScope[]
-  community?: boolean
   byline?: ResearchByline
   site?: string
 }
@@ -102,11 +101,6 @@ function researchMandate(scopes: readonly ResearchScope[] = [], copy: Record<str
   return uses.join(zh ? '' : ' ')
 }
 
-export function communityTasks(scopes: readonly ResearchScope[], copy: Record<string, string>) {
-  if (scopes.includes('inventory')) return scopes.includes('proof') ? copy.communityAll : copy.communityInventory
-  return scopes.includes('proof') ? copy.communityProof : ''
-}
-
 function researchGoal(task: ResearchTask, copy: Record<string, string>) {
   const goal = copy['agentGoal_' + task.goal]
   const research = task.skill === 'lean4human-auto' && task.goal === 'research'
@@ -125,11 +119,10 @@ function researchGoal(task: ResearchTask, copy: Record<string, string>) {
     ? [goal, copy.agentAccountTask, proofOnly && copy.agentProofOnly, link].filter(Boolean).join(' ') : goal
   const { scopes, byline, error } = researchProposal(task.researchScopes ?? [], task.byline)
   const limits = error ? copy.agentPrivate : researchMandate(scopes, copy)
-  if (limits === copy.agentPrivate) return [goal, limits, link].join(' ')
-  const tasks = task.community ? communityTasks(scopes, copy) : ''
-  const lines = [goal]
-  if (tasks) lines.push(copy.directCommunity.replace('{tasks}', tasks))
-  lines.push(limits)
+  const review = limits !== copy.agentPrivate && scopes.includes('inventory')
+  const focus = goal.replace('{study}', review ? copy.agentStudyAndReview : copy.agentStudy)
+  if (limits === copy.agentPrivate) return [focus, limits, link].join(' ')
+  const lines = [focus, limits]
   if (byline) {
     lines.push(copy.directByline.replace('{name}', () => JSON.stringify(byline.name)))
     if (byline.orcid) lines.push(copy.directOrcid.replace('{orcid}', byline.orcid))
