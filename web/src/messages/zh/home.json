@@ -150,7 +150,7 @@
   "agentModePrivateHint": "查阅公开资料，结果只保存在本地。",
   "agentSignedOut": "已退出登录。原任务仍受原有授权限制。",
   "agentModeResearch": "持续科研",
-  "agentModeResearchHint": "无需登录即可复制目标。默认只做研究、写私稿。授权后，目标会按你确认的范围更新。",
+  "agentModeResearchHint": "无需登录即可复制目标。登录后沿用有效授权，未授权时只做研究、写私稿。公开论文需确认本次署名。",
   "agentModeAuto": "自动选一道题",
   "agentModeAutoHint": "由 Agent 选择一道尚无已知完整解答的开放问题。要形式化已有论证，请选「原证形式化」。",
   "agentModeFormalize": "原证形式化",
