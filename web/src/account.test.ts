@@ -1171,6 +1171,23 @@ test('reopening a guest mandate distinguishes an omitted byline from explicitly 
   assert.deepEqual(account.editScopes, blank.mandate.scopes)
 })
 
+test('returning to the home goal restores saved work without inventing a byline or replaying a copy', async () => {
+  const { homeResearchChoice, homeResearchTarget } = await import('./account.ts')
+  const all = ['research', 'proof', 'inventory', 'paper', 'joint', 'identity', 'transfer', 'github', 'zenodo'] as const
+  const restored = homeResearchTarget(all, undefined, 0)
+  assert.deepEqual(restored.current, { scopes: ['research', 'proof', 'inventory'] })
+  assert.equal(restored.copyAfterSave, undefined)
+
+  const named = homeResearchChoice(all, { name: 'River', orcid: '' }, false)
+  assert.deepEqual(homeResearchTarget(all, named, 1), { current: named.mandate, copyAfterSave: 1 })
+  // A notification from another tab invalidates the confirmation, even for the same scopes.
+  assert.deepEqual(homeResearchTarget(all, undefined, 1), restored)
+  assert.deepEqual(homeResearchTarget(['research', 'proof'], undefined, 1), {
+    current: { scopes: ['research', 'proof'] }, copyAfterSave: undefined,
+  })
+  assert.equal(homeResearchTarget([], undefined, 1).current, undefined)
+})
+
 test('guest draft is limited to this tab, contains no consent and can be cleared', async () => {
   const { guestDraft, rememberGuestDraft } = await import('./account.ts')
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
