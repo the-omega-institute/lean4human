@@ -2175,7 +2175,9 @@ struct Repository {
     id: String,
     url: String,
     source_url: String,
-    proof_url: String,
+    /// Proof or disproof file at the verified first-solution merge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proof_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     contribution_url: Option<String>,
 }
@@ -2522,7 +2524,7 @@ async fn evidence_page(
     ),
     responses((status = 200, description = "Published problem details for the requested identifier", body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary e2a35fcd337c3b362f6f47f4a355d9b4e821890c61bd2675205b9db0dadd1c25 Read a single ready problem, its evidence and reconciled work sources, then construct the localized HTTP response.
+// verus-boundary 15ade5441c849c4d83939682be144f91be14ef69f4c39fe810500530c8fa8e51 Read a single ready problem, its evidence and reconciled work sources, then construct the localized HTTP response.
 async fn detail(
     State(app): State<App>,
     Path(value): Path<String>,
@@ -2564,19 +2566,18 @@ async fn detail(
     if !sha(&row.target.baseline_sha) {
         return Err(INVALID_RECORD);
     }
-    let pinned = |path: &str| {
-        github_link(
-            &base,
-            ["blob", &row.target.baseline_sha]
-                .into_iter()
-                .chain(path.split('/')),
-        )
+    let pinned = |revision: &str, path: &str| {
+        github_link(&base, ["blob", revision].into_iter().chain(path.split('/')))
     };
     let repository = Repository {
         id: row.repository.id.clone(),
         url: base.to_string(),
-        source_url: pinned(&row.target.source_path)?,
-        proof_url: pinned(&row.target.proof_path)?,
+        source_url: pinned(&row.target.baseline_sha, &row.target.source_path)?,
+        proof_url: row
+            .accepted_solution
+            .as_ref()
+            .map(|receipt| pinned(&receipt.merge_sha, &row.target.proof_path))
+            .transpose()?,
         contribution_url: row.target.contribution_url.as_ref().and_then(|stored| {
             let mut expected = base.join(&format!("{}/new/main", base.path())).ok()?;
             expected

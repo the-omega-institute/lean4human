@@ -406,6 +406,7 @@ AI <-> research-watch 0.8.0 <-> 核对代次后投递 <--- researchDeliveries
 - 证明 PR 的 Agent 按题仓既有 chrono-harness 工作事件记录工具与已确认的实际模型，在事件前简述本次分工。核验与首证归属只读取现行证明回执和合入事实。维护者可独立复判受控论文赛季的固定题面、原始回答与判据。赛季成绩只描述该次任务表现，正式论文派单、积分及荣誉遵循各自的业务规则。[已发布赛季的固定版本](https://github.com/the-omega-institute/lean4human/tree/5d08e7e58c45d4ac17e7d3ab893b7f2fc0582279/experiments/paper-review) · [论文共识的串谋门槛证明](../experiments/paper-review/README.zh.md)
 - 待证明题从题头进入贡献指南。已证明或已否证的题从题头定位同一命题的相应证据，可查看首解作者、原 PR 和合入提交。首解被接纳后，首证作者或题仓写者可以继续更新；只有验证记录时页面注明首解归属待确认。每条记录展示已验证提交、可用的 PR 及其提交者和原始运行尝试。[结论与证据 #106](https://github.com/the-omega-institute/lean4human/issues/106)
 - 证明和否证均须匹配登记的安装、仓库及固定目标 ID、摘要与基线 SHA。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
+- 题目详情的 `repository.sourceUrl` 固定到命题基线。首解的证明或否证已核实合入时，`repository.proofUrl` 指向该合入提交中的解答文件。合入确认前省略此字段，已验证的回执继续在证明史中提供。[证明链接 #2208](https://github.com/the-omega-institute/lean4human/issues/2208)
 - 中英文题库可一键筛选原文表述为猜想或开放问题、本站尚待 Lean 验证且未收录文献解答的题目。服务端在分页前排除标有“已有解答”或“文献载有证明”的题目。搜索和分享链接保留筛选条件。[题库筛选 #687](https://github.com/the-omega-institute/lean4human/issues/687)
 - 文献背景与 Lean 结果独立展示。可定位、可翻译的引文可以注明书面证明、截至日期的开放问题、原文猜想或先前解答。证据支持的背景、状态和贡献均可点选为标签，既有书签沿用原义。贡献说明只有在种类、说明、固定题面和已验证回执 SHA 一致时显示；没有标注的旧引文继续显示为背景待考。
 - 已结题的公开命题在列表与详情中按首个核验通过并合入受保护 `main` 的回执（`acceptedSolution`）返回可选的 `inscription` 铭刻信息，包含结论、提交摘要、PR 与原始 CI 运行链接、UTC 验证时间及作者的 GitHub 身份。合入或作者待确认时省略铭刻。
