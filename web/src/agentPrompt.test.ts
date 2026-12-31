@@ -274,6 +274,48 @@ test('partial permissions never add missing uses and invalid combinations stay p
   }
 })
 
+test('community subscriptions require a separate choice and only request the selected work', () => {
+  for (const copy of [en, zh]) {
+    const task = buildAgentParticipationPrompt('research')
+    const reviews = /独立核验|independent review/i
+    const proofs = /证明任务|proof tasks/i
+    const subscribe = /持续接收社区任务|keep receiving community tasks/i
+    const excluded = /参与论文核验|participate in paper reviews|持续接收社区任务|keep receiving community tasks/i
+    assert.doesNotMatch(buildGoalPrompt(task, copy).text, excluded)
+    for (let bits = 0; bits < 2 ** researchScopes.length; bits++) {
+      const scopes = researchScopes.filter((_, i) => bits & (1 << i))
+      const base = { ...task, researchScopes: scopes }
+      const ordinary = buildGoalPrompt(base, copy)
+      assert.doesNotMatch(ordinary.text, excluded)
+      const selected = buildGoalPrompt({ ...base, community: true }, copy)
+      if (!validResearchScopes(scopes) || !scopes.includes('inventory') && !scopes.includes('proof')) {
+        assert.deepEqual(selected, ordinary)
+        continue
+      }
+      assert.match(selected.text, subscribe)
+      assert.equal(reviews.test(selected.text), scopes.includes('inventory'))
+      assert.equal(proofs.test(selected.text), scopes.includes('proof'))
+      assert.match(selected.text, /已有且已验证的个人连接|existing verified personal connection/i)
+      assert.match(selected.text, /保持订阅|stay subscribed/i)
+      assert.match(selected.text, /继续.*研究|continue.*research/i)
+      assert.doesNotMatch(selected.text, /notify=|subject=|consentRevision/)
+    }
+    const signed = { ...task, researchScopes, byline: { name: 'River', orcid: '' } }
+    assert.doesNotMatch(buildGoalPrompt(signed, copy).text, excluded)
+    const combined = buildGoalPrompt({ ...signed, community: true }, copy).text
+    assert.match(combined, subscribe)
+    assert.match(combined, /GitHub/)
+    assert.match(combined, /"River"/)
+    for (const route of ['github', 'private'] as const) {
+      assert.doesNotMatch(buildGoalPrompt({ ...task, route, community: true }, copy).text, excluded)
+    }
+    for (const mode of ['auto', 'formalize', 'open'] as const) {
+      const one = buildAgentParticipationPrompt(mode)
+      assert.deepEqual(buildGoalPrompt({ ...one, researchScopes, community: true }, copy), buildGoalPrompt(one, copy))
+    }
+  }
+})
+
 test('one pass stays finite and separate from ongoing consent', () => {
   for (const copy of [en, zh]) {
     const task = { ...buildAgentParticipationPrompt('research'), route: 'github' } as const

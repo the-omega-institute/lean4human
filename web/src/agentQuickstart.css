@@ -184,6 +184,19 @@ html:has(.research-dialog[open]) { overflow: hidden; }
   padding: .85rem 1rem; margin-top: 1rem; background: var(--gold-soft); border: 1px solid var(--line); border-radius: .45rem;
 }
 .research-body label { cursor: pointer; }
+.research-community button {
+  display: flex; align-items: center; gap: .65rem; padding: .4rem 0; border: 0;
+  color: var(--fg); font-weight: 600; background: none; text-align: start;
+}
+.research-community button::before {
+  content: ""; flex: none; width: 2.25rem; height: 1.25rem; border-radius: 1rem;
+  background: radial-gradient(circle at .625rem center, var(--fg) .42rem, transparent .46rem) var(--line);
+}
+.research-community button[aria-checked=true]::before {
+  background: radial-gradient(circle at 1.625rem center, var(--on-accent) .42rem, transparent .46rem) var(--accent);
+}
+.research-community button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.research-community p { margin: 0 0 .5rem; font-size: .8125rem; color: var(--muted); }
 .research-byline {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .35rem 1rem;
   margin-block: .8rem; padding-block: .75rem; border-block: 1px solid var(--line);

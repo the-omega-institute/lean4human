@@ -7,7 +7,7 @@ import {
   type ResearchDecision,
 } from './account'
 import {
-  buildAgentParticipationPrompt, buildGoalPrompt, bylineName, researchScopes, validResearchScopes,
+  buildAgentParticipationPrompt, buildGoalPrompt, bylineName, communityTasks, researchScopes, validResearchScopes,
   type ResearchByline, type ResearchScope,
 } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
@@ -48,7 +48,8 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const guest = home === true && subject === null
   const [author, setAuthor] = useState(blank)
   const [restored, setRestored] = useState(false)
-  const [accepted, setAccepted] = useState<ReturnType<typeof homeResearchChoice>>()
+  const [community, setCommunity] = useState(false)
+  const [accepted, setAccepted] = useState<ReturnType<typeof homeResearchChoice> & { community: boolean }>()
   const [copyNumber, setCopyNumber] = useState(0)
   const [record, setRecord] = useState<ResearchDecision>()
   const [draft, setDraft] = useState<ResearchScope[]>([...researchScopes])
@@ -106,6 +107,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const choice = home ? homeResearchChoice(draft, author, guest) : undefined
   const proposal = choice?.mandate ?? { scopes: draft }
   const valid = validResearchScopes(proposal.scopes) && !proposal.error
+  const tasks = home && communityTasks(proposal.scopes, copy)
   const changed = !record || JSON.stringify(record.scopes) !== JSON.stringify(proposal.scopes)
   const canConfirm = home || changed
   const full = proposal.scopes.length === researchScopes.length
@@ -113,8 +115,9 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   // An older account decision authorizes purposes but has no confirmed name for the clipboard.
   const current = canEdit && accepted ? accepted.mandate
     : active && !record.scopes.includes('github') ? { scopes: record.scopes } : undefined
-  const task = (mandate?: Mandate) => ({
+  const task = (mandate?: Mandate, community = false) => ({
     ...buildAgentParticipationPrompt('research'), researchScopes: mandate?.scopes ?? [], byline: mandate?.byline,
+    community,
     site: typeof window === 'undefined' ? undefined : window.location.origin,
   })
   const time = (at: number) => formatEventTime(locale, new Date(at).toISOString())
@@ -123,7 +126,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
     if (writing.current || !canEdit || (!stop && !(confirmed && valid && canConfirm))) return
     if (guest && choice) {
       rememberGuestDraft(proposal.byline)
-      setAccepted(choice)
+      setAccepted({ ...choice, community })
       setCopyNumber(n => n + 1)
       dialog.current?.close()
       return
@@ -145,7 +148,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
       setRecord(saved)
       setDraft(saved.scopes)
       if (choice && !stop) {
-        setAccepted(choice)
+        setAccepted({ ...choice, community })
         setCopyNumber(n => n + 1)
       }
       if (stop || changed) updates.current?.postMessage('refresh')
@@ -170,6 +173,9 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   }
 
   function selectScopes(scopes: ResearchScope[]) {
+    if (selected('proof') !== scopes.includes('proof') || selected('inventory') !== scopes.includes('inventory')) {
+      setCommunity(false)
+    }
     setDraft(scopes)
     setConfirmed(false)
     prefill(scopes, author.name)
@@ -199,6 +205,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
     setRestored(!!stored)
     const initial = accepted?.mandate.byline ?? stored ?? blank
     setAuthor(initial)
+    setCommunity(accepted?.community ?? false)
     prefill(scopes, initial.name)
     setAdjust(false)
     setConfirmed(false)
@@ -255,6 +262,16 @@ export function ResearchConsent({ locale, subject, home }: Props) {
       </ul> : <ul>
         {proposal.scopes.map(scope => <li key={scope}>{t[scope]}</li>)}
       </ul>}
+      {tasks && <div className="research-community">
+        <button type="button" role="switch" aria-checked={community} aria-describedby="community-help"
+          disabled={!canEdit || !valid} onClick={() => {
+            setCommunity(!community)
+            setConfirmed(false)
+          }}>
+          {copy.communityToggle}
+        </button>
+        <p id="community-help">{copy.communityHint.replace('{tasks}', tasks)}</p>
+      </div>}
       {includeName && <div className="research-byline">
         <label>{copy.researchName}
           <input type="text" autoComplete="off" disabled={!canEdit}
@@ -287,6 +304,10 @@ export function ResearchConsent({ locale, subject, home }: Props) {
       }}>{copy.researchSignin}</button>}
       <p>{t.summary}</p>
       <p>{copy.researchReview}</p>
+      {home && valid && <details className="research-preview">
+        <summary>{copy.researchPreview}</summary>
+        <p>{buildGoalPrompt(task(proposal, community), copy).text}</p>
+      </details>}
       {canConfirm && <label className="research-confirm">
         <input type="checkbox" disabled={!canEdit || !valid} checked={confirmed}
           onChange={event => {
@@ -296,10 +317,6 @@ export function ResearchConsent({ locale, subject, home }: Props) {
           }} />
         <span>{t.accept}</span>
       </label>}
-      {home && valid && confirmed && <details className="research-preview">
-        <summary>{copy.researchPreview}</summary>
-        <p>{buildGoalPrompt(task(proposal), copy).text}</p>
-      </details>}
     </div>
     <footer>
       <button type="button" className="secondary-button" disabled={busy}
@@ -325,7 +342,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
     {editor}
     <SkillInvocation key={current ? copyNumber : 'base'} locale={locale} label={copy.agentModeResearch}
       copyAfterSave={current && copyNumber ? copyNumber : undefined}
-      prompt={task(current)} />
+      prompt={task(current, accepted?.community)} />
   </section>
 
   return <section id="research-consent" tabIndex={-1} className="account-card research-consent" aria-labelledby="research-consent-heading">
