@@ -1294,7 +1294,7 @@ test('home always offers a copyable ongoing research goal without assuming conse
     assert.ok(guest.includes('/' + locale + '/papers#contribution-terms'))
     assert.match(guest, /aria-haspopup="dialog"/)
     assert.doesNotMatch(guest, checkedInput)
-    assert.doesNotMatch(guest, /<dialog[^>]* open/)
+    assert.doesNotMatch(guest, /<dialog[^>]* open|role="switch"|research-preview/)
     assert.doesNotMatch(render(), /type="checkbox"|\/api\/auth/)
     assert.match(render('secret-account'), /<dialog.*type="checkbox"/s)
     const signedOut = renderToStaticMarkup(createElement(AgentQuickstart, { locale, subject: null, needsGuestChoice: true }))
