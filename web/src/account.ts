@@ -180,6 +180,14 @@ export function homeResearchChoice(selection: readonly ResearchScope[], author: 
   return { mandate, editScopes: guest ? [...selection] : mandate.scopes }
 }
 
+export function homeResearchTarget(
+  scopes: readonly ResearchScope[], accepted: ReturnType<typeof homeResearchChoice> | undefined, copyNumber: number,
+) {
+  if (accepted) return { current: accepted.mandate, copyAfterSave: copyNumber }
+  // A saved decision has permissions, but no confirmed byline or new copy request.
+  return { current: scopes.length ? researchProposal(scopes) : undefined, copyAfterSave: undefined }
+}
+
 // A draft never carries the scope or a record of agreement. Reopening always needs a choice.
 const guestDraftKey = 'lean4human:byline-draft'
 const draftFields = z.strictObject({ name: z.string(), orcid: z.string() })

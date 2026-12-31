@@ -150,7 +150,7 @@
   "agentModePrivateHint": "Use public sources and keep the results local.",
   "agentSignedOut": "You signed out. Prior tasks keep their original limits.",
   "agentModeResearch": "Ongoing research",
-  "agentModeResearchHint": "You can copy the goal without signing in. Research stays private unless you confirm additional permissions.",
+  "agentModeResearchHint": "Copy the goal without signing in. Signing in restores your current permissions. Without authorization, drafts stay private. Confirm a byline for this task to publish papers.",
   "agentModeAuto": "Pick one problem",
   "agentModeAutoHint": "Let your agent pick an open problem with no known complete answer. To formalize a published argument, choose Formalize proof.",
   "agentModeFormalize": "Formalize proof",
