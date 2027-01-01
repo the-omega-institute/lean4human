@@ -214,7 +214,7 @@ fn apply_batch(node: &str, current: &mut Vec<Value>, batch: Vec<Value>, base: us
     results
 }
 
-// verus-boundary 8114ae2108320d0988d88815a42db46c4bde0f42a8d64724637461f50120a28c Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
+// verus-boundary 2156ffa42b1fddbcdd5828d8adbe624eedd3f39529698e4fc6974c5b63411ecf Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/points",operation_id="savePaperPoints",
 params(("id"=String,Path)),request_body=Batch,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
