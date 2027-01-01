@@ -1188,6 +1188,50 @@ test('returning to the home goal restores saved work without inventing a byline 
   assert.equal(homeResearchTarget([], undefined, 1).current, undefined)
 })
 
+test('a confirmed byline resumes only with the same account and current publication consent', async t => {
+  const { clearHomeResearchByline, homeResearchTarget, rememberHomeResearchByline, restoreHomeResearchByline } = await import('./account.ts')
+  let stored: string | null = null
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    setItem: (_: string, value: string) => { stored = value },
+    getItem: () => stored, removeItem: () => { stored = null },
+  } })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'sessionStorage')
+  })
+
+  const scopes = ['research', 'paper', 'identity', 'transfer', 'github'] as const
+  const consent = { termsDigest: 'a'.repeat(43), revision: 2, scopes: [...scopes] }
+  const byline = { name: 'River', orcid: '0000-0002-1825-0097' }
+  rememberHomeResearchByline('Ada', consent, byline)
+  clearHomeResearchByline('Ada')
+  const restored = restoreHomeResearchByline('Ada', consent)
+  assert.deepEqual(restored, byline)
+  assert.deepEqual(homeResearchTarget(consent.scopes, undefined, 1, restored), {
+    current: { scopes: consent.scopes, byline }, copyAfterSave: undefined,
+  })
+
+  for (const changed of [
+    { ...consent, revision: 3 },
+    { ...consent, termsDigest: 'b'.repeat(43) },
+    { ...consent, scopes: [] },
+  ]) {
+    rememberHomeResearchByline('Ada', consent, byline)
+    assert.equal(restoreHomeResearchByline('Ada', changed), undefined)
+    assert.equal(stored, null)
+  }
+
+  rememberHomeResearchByline('Ada', consent, byline)
+  assert.equal(restoreHomeResearchByline('Grace', consent), undefined)
+  assert.equal(stored, null)
+  rememberHomeResearchByline('Ada', consent, { ...byline, orcid: 'invalid' })
+  assert.equal(restoreHomeResearchByline('Ada', consent), undefined)
+  rememberHomeResearchByline('Ada', consent, byline)
+  clearHomeResearchByline('Grace')
+  assert.equal(restoreHomeResearchByline('Ada', consent), undefined)
+})
+
 test('guest draft is limited to this tab, contains no consent and can be cleared', async () => {
   const { guestDraft, rememberGuestDraft } = await import('./account.ts')
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')

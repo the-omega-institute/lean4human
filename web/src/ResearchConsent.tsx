@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ShieldCheck, Square, SquareCheck } from 'lucide-react'
 import agreement from '../../api/src/research-agreement.json'
 import {
-  guestDraft, homeResearchChoice, homeResearchTarget, readResearchConsent, rememberGuestDraft,
-  rememberResearchLogin, researchBylineCandidate, saveResearchConsent, signInHref,
+  clearHomeResearchByline, guestDraft, homeResearchChoice, homeResearchTarget, readResearchConsent, rememberGuestDraft,
+  rememberHomeResearchByline, rememberResearchLogin, researchBylineCandidate, restoreHomeResearchByline,
+  saveResearchConsent, signInHref,
   type ResearchDecision,
 } from './account'
 import {
@@ -48,6 +49,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const guest = home === true && subject === null
   const [author, setAuthor] = useState(blank)
   const [restored, setRestored] = useState(false)
+  const [confirmedByline, setConfirmedByline] = useState<ResearchByline>()
   const [accepted, setAccepted] = useState<ReturnType<typeof homeResearchChoice>>()
   const [copyNumber, setCopyNumber] = useState(0)
   const [record, setRecord] = useState<ResearchDecision>()
@@ -64,6 +66,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
       updates.current = channel
       channel.onmessage = () => {
         pending.current?.abort()
+        if (home) clearHomeResearchByline()
         setStatus('reading')
         setAccepted(undefined)
         dialog.current?.close()
@@ -76,9 +79,11 @@ export function ResearchConsent({ locale, subject, home }: Props) {
     void readResearchConsent(subject, controller.signal).then(value => {
       if (controller.signal.aborted) return
       if (value.termsDigest !== import.meta.env.VITE_RESEARCH_DIGEST) {
+        if (home) clearHomeResearchByline()
         setStatus('unknown')
         return
       }
+      if (home) setConfirmedByline(restoreHomeResearchByline(subject, value))
       setRecord(value)
       setDraft(value.scopes)
       setConfirmed(false)
@@ -90,7 +95,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
       updates.current?.close()
       updates.current = null
     }
-  }, [subject, attempt])
+  }, [subject, attempt, home])
 
   useEffect(() => {
     if (status === 'unknown' && (record || attempt)) retry.current?.focus()
@@ -113,8 +118,9 @@ export function ResearchConsent({ locale, subject, home }: Props) {
   const full = proposal.scopes.length === researchScopes.length
   const unnamed = includeName && bylineName(author.name) === ''
   const { current, copyAfterSave } = homeResearchTarget(
-    ready ? record.scopes : [], canEdit ? accepted : undefined, copyNumber,
+    ready ? record.scopes : [], canEdit ? accepted : undefined, copyNumber, confirmedByline,
   )
+  const needsByline = ready && record.scopes.includes('github') && !current?.byline
   const task = (mandate?: Mandate) => ({
     ...buildAgentParticipationPrompt('research'), researchScopes: mandate?.scopes ?? [], byline: mandate?.byline,
     site: typeof window === 'undefined' ? undefined : window.location.origin,
@@ -147,6 +153,8 @@ export function ResearchConsent({ locale, subject, home }: Props) {
       setRecord(saved)
       setDraft(saved.scopes)
       if (choice && !stop) {
+        rememberHomeResearchByline(subject, saved, choice.mandate.byline)
+        setConfirmedByline(choice.mandate.byline)
         setAccepted(choice)
         setCopyNumber(n => n + 1)
       }
@@ -199,7 +207,7 @@ export function ResearchConsent({ locale, subject, home }: Props) {
     setDraft(scopes)
     const stored = guest && !accepted ? guestDraft() : undefined
     setRestored(!!stored)
-    const initial = accepted?.mandate.byline ?? stored ?? blank
+    const initial = current?.byline ?? stored ?? blank
     setAuthor(initial)
     prefill(scopes, initial.name)
     setAdjust(false)
@@ -317,7 +325,8 @@ export function ResearchConsent({ locale, subject, home }: Props) {
         : status === 'unknown' ? recover
         : <button ref={trigger} type="button" aria-haspopup="dialog" disabled={!canEdit} onClick={openTerms}>
           {current ? <SquareCheck size={17} aria-hidden="true" /> : <Square size={17} aria-hidden="true" />}
-          {busy ? copy.researchChecking : current ? copy.researchEdit : copy.researchOpen}</button>}
+          {busy ? copy.researchChecking : needsByline ? copy.researchConfirmByline
+            : current ? copy.researchEdit : copy.researchOpen}</button>}
       {active && <a href={pageHref(locale, 'account/settings') + '#research-consent'}>{copy.researchEnabled}</a>}
       {guest && accepted && <button type="button" onClick={() => {
         clearGuest()

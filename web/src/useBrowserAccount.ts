@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { accountPages, resolveRoute } from './locale'
-import { accountChannelName, requestSession, updateBrowserAccount } from './account'
+import { accountChannelName, clearHomeResearchByline, requestSession, updateBrowserAccount } from './account'
 import type { BrowserSession } from './account'
 import { startBrowserPresence } from './browserPresence'
 import { checkManagementAccess } from './permissions'
@@ -24,6 +24,7 @@ export function useBrowserAccount(checkPermissions: boolean) {
     try {
       const next = await requestSession('session', request.signal)
       if (!request.signal.aborted) {
+        clearHomeResearchByline(next.user?.subject)
         updateAccount(next)
         setError('')
       }
@@ -87,6 +88,7 @@ export function useBrowserAccount(checkPermissions: boolean) {
     current.current?.abort()
     try {
       const next = await requestSession('logout', signal, fetch, expectedSubject)
+      clearHomeResearchByline()
       updateAccount(next)
       setError('')
       try { channel.current?.postMessage('refresh') } catch { /* Other tabs also recheck on return. */ }
