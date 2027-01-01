@@ -406,7 +406,7 @@ async fn reply(a: &App, row: &Document, q: &Submission) -> Result<Response> {
     responses((status=200,description="Private Paper review round, or the existing receipt for an unchanged node."),
     (status=400,description="Missing review evidence."),(status=409,description="Freeze first. Resolve missing premises, child votes or missing page ranges. For paper_child_supplement_required, freeze a newer revision and submit the named child with supplementOf set to the returned round ID. For paper_range_already_submitted, keep the original node key for that material and range. For paper_review_changed, check your receipt and the current public predecessor before resubmitting."),
     (status=429,description="The ordinary pending Paper limit also applies to tree nodes.")))]
-// verus-boundary 795fe332d757c8a210225eef2de3fe74a10564055965bb6e4c277165f4b1a25f Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
+// verus-boundary 1b5e6fd0919cea468d9b95cfbb10e69f35f896e6cd9cc0d7226eab9d934a6cd1 Authenticates the owner, pins the citation format in the round, and admits a valid node through the existing frozen revision and receipt checks.
 pub(in crate::papers) async fn submit_node(
     State(a): State<App>,
     h: HeaderMap,
@@ -557,6 +557,7 @@ pub(in crate::papers) async fn submit_node(
     "status":"pending","active":false,"pointCount":points.len() as i32,"points":points,"contentLicense":license,
     "votes":[],"credits":[],"findings":[],"reviewAuthors":[&owner],"approvals":initial.approvals,
     "objections":initial.objections,"treeScope":scope,"sourceSha256":source_digest,"title":&node.title};
+    row.insert("treeReaderCitation", true);
     if let Some(old) = prior {
         inherit(&mut row, &old, node.children.is_empty())?;
     }
