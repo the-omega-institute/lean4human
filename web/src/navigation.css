@@ -121,11 +121,11 @@
   .language-selector .header-menu-trigger { min-width: 44px; gap: 3px; padding-inline: 4px; }
 }
 @media (width > 64rem) {
-  .topbar-inner:lang(en):has(.home-nav) { column-gap: clamp(12px, 1.2vw, 24px); }
-  .home-nav:lang(en) { gap: clamp(8px, 1vw, 16px); }
+  .topbar-inner:lang(en) { column-gap: clamp(12px, 1.2vw, 24px); }
+  .main-nav:lang(en) { gap: clamp(8px, 1vw, 16px); }
 }
 @media (64rem < width <= 80rem) {
-  .topbar-inner:lang(en):has(.home-nav) :is(.language-name, .account-trigger-label) { display: none; }
+  .topbar-inner:lang(en) :is(.language-name, .account-trigger-label) { display: none; }
 }
 @media (max-width: 48rem) {
   .home-nav { flex-wrap: wrap; row-gap: 0; justify-content: space-around; }
