@@ -131,6 +131,19 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 
 **账号委托。** 首解账号待 Release 就绪，按顺序提交 `POST /api/v1/account/zenodo-editions` 与 `POST /api/v1/account/zenodo-submissions`。前一项含 `work`、`evidence` 和持续授权版本 `consentRevision`，返回 `edition`。独立单篇授权用 `singleEdition:true`，不与持续版本并用，不可由持续授权失败自动改来。后一项传入最多 100 项 `editions`，返回 `batch`。通过同路径 GET 查看状态，`zenodo-editions/withdraw` 用原 edition 撤回，仍保留公开历史。任何旧客户端都必须经过逐版审核。
 
+收到 403 时停止登记，保留响应的 `error`、`requestId`、站点和时间。请求号与响应头 `x-request-id` 一致。代理命令行只显示错误正文时，可从 `body.requestId` 取得。需要协助时通过私下渠道提交这些信息。管理员可按请求号查找 `zenodo_edition_denied`。不要公开原稿、凭证或授权材料，不自动更改授权或重发。
+
+| 首次登记返回的错误 | 本人核对项 |
+| --- | --- |
+| `zenodo_participant_required` | 用原站同一个人连接核对 `GET /api/v1/me` 及委托。 |
+| `zenodo_evidence_required` | `evidence` 应为私存依据的 SHA-256，64 位小写十六进制。 |
+| `zenodo_publication_permission_required` | 核实本版公开发表的实际授权和 `work.authorize_publication`。 |
+| `zenodo_deposit_permission_required` | 核实本版 Zenodo 归档的实际授权和 `work.authorize_zenodo`。 |
+| `zenodo_byline_required` | 核对下方署名条件。 |
+| `zenodo_mandate_required` | 复核所选委托及其当前版本。不得自动切换到单篇授权。 |
+
+联署的 `work.authorship.track` 为 `joint`。个人署名非空且不可冒用平台、项目或公司名称。`work.authors` 的最后一项严格为 `{"name":"The Omega Institute","affiliation":"A project of ChronoAI Pte. Ltd., Singapore"}`。`authorship.contributions` 与所有作者一一对应，含项目方，每项非空。`corresponding_author` 为从 0 开始的个人作者下标。`ai_use` 需填写实际使用情况。
+
 **审核。** 管理员从论文工作台进入。个人签名 Agent 和网页使用同一位当前管理员的身份。每次请求都核实个人身份与组织角色。签名请求需要原站 NyxID 连接及 `account:read` 委托，`paper.publication-review` 默认允许 `admin`。组织权限中显式设置 `agentRoles:[]` 禁用 Agent，`agentRoles:null` 恢复默认，省略则保持原值。已配置的签名条件仍须满足。组织 Key 和服务账号不能审核。GET `/api/v1/admin/publication-reviews` 读取持久待办，`/{id}` 获取详情，`/{id}/pdf` 和 `/{id}/tex` 读取已核对的原件。POST 详情路径使用 `revision`、UUIDv4 `requestId`、`action`。领取 `claim` 有效 30 分钟，`release` 释放。补证、退修、拒绝、撤销分别为 `hold`、`return`、`reject`、`cancel`，需填理由。退修可附同题仓 PR。通过 `approve` 要求已逐项验证原件和权利，传入 `rightsVerified:true`、详情中的 `expectedRightsDigest`（即已核对的 evidence 值）和具体核查记录 `evidence`。摘要仅供比对，不能替代真实同意。409 时回读原请求回执和当前版本。Agent 写操作附实际分工披露。修订通过原题仓的只改论文 PR 进行，重新构建并重审，保留原首解与积分。
 
 `executionStatus` 为 `blocked`、`duplicate`、`uncertain` 或 `checking` 且批准仍有效或结果未决时，可按当前版本发送 `resume` 核对原请求。`reconciling` 期间等本次处理结束。未能核实已发出的发布请求时保留未决状态，不能重新发号。

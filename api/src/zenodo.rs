@@ -182,17 +182,18 @@ impl Receipt {
         rdm::digest(&json!(self))
     }
 
-    // verus-boundary d6ad7cb2924535f1120414bc18b3d3032a121a3424445f707b359da0a73511c4 Check the pinned platform owner at acceptance and before the worker writes.
+    // verus-boundary 9b5e5bdf4e937d468cc900493f674ff0e3fe38eaa14a4bd682bc8b37530f15ab Check the pinned platform owner at acceptance and before the worker writes.
     fn validate(&self, app: &App) -> Result<()> {
         let id = &self.approval.uploader;
         if !proofs::evidence_id(proofs::EvidenceId::Public(id.parse::<u64>().is_ok()), id) {
             return Err(INVALID);
         }
-        self.validate_material(app)
+        self.validate_material(app, false)
     }
 
-    // verus-boundary 541ddabe170202b5ab909b7e4208a2ead74ad523b7c8f3aa69e301e45a0a4d3b Decode the byline and apply zenodo_joint_authority and zenodo_edition before any grant lookup.
-    fn validate_material(&self, app: &App) -> Result<()> {
+    // verus-boundary 508e3689f1b6b9e4a9cea08b34a8430793555f42ed9437f9c2304aefe0e6be1b Decode the byline and apply zenodo_joint_authority and zenodo_edition before any grant lookup.
+    fn validate_material(&self, app: &App, registering: bool) -> Result<()> {
+        use policy::EditionCheck;
         let a = &self.approval;
         let w = &a.work;
         let problem = w["problem"].as_str().ok_or(INVALID)?;
@@ -202,24 +203,46 @@ impl Receipt {
         let requested = w.get("github_pull").is_some()
             && release::source_key(w) == a.account
             && self.consent_revision.is_none();
-        if self.origin != site(app)?
-            || !policy::zenodo_edition(
-                policy::zenodo_joint_authority(
-                    rep.is_some(),
-                    rep.is_some_and(|id| app.zenodo_representatives.contains(id))
-                        && standing.is_none(),
-                    rep.is_some_and(|id| id != &a.account),
-                    standing.is_some_and(|v| v == JOINT_POLICY)
-                        && w["authorship"].get("company_approval").is_none(),
-                ),
-                auth::valid_state(&a.account),
-                proofs::evidence_id(proofs::EvidenceId::Digest, &a.evidence),
-                requested || w["authorize_publication"] == true,
-                requested || w["authorize_zenodo"] == true,
-                proofs::staging_byline(w),
-            )
-        {
+        if self.origin != site(app)? {
             return Err(DENIED);
+        }
+        match policy::zenodo_edition(
+            registering,
+            policy::zenodo_joint_authority(
+                rep.is_some(),
+                rep.is_some_and(|id| app.zenodo_representatives.contains(id)) && standing.is_none(),
+                rep.is_some_and(|id| id != &a.account),
+                standing.is_some_and(|v| v == JOINT_POLICY)
+                    && w["authorship"].get("company_approval").is_none(),
+            ),
+            auth::valid_state(&a.account),
+            proofs::evidence_id(proofs::EvidenceId::Digest, &a.evidence),
+            requested || w["authorize_publication"] == true,
+            requested || w["authorize_zenodo"] == true,
+            proofs::staging_byline(w),
+        ) {
+            EditionCheck::Allowed => (),
+            // A stored receipt can belong to someone else. Only describe
+            // material supplied by this caller at the registration endpoint.
+            EditionCheck::Unverified => return Err(DENIED),
+            EditionCheck::Evidence => {
+                return Err(ApiError(StatusCode::FORBIDDEN, "zenodo_evidence_required"))
+            }
+            EditionCheck::Publication => {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "zenodo_publication_permission_required",
+                ))
+            }
+            EditionCheck::Deposit => {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "zenodo_deposit_permission_required",
+                ))
+            }
+            EditionCheck::Byline => {
+                return Err(ApiError(StatusCode::FORBIDDEN, "zenodo_byline_required"))
+            }
         }
         if !crate::problem_ids::valid(problem)
             || w["repository"] != format!("{owner}/{problem}")
@@ -331,19 +354,42 @@ async fn participant(app: &App, h: &HeaderMap) -> Result<String> {
 /// Register the solver's joint edition under the standing Agent byline policy.
 #[utoipa::path(post,path="/api/v1/account/zenodo-editions",operation_id="approveZenodoEdition",
     security(("NyxIDProxy"=[])), request_body=Approval,
-    responses((status=200,description="Private immutable edition digest"),(status=403,description="Missing rights or incompatible byline"),(status=409,description="Withdrawn or changed"),(status=503,description="Platform uploader unavailable")))]
-// verus-boundary f4db8063adc287fefdf3dda24ded392acbbd764a44ea01a8e92eff58b5f6fb5e Authenticate the solver and disclosure, verify the approved release, then bind the OAuth owner in the immutable MongoDB receipt.
+    responses((status=200,description="Private immutable edition digest"),(status=403,description="No edition created. Keep requestId for support. Check error for zenodo_participant_required, zenodo_evidence_required, zenodo_publication_permission_required, zenodo_deposit_permission_required, zenodo_byline_required or zenodo_mandate_required. Do not retry or change grants automatically."),(status=409,description="Withdrawn or changed"),(status=503,description="Platform uploader unavailable")))]
+// verus-boundary 03514b4e60620668d3783bd03d04433728405abe18ae8f5cc56e833a75585a95 Authenticate the solver and disclosure, correlate denials with the HTTP request ID and register verified releases.
 pub(crate) async fn approve(
     State(app): State<App>,
     h: HeaderMap,
     Json(approval): Json<Approval>,
-) -> Result<Json<Value>> {
-    let account = participant(&app, &h).await?;
-    let id = register(&app, account, approval).await?;
+) -> std::result::Result<Json<Value>, Response> {
+    let id = async {
+        let account = participant(&app, &h).await.map_err(|error| match error {
+            ApiError(StatusCode::FORBIDDEN, "forbidden") => {
+                ApiError(StatusCode::FORBIDDEN, "zenodo_participant_required")
+            }
+            other => other,
+        })?;
+        register(&app, account, approval).await
+    }
+    .await
+    .map_err(|error| {
+        // The proxy CLI can omit response headers on HTTP errors. Echo only
+        // the server-generated correlation ID and the fixed denial category.
+        let (ApiError(StatusCode::FORBIDDEN, reason), Ok(id)) =
+            (error, crate::logging::http_request_id().try_get())
+        else {
+            return error.into_response();
+        };
+        tracing::warn!(event = "zenodo_edition_denied", request_id = %id, reason);
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":reason,"requestId":id})),
+        )
+            .into_response()
+    })?;
     Ok(Json(json!({"edition":id})))
 }
 
-// verus-boundary dcdd0a69653711f91c88abdd4279bf4d6ba750a7ca82a41565f119fd5bc7e625 Match the authorized submission to its verified Release and persist the immutable receipt before queueing.
+// verus-boundary e3b84d067bb912496df7c8295fd94dd0e81164b636e5b48788949c6f6dfb0016 Match the authorized submission to its verified Release and persist the immutable receipt before queueing.
 async fn register(app: &App, account: String, approval: Approval) -> Result<String> {
     let mut receipt = Receipt::agent(site(app)?, account, approval)?;
     if receipt.approval.work.get("github_head").is_some()
@@ -366,8 +412,15 @@ async fn register(app: &App, account: String, approval: Approval) -> Result<Stri
         a.work["previous_record"] = series["previous"].clone();
         a.work["parent_record"] = series["parent"].clone();
     }
-    receipt.validate_material(app)?;
-    review::mandate(app, &receipt).await?;
+    receipt.validate_material(app, true)?;
+    review::mandate(app, &receipt)
+        .await
+        .map_err(|error| match error {
+            ApiError(StatusCode::FORBIDDEN, "forbidden") => {
+                ApiError(StatusCode::FORBIDDEN, "zenodo_mandate_required")
+            }
+            other => other,
+        })?;
     // After verifying the explicit per-edition request, keep its lifetime separate from future standing choices.
     if receipt.consent_revision.is_none() {
         receipt.single_edition = Some(true);
@@ -376,13 +429,13 @@ async fn register(app: &App, account: String, approval: Approval) -> Result<Stri
     save_edition(app, receipt, None).await
 }
 
-// verus-boundary ec8416ea58411148c47605e1cfe1f8b0b4c1ba994b21ca83ae4c15612f127c71 Seal the verified release with the configured platform owner before a durable batch can reference it.
+// verus-boundary 100251c676dfe0b210a694b54784b6c1abc3ba116cfc1d4586cda5c91c37a49b Seal the verified release with the configured platform owner before a durable batch can reference it.
 async fn save_edition(
     app: &App,
     mut receipt: Receipt,
     release: Option<&Document>,
 ) -> Result<String> {
-    receipt.validate_material(app)?;
+    receipt.validate_material(app, false)?;
     receipt.registry = Some(app.zenodo.as_ref().ok_or(UNAVAILABLE)?.origin.clone());
     receipt.approval.uploader = grant::owner(app, release).await.ok_or(UNAVAILABLE)?;
     let id = receipt.id();
