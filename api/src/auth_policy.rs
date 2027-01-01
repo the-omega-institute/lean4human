@@ -1128,18 +1128,47 @@ pub fn zenodo_joint_authority(
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (authority && account && evidence && publication && deposit && byline),
+/// Return only the first unmet prerequisite. Fail closed on server-bound
+/// authority and account checks before describing the caller's own material.
+pub(crate) enum EditionCheck {
+    Unverified,
+    Evidence,
+    Publication,
+    Deposit,
+    Byline,
+    Allowed,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(check => ensures
+    (check is Unverified) == (!authority || !account || (!registering && !(evidence && publication && deposit && byline))),
+    (check is Evidence) == (registering && authority && account && !evidence),
+    (check is Publication) == (registering && authority && account && evidence && !publication),
+    (check is Deposit) == (registering && authority && account && evidence && publication && !deposit),
+    (check is Byline) == (registering && authority && account && evidence && publication && deposit && !byline),
+    (check is Allowed) == (authority && account && evidence && publication && deposit && byline),
 ))]
-pub fn zenodo_edition(
+pub(crate) fn zenodo_edition(
+    registering: bool,
     authority: bool,
     account: bool,
     evidence: bool,
     publication: bool,
     deposit: bool,
     byline: bool,
-) -> bool {
-    authority && account && evidence && publication && deposit && byline
+) -> EditionCheck {
+    if authority && account && evidence && publication && deposit && byline {
+        EditionCheck::Allowed
+    } else if !registering || !authority || !account {
+        EditionCheck::Unverified
+    } else if !evidence {
+        EditionCheck::Evidence
+    } else if !publication {
+        EditionCheck::Publication
+    } else if !deposit {
+        EditionCheck::Deposit
+    } else {
+        EditionCheck::Byline
+    }
 }
 
 /// Failed completions invalidate an older link. Only success enters the release inbox.

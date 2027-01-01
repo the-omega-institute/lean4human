@@ -195,6 +195,14 @@ async fn reject_self_approval_cross_site_and_missing_credit() {
     let mut r = valid.clone();
     r.approval.work["authorize_zenodo"] = json!(false);
     assert!(r.validate(&a).is_err());
+    let mut missing_credit = valid.clone();
+    missing_credit.approval.work["authorship"]["contributions"] = json!([]);
+    for stored in [r, missing_credit] {
+        assert!(matches!(
+            stored.validate(&a),
+            Err(ApiError(StatusCode::FORBIDDEN, "forbidden"))
+        ));
+    }
     let mut r = valid.clone();
     r.approval
         .work

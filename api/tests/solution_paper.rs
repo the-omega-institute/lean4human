@@ -1996,6 +1996,88 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
         }})
     };
     let path = "/api/v1/account/zenodo-editions";
+    let mut single = request.clone();
+    single["singleEdition"] = json!(true);
+    let mut no_credential = user("ada");
+    no_credential.remove(crate::auth::DELEGATION_HEADER);
+    let start = Instant::now();
+    assert_eq!(
+        expect(app, Method::POST, path, &no_credential, single.clone(), 403).await,
+        json!({"error":"zenodo_participant_required"})
+    );
+    for (field, value, reason) in [
+        (
+            "/evidence",
+            json!("private text"),
+            "zenodo_evidence_required",
+        ),
+        (
+            "/work/authorize_publication",
+            json!(false),
+            "zenodo_publication_permission_required",
+        ),
+        (
+            "/work/authorize_zenodo",
+            json!(false),
+            "zenodo_deposit_permission_required",
+        ),
+        (
+            "/work/authorship/contributions",
+            json!(["Proof"]),
+            "zenodo_byline_required",
+        ),
+        (
+            "/work/authorship/corresponding_author",
+            json!(1),
+            "zenodo_byline_required",
+        ),
+        (
+            "/work/authors/1/affiliation",
+            json!("Other"),
+            "zenodo_byline_required",
+        ),
+    ] {
+        let mut denied = single.clone();
+        *denied.pointer_mut(field).unwrap() = value;
+        let ((status, headers, body), logs) = crate::logging::tests::capture(
+            crate::test_http::call(app, Method::POST, path, user("ada"), denied),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{field}");
+        assert_eq!(body, json!({"error":reason}), "{field}");
+        let id = headers["x-request-id"].to_str().unwrap();
+        assert_eq!(headers["x-agent-disclosure-id"], id);
+        let events: Vec<_> = logs
+            .iter()
+            .map(|log| &log["fields"])
+            .filter(|fields| fields["event"] == "zenodo_edition_denied")
+            .collect();
+        assert_eq!(
+            json!(events),
+            json!([{"event":"zenodo_edition_denied","request_id":id,"reason":reason}])
+        );
+    }
+    let mut stale = request.clone();
+    stale["consentRevision"] = json!(42);
+    assert_eq!(
+        expect(app, Method::POST, path, &user("ada"), stale, 403).await,
+        json!({"error":"zenodo_mandate_required"})
+    );
+    println!("eight denied edition requests {:?}", start.elapsed());
+    for collection in [
+        "zenodoEditions",
+        crate::zenodo::BATCHES,
+        "publicationReviews",
+    ] {
+        assert_eq!(
+            db.collection::<Document>(collection)
+                .count_documents(doc! {})
+                .await
+                .unwrap(),
+            0,
+            "{collection}"
+        );
+    }
     assert_eq!(
         raw_call(app, Method::POST, path, user("ada"), request.clone())
             .await
@@ -2021,6 +2103,10 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
     let start = Instant::now();
     let first = expect(app, Method::POST, path, &user("ada"), request.clone(), 200).await;
     println!("joint edition from verified files {:?}", start.elapsed());
+    assert_eq!(
+        first,
+        expect(app, Method::POST, path, &user("ada"), single, 200).await
+    );
     let id = first["edition"].as_str().unwrap();
     assert_eq!(id.len(), 64);
     assert_eq!(

@@ -131,6 +131,19 @@ For account deposits, set `work.authorship.authors_approved` only after checking
 
 **Account authority.** After the release, the solver sends `work`, `evidence` and `consentRevision` to POST `/api/v1/account/zenodo-editions` and gets an `edition`. An explicit independent grant uses `singleEdition:true` instead of a standing revision. Never downgrade automatically. POST up to 100 `editions` to `/api/v1/account/zenodo-submissions` for a batch handle. GET the same path for progress. Withdraw an edition with POST `/api/v1/account/zenodo-editions/withdraw`.
 
+Stop on HTTP 403. Keep the response’s `error`, `x-request-id`, site and time. Share those details privately with support if needed. Maintainers can look up `zenodo_edition_denied` by request ID. Keep manuscripts, credentials and rights evidence private. Never change grants or retry automatically.
+
+| Registration error | What to check |
+| --- | --- |
+| `zenodo_participant_required` | Verify `GET /api/v1/me` and delegation on the original personal connection to this site. |
+| `zenodo_evidence_required` | Supply the SHA-256 of the private evidence as 64 lowercase hexadecimal digits in `evidence`. |
+| `zenodo_publication_permission_required` | Check publication rights for this edition and `work.authorize_publication`. |
+| `zenodo_deposit_permission_required` | Check deposit rights for this edition and `work.authorize_zenodo`. |
+| `zenodo_byline_required` | Check the byline requirements below. |
+| `zenodo_mandate_required` | Check the chosen mandate and its current revision. Never switch automatically to a single-edition grant. |
+
+For joint work set `work.authorship.track` to `joint`. Each personal name must be nonempty and distinct from the platform, project and company names. The final entry of `work.authors` must be exactly `{"name":"The Omega Institute","affiliation":"A project of ChronoAI Pte. Ltd., Singapore"}`. Provide one nonempty `authorship.contributions` entry per author, including the project. Use a zero-based personal author index for `corresponding_author` and describe actual AI use in `ai_use`.
+
 **Review.** Administrators use the paper dashboard. The dashboard and signed personal requests use the same administrator identity. Verify the person and current organization membership on every request. Signed calls use the original NyxID connection and `account:read` delegation. `paper.publication-review` allows `admin` by default. Set `agentRoles:[]` to disable signed reviews or `agentRoles:null` to restore the default. Omit the field to preserve its current value. Any configured claim conditions still apply. Organization keys and service accounts cannot review. GET `/api/v1/admin/publication-reviews`, then `/{id}`, `/{id}/pdf` and `/{id}/tex`. POST to the detail URL with `revision`, UUIDv4 `requestId`, and `action`. Claim for 30 minutes with `claim` or release with `release`. Supply a reason for `hold`, `return`, `reject` or `cancel`. A return can include a same-topic PR. Only after inspecting originals and rights, send `approve` with `rightsVerified:true`, `expectedRightsDigest` copied from the inspected detail's evidence field, and separate review findings in `evidence`. A digest alone cannot establish consent. On 409 recover the original receipt and review the current edition. Agent writes include the role disclosure. Corrections use note-only PRs, a fresh build and a new review without changing the accepted proof or its credit.
 
 If `executionStatus` is `blocked`, `duplicate`, `uncertain` or `checking` and the review is approved, publishing or uncertain, use `resume` at the current revision to reconcile the original request. Wait while `reconciling`. An unresolved publication remains uncertain and must never be resubmitted.
