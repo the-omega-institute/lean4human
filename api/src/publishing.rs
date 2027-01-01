@@ -1903,7 +1903,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
 
 /// Prepare the same validated, frozen publication as the authenticated publishing
 /// endpoint. The paper worker only persists it after an attested plan is due.
-// verus-boundary 665264bae979ad2c77b1e70c1c0c4a1634dc255f2f1bcf3447c2a15d6cda3a4b Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
+// verus-boundary fa71e1ff4b20e596e9075254f0c7428d68e80f6d1dffecea156040ae06341cb3 Decodes BSON to reconstruct the reviewed publication and formats the download and bound reader URL using the verified citation decision.
 pub(crate) fn paper_publication(
     input: &Document,
     round: &Document,
@@ -1938,7 +1938,25 @@ pub(crate) fn paper_publication(
     let citation = if let Ok(scope) = round.get_document("treeScope") {
         let source = round
             .get_str("sourceUrl")
-            .map(|s| format!("\n\n{s}"))
+            .map(|download| {
+                let reader_format = round.get_bool("treeReaderCitation").unwrap_or(false);
+                let identity = round.get_str("paperIdentity").ok();
+                let locator = point.get_str("locator").ok();
+                let reader = content.references.iter().find_map(|reference| {
+                    let url = reference.url.as_deref()?;
+                    crate::repository_policy::tree_reader_citation(
+                        reader_format,
+                        reference.locator.as_deref() == locator,
+                        Some(url) == identity,
+                        url != download,
+                    )
+                    .then_some(url)
+                });
+                match reader {
+                    Some(url) => format!("\n\n{url}\n\nFrozen source: {download}"),
+                    None => format!("\n\n{download}"),
+                }
+            })
             .unwrap_or_default();
         format!(
             "{}{source}\n\nPaper {} / {} / {}\n\nSHA-256: {}\n\n{}\n\n{}\n",

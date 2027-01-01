@@ -73,6 +73,52 @@ fn inventory(statement: &str) -> Value {
         point("Lemma 4","The source records a separate theorem.","external",Some("https://github.com/example/library/blob/900ec6ff98a3e6cd0511f378495b8fc8023bd06c/Example.lean#L10"))]})
 }
 
+#[test]
+fn tree_manuscript_uses_the_located_reader_reference_for_new_rounds() {
+    let mut inventory = inventory(STATEMENT);
+    let raw = inventory["sourceUrl"].as_str().unwrap().to_owned();
+    let reader = inventory["paperIdentity"].as_str().unwrap().to_owned();
+    let sha = inventory["sourceSha256"].as_str().unwrap().to_owned();
+    inventory["points"][0]["disposition"]["publication"]["references"] = json!([
+        {"citation":"Reference for a different location","url":reader,"locator":"Theorem 2"},
+        {"citation":"The fixed work","url":reader,"locator":"Theorem 1"}
+    ]);
+    let mut round = mongodb::bson::serialize_to_document(&inventory).unwrap();
+    round.insert("_id", ObjectId::new());
+    round.insert("owner", "submitter");
+    round.insert(
+        "treeScope",
+        doc! {"treeId":"tree","revision":1_i64,"node":"root"},
+    );
+
+    let material = |row: &mongodb::bson::Document, form| {
+        let point = row.get_array("points").unwrap()[0].as_document().unwrap();
+        crate::publishing::paper_review::material(row, point, form).unwrap()
+    };
+    let old = material(&round, None);
+    let legacy = format!("## Original paper\n\n{TITLE}\n\n{raw}\n\nPaper tree / 1 / root\n\nSHA-256: {sha}\n\nTheorem 1\n\n{STATEMENT}\n");
+    assert!(old["manuscript"].as_str().unwrap().ends_with(&legacy));
+
+    round.insert("treeReaderCitation", true);
+    let form = crate::tags::source_form_from_key("proved-in-source").unwrap();
+    let current = material(&round, Some(form));
+    let expected = format!("## Original paper\n\n{TITLE}\n\n{reader}\n\nFrozen source: {raw}\n\nPaper tree / 1 / root\n\nSHA-256: {sha}\n\nTheorem 1\n\n{STATEMENT}\n");
+    let text = current["manuscript"].as_str().unwrap();
+    assert!(text.ends_with(&expected), "{text}");
+    assert_eq!(current, material(&round, None));
+    assert_eq!(current["sourceDigest"], mathesis_verifier::digest(text));
+    assert_ne!(current["sourceDigest"], old["sourceDigest"]);
+    assert_eq!(current["targetDigest"], old["targetDigest"]);
+
+    inventory["points"][0]["disposition"]["publication"]["references"][1] =
+        json!({"citation":"The frozen file","url":raw,"locator":"Theorem 1"});
+    round.insert(
+        "points",
+        mongodb::bson::serialize_to_bson(&inventory["points"]).unwrap(),
+    );
+    assert_eq!(material(&round, Some(form)), old);
+}
+
 // Source text of the first create item in public round 6b17ecd029676c97f0c62451,
 // preserved in the published topic README at b564059fa5524d577aa9144b3788708e8bb413a5.
 #[test]
