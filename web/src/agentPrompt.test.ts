@@ -275,22 +275,18 @@ test('partial permissions never add missing uses and invalid combinations stay p
 })
 
 test('consent limits work without changing the research goal or adding delivery instructions', () => {
-  // The production goal before paper mandates (a591cc0c, #2063).
   for (const [copy, original] of [
-    [zh, '/goal 使用 lean4human-auto 技能，像科研专家团队一样分工，持续参与 Lean4Human 科研。攻关站内开放问题，也主动检索各学科的新旧论文，找出其中的猜想和开放问题。核验原文与后续研究，参与论文核验，尝试证明仍未解决的命题或构造反例。完成一项后继续下一项，直到我要求停止。'],
+    [zh, '/goal 使用 lean4human-auto 技能，像科研专家团队一样分工，持续参与 Lean4Human 科研。攻关站内开放问题，也主动检索各学科的新旧论文，找出其中的猜想和开放问题。核验原文与后续研究，参与论文核验，尝试证明仍未解决的命题或构造反例。完成一项后继续下一项，直到我要求停止。以解决开放问题为首要任务，持续寻找并攻关适合 trureturing 项目的题目，既可关注「深度与速度两规」相关问题，也可探索其他方向，遇到进展受阻的题目时可转向相近问题，并以实际解决的开放问题数量衡量成果。'],
     [en, '/goal Use the lean4human-auto skill. Work as a team of research experts. Tackle open problems on Lean4Human and independently search old and new papers across disciplines for conjectures and open questions. Review papers, check original sources and later work, and seek proofs or counterexamples for unresolved claims. After each contribution, take the next task until I ask you to stop.'],
   ] as const) {
     const task = buildAgentParticipationPrompt('research')
-    const goal = copy === zh
-      ? original + '找trureturing项目适合解决的开放问题, 努力解决这些开放问题, 但也没有必要吊在一个问题上, 持续搜接近的. 以解决开放问题为第一要务, 可以持续搜索深度与速度两规问题, 解决任何开放问题都可以, KPI 是解决开放问题的数量.'
-      : original
-    const limited = goal.replace('参与论文核验，', '').replace('Review papers, check', 'Check')
+    const limited = original.replace('参与论文核验，', '').replace('Review papers, check', 'Check')
     for (let bits = 0; bits < 2 ** researchScopes.length; bits++) {
       const scopes = researchScopes.filter((_, i) => bits & (1 << i))
       const valid = validResearchScopes(scopes)
       for (const byline of [undefined, { name: 'River', orcid: '' }]) {
         const { text } = buildGoalPrompt({ ...task, researchScopes: scopes, byline }, copy)
-        const expected = valid && scopes.includes('inventory') ? goal : limited
+        const expected = valid && scopes.includes('inventory') ? original : limited
         assert.equal(text.split('\n')[0], valid ? expected : [limited, copy.agentPrivate, canonicalSiteUrl(copy.agentAgreementPath)].join(' '))
         const publishing = valid && scopes.includes('github') && !!byline
         const writing = valid && scopes.includes('paper') && (!scopes.includes('github') || publishing)
