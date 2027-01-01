@@ -182,10 +182,10 @@ export function homeResearchChoice(selection: readonly ResearchScope[], author: 
 
 export function homeResearchTarget(
   scopes: readonly ResearchScope[], accepted: ReturnType<typeof homeResearchChoice> | undefined, copyNumber: number,
+  confirmedByline?: ResearchByline,
 ) {
   if (accepted) return { current: accepted.mandate, copyAfterSave: copyNumber }
-  // A saved decision has permissions, but no confirmed byline or new copy request.
-  return { current: scopes.length ? researchProposal(scopes) : undefined, copyAfterSave: undefined }
+  return { current: scopes.length ? researchProposal(scopes, confirmedByline) : undefined, copyAfterSave: undefined }
 }
 
 // A draft never carries the scope or a record of agreement. Reopening always needs a choice.
@@ -207,6 +207,49 @@ export function rememberGuestDraft(value?: ResearchByline) {
     if (value) sessionStorage.setItem(guestDraftKey, JSON.stringify(value))
     else sessionStorage.removeItem(guestDraftKey)
   } catch { /* The current page works without storage. */ }
+}
+
+// Reuse only a byline the user confirmed for this tab and still-current consent.
+const homeBylineKey = 'lean4human:confirmed-home-byline'
+const homeByline = z.strictObject({
+  subject: z.string(),
+  revision: z.int().positive(),
+  termsDigest: z.string(),
+  byline: draftFields,
+})
+type ConsentReference = Pick<ResearchDecision, 'revision' | 'termsDigest' | 'scopes'>
+
+function storedHomeByline() {
+  try {
+    const value = sessionStorage.getItem(homeBylineKey)
+    if (value) return homeByline.parse(JSON.parse(value))
+  } catch { /* An unreadable confirmation cannot be restored. */ }
+}
+
+export function clearHomeResearchByline(unlessSubject?: string) {
+  if (unlessSubject !== undefined && storedHomeByline()?.subject === unlessSubject) return
+  try { sessionStorage.removeItem(homeBylineKey) } catch { /* Storage may be blocked. */ }
+}
+
+export function rememberHomeResearchByline(subject: string, decision: ConsentReference, byline?: ResearchByline) {
+  if (!byline) {
+    clearHomeResearchByline()
+    return
+  }
+  const { revision, termsDigest } = decision
+  try {
+    sessionStorage.setItem(homeBylineKey, JSON.stringify({ subject, revision, termsDigest, byline }))
+  } catch { /* The confirmed goal still works on the current page. */ }
+}
+
+export function restoreHomeResearchByline(subject: string, decision: ConsentReference) {
+  const saved = storedHomeByline()
+  if (saved?.subject === subject && saved.revision === decision.revision &&
+    saved.termsDigest === decision.termsDigest && decision.scopes.includes('github')) {
+    const byline = publicByline(saved.byline)
+    if (typeof byline === 'object') return byline
+  }
+  clearHomeResearchByline()
 }
 
 // A saved linked preference can outlive the binding. Keep the other fields editable.
