@@ -58,13 +58,15 @@
 | 列举本人目录 | GET 前缀，可传 after | 按树编号返回最近一版，每页 20 个。nextCursor 为空时已到末页 |
 | 建稿、编辑或冻结 | POST 前缀 | 首次省略 treeId，expectedRevision 传 0。后续传 treeId 和上次返回的 revision。每次提交完整 nodes 目录和可选的单节点 edit。省略 edit 继承旧正文，只传 edit.node 清除正文。freeze 为真时检查全树并固定材料，另行发起审核 |
 | 查回原件 | GET `/{id}?revision=3&node=root` | 返回该版目录和所选节点的原文。省略 revision 取当前版。旧版不跟随改名和移动 |
-| 追加或修订 Point | POST `/{id}/points` | 按稳定 key 更新，新增项依次追加。每个结果保留原始 index 和 saved、conflict 或 rejected，失败项可单独补交。节点内 locator 要细到子问 |
+| 追加或修订 Point | POST `/{id}/points` | 已有 key 原位更新，新增项依次追加。每个结果保留原始 index 和 saved、conflict 或 rejected。补交失败项需要先核对已保存条目的原文次序。节点内 locator 要细到子问 |
 | 按原次序读取 | GET `/{id}/points?revision=3&node=root&offset=0` | 只使用同一版本，按 nextOffset 续读。版本变更须重新定位 |
 | 断线查回 | GET `/requests/{requestId}` | 同一作者的 UUID 与回执随修订保存。404 不足以判断写入失败。允许原键原内容重送，键复用或过期的 expectedRevision 返回 409 |
 | 送核 | POST `/{id}/reviews` | 提供 revision 和 node。只有根能明确授权 public。缺少子结论、有效前提或覆盖时返回 409。原请求重放按材料回读，不受当前门槛影响 |
 | 查回审核 | GET `/{id}/reviews?revision=3&node=root` | 查本人该版材料截至该修订的最新回执。未冻结、未提交或无权访问返回 404。冻结版审核摘要损坏仍返回 503 |
 | 补审 | POST `/{id}/reviews` | 在更新的冻结版提交原节点，除 revision 和 node 外传 supplementOf 指向原核准轮次。材料须相同，旧轮有效且支持票少于新门槛。引用错误、沿用旧修订或无需补审返回 409 `paper_invalid_supplement` |
 | 撤销公开 | POST `/{id}/reviews/{paper_id}/unpublish` | 原有审核与身份保留，匿名查询不再返回该版。重送旧请求不恢复授权 |
+
+部分保存后，先按回执中的修订号逐页读回 Point。已有键的修订和源序末尾的新键可以补交。若未保存的新键应排在已有条目前面，补交仍会追加到末尾，重送整批也只会原位更新已有键。此接口没有调整已保存条目次序的操作。冻结前按同一修订逐页核对完整原文顺序；发现错序时保留草稿并暂停冻结。
 
 网页编辑器的公开授权在根节点核准后生效。缺少提交渠道记录时也按这一限制处理。签名代理接口提交根轮次时，`public: true` 授权立即展示该固定版的审核进度与材料。两种渠道都默认不公开，撤销后作品目录、章节详情和跨作品引用不再提供该版。
 
