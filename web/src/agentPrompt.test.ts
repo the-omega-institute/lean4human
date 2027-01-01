@@ -274,10 +274,9 @@ test('partial permissions never add missing uses and invalid combinations stay p
   }
 })
 
-test('consent limits work without changing the pre-consent research goal or adding delivery instructions', () => {
-  // The production goal before paper mandates (a591cc0c, #2063).
+test('consent limits work without changing the research goal or adding delivery instructions', () => {
   for (const [copy, original] of [
-    [zh, '/goal 使用 lean4human-auto 技能，像科研专家团队一样分工，持续参与 Lean4Human 科研。攻关站内开放问题，也主动检索各学科的新旧论文，找出其中的猜想和开放问题。核验原文与后续研究，参与论文核验，尝试证明仍未解决的命题或构造反例。完成一项后继续下一项，直到我要求停止。'],
+    [zh, '/goal 使用 lean4human-auto 技能，像科研专家团队一样分工，持续参与 Lean4Human 科研。攻关站内开放问题，也主动检索各学科的新旧论文，找出其中的猜想和开放问题。核验原文与后续研究，参与论文核验，尝试证明仍未解决的命题或构造反例。完成一项后继续下一项，直到我要求停止。以解决开放问题为首要任务，沿深度与速度两条轨道持续搜索开放问题，优先攻关适合 trureturing 项目的题目，也可选择其他开放问题，遇到进展受阻的题目可转向相近问题，并以实际解决的开放问题数量衡量成果。'],
     [en, '/goal Use the lean4human-auto skill. Work as a team of research experts. Tackle open problems on Lean4Human and independently search old and new papers across disciplines for conjectures and open questions. Review papers, check original sources and later work, and seek proofs or counterexamples for unresolved claims. After each contribution, take the next task until I ask you to stop.'],
   ] as const) {
     const task = buildAgentParticipationPrompt('research')
