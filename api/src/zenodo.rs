@@ -354,13 +354,13 @@ async fn participant(app: &App, h: &HeaderMap) -> Result<String> {
 /// Register the solver's joint edition under the standing Agent byline policy.
 #[utoipa::path(post,path="/api/v1/account/zenodo-editions",operation_id="approveZenodoEdition",
     security(("NyxIDProxy"=[])), request_body=Approval,
-    responses((status=200,description="Private immutable edition digest"),(status=403,description="No edition created. Check error for zenodo_participant_required, zenodo_evidence_required, zenodo_publication_permission_required, zenodo_deposit_permission_required, zenodo_byline_required or zenodo_mandate_required. Do not retry or change grants automatically."),(status=409,description="Withdrawn or changed"),(status=503,description="Platform uploader unavailable")))]
-// verus-boundary ce0d54a34d47943512456e425466618e9edae1b189358ea914c5abf6509af51c Authenticate the solver and disclosure, verify the approved release, then bind the OAuth owner in the immutable MongoDB receipt.
+    responses((status=200,description="Private immutable edition digest"),(status=403,description="No edition created. Keep requestId for support. Check error for zenodo_participant_required, zenodo_evidence_required, zenodo_publication_permission_required, zenodo_deposit_permission_required, zenodo_byline_required or zenodo_mandate_required. Do not retry or change grants automatically."),(status=409,description="Withdrawn or changed"),(status=503,description="Platform uploader unavailable")))]
+// verus-boundary 03514b4e60620668d3783bd03d04433728405abe18ae8f5cc56e833a75585a95 Authenticate the solver and disclosure, correlate denials with the HTTP request ID and register verified releases.
 pub(crate) async fn approve(
     State(app): State<App>,
     h: HeaderMap,
     Json(approval): Json<Approval>,
-) -> Result<Json<Value>> {
+) -> std::result::Result<Json<Value>, Response> {
     let id = async {
         let account = participant(&app, &h).await.map_err(|error| match error {
             ApiError(StatusCode::FORBIDDEN, "forbidden") => {
@@ -371,17 +371,20 @@ pub(crate) async fn approve(
         register(&app, account, approval).await
     }
     .await
-    .inspect_err(|error| {
-        if let ApiError(StatusCode::FORBIDDEN, reason) = error {
-            tracing::warn!(
-                event = "zenodo_edition_denied",
-                request_id = crate::logging::http_request_id()
-                    .try_get()
-                    .ok()
-                    .map(tracing::field::display),
-                reason,
-            );
-        }
+    .map_err(|error| {
+        // The proxy CLI can omit response headers on HTTP errors. Echo only
+        // the server-generated correlation ID and the fixed denial category.
+        let (ApiError(StatusCode::FORBIDDEN, reason), Ok(id)) =
+            (error, crate::logging::http_request_id().try_get())
+        else {
+            return error.into_response();
+        };
+        tracing::warn!(event = "zenodo_edition_denied", request_id = %id, reason);
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":reason,"requestId":id})),
+        )
+            .into_response()
     })?;
     Ok(Json(json!({"edition":id})))
 }

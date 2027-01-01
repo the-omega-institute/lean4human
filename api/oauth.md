@@ -131,7 +131,7 @@ For account deposits, set `work.authorship.authors_approved` only after checking
 
 **Account authority.** After the release, the solver sends `work`, `evidence` and `consentRevision` to POST `/api/v1/account/zenodo-editions` and gets an `edition`. An explicit independent grant uses `singleEdition:true` instead of a standing revision. Never downgrade automatically. POST up to 100 `editions` to `/api/v1/account/zenodo-submissions` for a batch handle. GET the same path for progress. Withdraw an edition with POST `/api/v1/account/zenodo-editions/withdraw`.
 
-Stop on HTTP 403. Keep the response’s `error`, `x-request-id`, site and time. Share those details privately with support if needed. Maintainers can look up `zenodo_edition_denied` by request ID. Keep manuscripts, credentials and rights evidence private. Never change grants or retry automatically.
+Stop on HTTP 403. Keep the response’s `error`, `requestId`, site and time. The ID matches the `x-request-id` header. When the proxy CLI omits headers, read `body.requestId` from its error output. Share those details privately with support if needed. Maintainers can look up `zenodo_edition_denied` by request ID. Keep manuscripts, credentials and rights evidence private. Never change grants or retry automatically.
 
 | Registration error | What to check |
 | --- | --- |

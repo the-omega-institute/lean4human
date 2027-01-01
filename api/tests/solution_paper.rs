@@ -2002,8 +2002,8 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
     no_credential.remove(crate::auth::DELEGATION_HEADER);
     let start = Instant::now();
     assert_eq!(
-        expect(app, Method::POST, path, &no_credential, single.clone(), 403).await,
-        json!({"error":"zenodo_participant_required"})
+        expect(app, Method::POST, path, &no_credential, single.clone(), 403).await["error"],
+        "zenodo_participant_required"
     );
     for (field, value, reason) in [
         (
@@ -2044,8 +2044,8 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{field}");
-        assert_eq!(body, json!({"error":reason}), "{field}");
         let id = headers["x-request-id"].to_str().unwrap();
+        assert_eq!(body, json!({"error":reason,"requestId":id}), "{field}");
         assert_eq!(headers["x-agent-disclosure-id"], id);
         let events: Vec<_> = logs
             .iter()
@@ -2060,8 +2060,8 @@ async fn register_joint(app: &App, data: &Arc<Mutex<Fixture>>, db: &mongodb::Dat
     let mut stale = request.clone();
     stale["consentRevision"] = json!(42);
     assert_eq!(
-        expect(app, Method::POST, path, &user("ada"), stale, 403).await,
-        json!({"error":"zenodo_mandate_required"})
+        expect(app, Method::POST, path, &user("ada"), stale, 403).await["error"],
+        "zenodo_mandate_required"
     );
     println!("eight denied edition requests {:?}", start.elapsed());
     for collection in [
