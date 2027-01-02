@@ -1670,7 +1670,7 @@ impl Registration {
             .map(|solution| solution.owner))
     }
 
-    // verus-boundary 5cacaeb3247153759a4f45656f6dcc2707ac249d311d26ef1e50d2ea0e9503ba Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
+    // verus-boundary c50d6be53912c2f380235df867677378ee455973bdabffc97a0f92c358126e80 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
     pub(super) async fn first_solution(
         &self,
         access: &ProofAccess<'_>,
@@ -1834,7 +1834,7 @@ impl Registration {
                                 && saved.get_str("mergeCommitSha").ok()
                                     == Some(solution.merge.as_str()),
                             evidence.get_str("checkerRevision").ok() == Some(pin.checker),
-                            next == crate::provisioning::SOLUTION_PAPER_CHECKER,
+                            migration_checker(next),
                         ) {
                             return Err(OWNER_UNVERIFIED);
                         }

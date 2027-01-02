@@ -2016,16 +2016,16 @@ pub(crate) fn matches_admission(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (app && first && bound && installed && next),
+    ok == (app && first && bound && installed && next == Checker::SolutionPaper),
 ))]
 pub(crate) fn admission_history(
     app: bool,
     first: bool,
     bound: bool,
     installed: bool,
-    next: bool,
+    next: Checker,
 ) -> bool {
-    app && first && bound && installed && next
+    app && first && bound && installed && matches!(next, Checker::SolutionPaper)
 }
 
 /// The portal can install the solution-and-paper checker on a registered topic,
