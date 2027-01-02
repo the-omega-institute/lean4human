@@ -50,9 +50,11 @@
 
 网站保留 84009d8 的独立工作流摘要。新模板同时固定登记、证明与归档工作流，旧题的运行和尝试仍按原版本核对。更新模板不会重放已有题仓的归档。
 
-## 预发布单题论文
+## 单题论文
 
-[预发布模板 #14](https://github.com/the-omega-institute/lean4human-prover-template-staging/issues/14) 与[网站 #1974](https://github.com/the-omega-institute/lean4human/issues/1974) 按本次 staging 授权，采用 [Mathesis 2013bfc6](https://github.com/the-omega-institute/mathesis/commit/2013bfc6f06d0a547d796402183209880f496026)。验收样本固定这组登记与两个工作流的 SHA-256。沿用原工具链、上游解析、第 18 步上传和 v1 编译回执。生产模板保持原版。已建题仓按各自原版本核验，保留 c3cc674c 的两份独立摘要。已解题按需通过官方模板维护 PR 升级，保留命题、证明和首解。回退时先停止新仓采用，保留已建仓的版本支持。
+[预发布模板 #14](https://github.com/the-omega-institute/lean4human-prover-template-staging/issues/14) 与[网站 #1974](https://github.com/the-omega-institute/lean4human/issues/1974) 引入 [Mathesis 2013bfc6](https://github.com/the-omega-institute/mathesis/commit/2013bfc6f06d0a547d796402183209880f496026) 的单题论文流程。[网站 #2404](https://github.com/the-omega-institute/lean4human/issues/2404) 增加 [Mathesis a8b39fb7](https://github.com/the-omega-institute/mathesis/commit/a8b39fb7735194968883f2a7bade6dadace21aa2)，修复带有宇宙层级参数的 Lean 命题在复验时被误拒的问题。验收样本固定新版登记及证明、发布两个工作流的 SHA-256。沿用原工具链、上游解析、第 18 步上传和 v1 编译回执。
+
+先验收网站对新旧版本的支持，再按环境启用模板。已建题仓仍按各自原版本核验，保留 2013bfc6、c3cc674c 各自的两份摘要，禁止跨版本混用。C25 等已解题通过官方模板维护 PR 升级，保留冻结命题、解答、首解归属和原回执。普通迁移和专用恢复的版本范围不变。回退时先停止新仓采用，保留已建仓的版本支持。
 
 - 单个已准入且允许更新的目标，从当前受保护的 main 提交。首解 PR 可附带一个普通文件 `paper/note.tex`，格式为自足的非空白 UTF-8，至多 262144 字节。首解合入后，原解答者或有题仓写权限者可另开仅改此文件的 PR。修改现有 Lean 解答须单独提交。
 - 检查器复验原 Lean 项目。网站对照固定 base 和 head 的差异、首解历史和权限。仅交稿的回执归档供合入与重放使用，不增加证明记录，不改变首解归属。
