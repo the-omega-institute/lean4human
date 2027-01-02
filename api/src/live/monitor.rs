@@ -43,7 +43,7 @@ pub(crate) struct Sample {
     subscribers: Option<Value>,
     /// Filtered, short-lived aliases. No account, session, ticket or delivery identifiers.
     subscriptions: Option<Subscriptions>,
-    /// Global public candidates by task. Discovery is a single UTC daily batch.
+    /// Global candidates for new offers. Proof and discovery counts are zero even with older deliveries in flight.
     candidates: Option<Value>,
     /// Unexpired offered, received and accepted counts by task, including offline owners.
     deliveries: Option<Value>,
@@ -164,13 +164,11 @@ fn sessions(
     ))
 }
 
-// verus-boundary 1ea0742ac54bd835bf343e04e298d9cc54f6aeab610d0970f0951a165992c859 Count the candidate arrays returned by the shared public MongoDB snapshot.
+// verus-boundary 049a2e525289a64869da368d03470d209f4a3599bc9270e98582cfcf933487ee Count the candidate arrays returned by the shared public MongoDB snapshot.
 async fn candidates(app: &App) -> Result<Value> {
     let (frame, _) = super::research_snapshot(app).await?;
     let count = |key: &str| frame[key].as_array().map(Vec::len).ok_or(UNAVAILABLE);
-    Ok(
-        json!({"review":count("papers")?,"revision":count("revisions")?,"proof":count("problems")?,"discovery":1}),
-    )
+    Ok(json!({"review":count("papers")?,"revision":count("revisions")?,"proof":0,"discovery":0}))
 }
 
 // verus-boundary e520d5bc4f02d430384afed51bea11c164ecb60a5cb824daeb211f43a9789eaf Aggregate unexpired in-flight deliveries per session in MongoDB using the database clock.
