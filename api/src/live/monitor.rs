@@ -43,7 +43,7 @@ pub(crate) struct Sample {
     subscribers: Option<Value>,
     /// Filtered, short-lived aliases. No account, session, ticket or delivery identifiers.
     subscriptions: Option<Subscriptions>,
-    /// Global public candidates by task. Discovery is a single UTC daily batch.
+    /// Global candidates for new offers. Proof and discovery counts are zero even with older deliveries in flight.
     candidates: Option<Value>,
     /// Unexpired offered, received and accepted counts by task, including offline owners.
     deliveries: Option<Value>,
