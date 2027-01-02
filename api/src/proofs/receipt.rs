@@ -563,7 +563,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary 03f89c794aec632d645e06a74af9e8acc4f07ed9527c82e4ac96b16724a45826 Checks the original artifact, author and GitHub permission and serializes independent maintenance or proof evidence to BSON.
+    // verus-boundary eadf0d85c8a4355e2e15cf9295c3e032c3d174634e485fafe02f645c12fd49ba Checks original artifacts, authors, GitHub permissions and portal_checker diffs, then serializes maintenance or proof evidence to BSON.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -698,7 +698,7 @@ impl Attempt<'_> {
             // The v1 contributor is the PR writer. Only the verified checker
             // and the immutable base/head diff can distinguish a recheck.
             let identity = &evidence.identity;
-            if migration_checker(&identity.harness_revision) == policy::Checker::SolutionPaper
+            if policy::portal_checker(migration_checker(&identity.harness_revision))
                 && identity.base != self.registration.baseline_sha
             {
                 let comparison: Value = json(access.request(
@@ -3963,7 +3963,7 @@ fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     Ok((plan, receipt, hash(&log)))
 }
 
-// verus-boundary 791f21d31bd2c2ced006912ae7bd039c1ef366b6766c726222f5f10c56f5c6ad Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
+// verus-boundary 7e295f4dd1c35c19f0be8f07d66b7291ab93ed7d93acba16fba1c89258ae7dcf Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies compiler_only and kernel_evidence.
 fn check_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -4035,12 +4035,7 @@ fn check_archive(
     }
     let verdict = &receipt.receipt;
     let comparison = &receipt.comparison;
-    let compiler_only = matches!(
-        migration_checker(&identity.harness_revision),
-        policy::Checker::Compiler
-            | policy::Checker::SerializedPublisher
-            | policy::Checker::SolutionPaper
-    );
+    let compiler_only = policy::compiler_only(migration_checker(&identity.harness_revision));
     if receipt.schema != SCHEMA
         || !policy::kernel_evidence(policy::KernelReceipt {
             target_bound: receipt.target == shard.id
@@ -4139,10 +4134,22 @@ mod availability_tests {
 
     #[test]
     fn portal_template_merge_evidence_rejects_unbound_revisions_and_mixed_authority() {
-        use crate::provisioning::SIX_HOUR_PROOF_CHECKER;
+        use crate::provisioning::{
+            POLYMORPHIC_PAPER_CHECKER, SIX_HOUR_PROOF_CHECKER, SOLUTION_PAPER_CHECKER,
+        };
         with_attempt(|attempt, run, _| {
             let revision = "a".repeat(40);
             let citation = portal_receipt(attempt, run);
+            let mut upgrade = citation.clone();
+            let evidence = upgrade.get_document_mut("receiptEvidence").unwrap();
+            evidence.insert("checkerRevision", SOLUTION_PAPER_CHECKER);
+            evidence.insert("nextCheckerRevision", POLYMORPHIC_PAPER_CHECKER);
+            assert!(attempt.merge_evidence(&upgrade).is_ok());
+            upgrade
+                .get_document_mut("receiptEvidence")
+                .unwrap()
+                .insert("recoveryPublisherRevision", "d".repeat(40));
+            assert!(attempt.merge_evidence(&upgrade).is_err());
             assert!(attempt.merge_evidence(&citation).is_ok());
             for (section, field, value) in [
                 ("", "officialTemplateRevision", "b".repeat(40)),
@@ -4420,6 +4427,10 @@ mod availability_tests {
                 check(&compiled, crate::provisioning::SOLUTION_PAPER_CHECKER),
                 Ok(())
             );
+            let newer = crate::provisioning::POLYMORPHIC_PAPER_CHECKER;
+            assert_eq!(check(&compiled, newer), Ok(()));
+            compiled["jobs"][0]["steps"][0]["number"] = json!(17);
+            assert_eq!(check(&compiled, newer), Err(UPLOAD_UNAVAILABLE));
             assert_eq!(check(&jobs, CHECKER), Err(UPLOAD_UNAVAILABLE));
             let mut duplicate = jobs.clone();
             duplicate["jobs"][0]["steps"][2]["name"] = json!(UPLOAD_STEP);
