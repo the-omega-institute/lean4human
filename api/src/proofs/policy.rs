@@ -1295,6 +1295,54 @@ pub(crate) struct Publisher {
     workflow: &'static str,
 }
 
+// Mathesis #334 renders the same publisher for these four original attempts.
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const PUBLISHER_334: Publisher = Publisher {
+    revision: "f8074e8b3f4a194b45fe0caf16d781c6008d9d2b",
+    workflow: "a6e8caba4507aecc3d8f20d7a33824169f74711c4a0e731728a9b87649760ea0",
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_70B8: Recovery = Recovery {
+    repository: 1491525814,
+    slug: "lean4human/L4H-20261210-155723-70B8-oeis-a378252-running-sum-residue-zero",
+    base: "9386e33bb076a5b92098bba1745d588b2d1e8a49",
+    tree: "cb774ea6ef5d053a6a0cde286feb1ba73ed80be4",
+    checker: Checker::GeneratedProof,
+    publisher: PUBLISHER_334,
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_3ED5: Recovery = Recovery {
+    repository: 1491577075,
+    slug:
+        "lean4human/L4H-20261210-164038-3ED5-oeis-a381670-compositional-square-dyadic-denominators",
+    base: "a3d2229936a89f289d4364fc3d3cae5e83245f59",
+    tree: "d79fd18ea7a380f13fc3adc9f1adc2bbe2f534d9",
+    checker: Checker::GeneratedProof,
+    publisher: PUBLISHER_334,
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_FB82: Recovery = Recovery {
+    repository: 1491258450,
+    slug: "lean4human/L4H-20261210-121420-FB82-HannaOEISA396099PeriodFour",
+    base: "5b565a8c9ce37cda57ca75b342fbb60f9a8dddde",
+    tree: "8fd3ee1281c4c5a7c902cda2601e210f71b7b00f",
+    checker: Checker::GeneratedProof,
+    publisher: PUBLISHER_334,
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_4309: Recovery = Recovery {
+    repository: 1491259122,
+    slug: "lean4human/L4H-20261210-121459-4309-oeis-a396794-triple-iterate-product-mod-four",
+    base: "7693658a2c2bfe17b2e0a73225aed10c8caf55b4",
+    tree: "c3468fe3da9b2a1cfd1bb143d6edb14f88187ee1",
+    checker: Checker::GeneratedProof,
+    publisher: PUBLISHER_334,
+};
+
 #[cfg_attr(verus_keep_ghost, verus_spec)]
 const TOPIC_BDE6: Recovery = Recovery {
     repository: 1493350753,
@@ -1345,53 +1393,68 @@ const STAGING_TOPIC_5C7C: Recovery = Recovery {
     publisher: PUBLISHER_334,
 };
 
-// Mathesis #334 covers these four original attempts and the staging control.
-#[cfg_attr(verus_keep_ghost, verus_spec)]
-const PUBLISHER_334: Publisher = Publisher {
-    revision: "f8074e8b3f4a194b45fe0caf16d781c6008d9d2b",
-    workflow: "a6e8caba4507aecc3d8f20d7a33824169f74711c4a0e731728a9b87649760ea0",
-};
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn registered(base: &str) -> Option<Recovery> {
+        if base.spec_bytes() == TOPIC_6285.base.spec_bytes() { Some(TOPIC_6285) }
+        else if base.spec_bytes() == TOPIC_70B8.base.spec_bytes() { Some(TOPIC_70B8) }
+        else if base.spec_bytes() == TOPIC_3ED5.base.spec_bytes() { Some(TOPIC_3ED5) }
+        else if base.spec_bytes() == TOPIC_FB82.base.spec_bytes() { Some(TOPIC_FB82) }
+        else if base.spec_bytes() == TOPIC_4309.base.spec_bytes() { Some(TOPIC_4309) }
+        else if base.spec_bytes() == TOPIC_BDE6.base.spec_bytes() { Some(TOPIC_BDE6) }
+        else if base.spec_bytes() == TOPIC_EC25.base.spec_bytes() { Some(TOPIC_EC25) }
+        else if base.spec_bytes() == TOPIC_AFE0.base.spec_bytes() { Some(TOPIC_AFE0) }
+        else if base.spec_bytes() == TOPIC_3660.base.spec_bytes() { Some(TOPIC_3660) }
+        else if base.spec_bytes() == STAGING_TOPIC_5C7C.base.spec_bytes() { Some(STAGING_TOPIC_5C7C) }
+        else { None }
+    }
 
-#[cfg_attr(verus_keep_ghost, verus_spec)]
-const TOPIC_70B8: Recovery = Recovery {
-    repository: 1491525814,
-    slug: "lean4human/L4H-20261210-155723-70B8-oeis-a378252-running-sum-residue-zero",
-    base: "9386e33bb076a5b92098bba1745d588b2d1e8a49",
-    tree: "cb774ea6ef5d053a6a0cde286feb1ba73ed80be4",
-    checker: Checker::GeneratedProof,
-    publisher: PUBLISHER_334,
-};
+    spec fn registered_recovery_checker(base: &str, checker: Checker) -> bool {
+        registered(base) matches Some(pin) && (
+            (pin.checker == Checker::SixHourProof && checker == Checker::SixHourProof)
+            || (pin.checker == Checker::GeneratedProof && checker == Checker::GeneratedProof)
+            || (pin.checker == Checker::SolutionPaper && checker == Checker::SolutionPaper)
+        )
+    }
+}
 
-#[cfg_attr(verus_keep_ghost, verus_spec)]
-const TOPIC_3ED5: Recovery = Recovery {
-    repository: 1491577075,
-    slug:
-        "lean4human/L4H-20261210-164038-3ED5-oeis-a381670-compositional-square-dyadic-denominators",
-    base: "a3d2229936a89f289d4364fc3d3cae5e83245f59",
-    tree: "d79fd18ea7a380f13fc3adc9f1adc2bbe2f534d9",
-    checker: Checker::GeneratedProof,
-    publisher: PUBLISHER_334,
-};
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == registered(base)))]
+pub(crate) fn recovery(base: &str) -> Option<Recovery> {
+    if same_text(base, TOPIC_6285.base) {
+        Some(TOPIC_6285)
+    } else if same_text(base, TOPIC_70B8.base) {
+        Some(TOPIC_70B8)
+    } else if same_text(base, TOPIC_3ED5.base) {
+        Some(TOPIC_3ED5)
+    } else if same_text(base, TOPIC_FB82.base) {
+        Some(TOPIC_FB82)
+    } else if same_text(base, TOPIC_4309.base) {
+        Some(TOPIC_4309)
+    } else if same_text(base, TOPIC_BDE6.base) {
+        Some(TOPIC_BDE6)
+    } else if same_text(base, TOPIC_EC25.base) {
+        Some(TOPIC_EC25)
+    } else if same_text(base, TOPIC_AFE0.base) {
+        Some(TOPIC_AFE0)
+    } else if same_text(base, TOPIC_3660.base) {
+        Some(TOPIC_3660)
+    } else if same_text(base, STAGING_TOPIC_5C7C.base) {
+        Some(STAGING_TOPIC_5C7C)
+    } else {
+        None
+    }
+}
 
-#[cfg_attr(verus_keep_ghost, verus_spec)]
-const TOPIC_FB82: Recovery = Recovery {
-    repository: 1491258450,
-    slug: "lean4human/L4H-20261210-121420-FB82-HannaOEISA396099PeriodFour",
-    base: "5b565a8c9ce37cda57ca75b342fbb60f9a8dddde",
-    tree: "8fd3ee1281c4c5a7c902cda2601e210f71b7b00f",
-    checker: Checker::GeneratedProof,
-    publisher: PUBLISHER_334,
-};
-
-#[cfg_attr(verus_keep_ghost, verus_spec)]
-const TOPIC_4309: Recovery = Recovery {
-    repository: 1491259122,
-    slug: "lean4human/L4H-20261210-121459-4309-oeis-a396794-triple-iterate-product-mod-four",
-    base: "7693658a2c2bfe17b2e0a73225aed10c8caf55b4",
-    tree: "c3468fe3da9b2a1cfd1bb143d6edb14f88187ee1",
-    checker: Checker::GeneratedProof,
-    publisher: PUBLISHER_334,
-};
+#[cfg_attr(verus_keep_ghost, verus_spec(matches_pin => ensures
+    matches_pin == registered_recovery_checker(base, checker),
+))]
+fn recovery_checker_matches(base: &str, checker: Checker) -> bool {
+    matches!(recovery(base), Some(pin)
+        if matches!((pin.checker, checker),
+            (Checker::SixHourProof, Checker::SixHourProof)
+            | (Checker::GeneratedProof, Checker::GeneratedProof)
+            | (Checker::SolutionPaper, Checker::SolutionPaper)))
+}
 
 /// The generated-proof revision is not a migration source. Never equate it
 /// with an unrelated revision that also lacks a migration entry.
@@ -1430,69 +1493,6 @@ pub(crate) fn recovery_route(checker: Checker, additions: bool) -> Option<bool> 
     } else {
         Some(false)
     }
-}
-
-#[cfg(verus_keep_ghost)]
-verus! {
-    spec fn registered(base: &str) -> Option<Recovery> {
-        if base.spec_bytes() == TOPIC_6285.base.spec_bytes() { Some(TOPIC_6285) }
-        else if base.spec_bytes() == TOPIC_BDE6.base.spec_bytes() { Some(TOPIC_BDE6) }
-        else if base.spec_bytes() == TOPIC_EC25.base.spec_bytes() { Some(TOPIC_EC25) }
-        else if base.spec_bytes() == TOPIC_AFE0.base.spec_bytes() { Some(TOPIC_AFE0) }
-        else if base.spec_bytes() == TOPIC_3660.base.spec_bytes() { Some(TOPIC_3660) }
-        else if base.spec_bytes() == STAGING_TOPIC_5C7C.base.spec_bytes() { Some(STAGING_TOPIC_5C7C) }
-        else if base.spec_bytes() == TOPIC_70B8.base.spec_bytes() { Some(TOPIC_70B8) }
-        else if base.spec_bytes() == TOPIC_3ED5.base.spec_bytes() { Some(TOPIC_3ED5) }
-        else if base.spec_bytes() == TOPIC_FB82.base.spec_bytes() { Some(TOPIC_FB82) }
-        else if base.spec_bytes() == TOPIC_4309.base.spec_bytes() { Some(TOPIC_4309) }
-        else { None }
-    }
-
-    spec fn registered_recovery_checker(base: &str, checker: Checker) -> bool {
-        registered(base) matches Some(pin) && (
-            (pin.checker == Checker::SixHourProof && checker == Checker::SixHourProof)
-            || (pin.checker == Checker::GeneratedProof && checker == Checker::GeneratedProof)
-            || (pin.checker == Checker::SolutionPaper && checker == Checker::SolutionPaper)
-        )
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result == registered(base)))]
-pub(crate) fn recovery(base: &str) -> Option<Recovery> {
-    if same_text(base, TOPIC_6285.base) {
-        Some(TOPIC_6285)
-    } else if same_text(base, TOPIC_BDE6.base) {
-        Some(TOPIC_BDE6)
-    } else if same_text(base, TOPIC_EC25.base) {
-        Some(TOPIC_EC25)
-    } else if same_text(base, TOPIC_AFE0.base) {
-        Some(TOPIC_AFE0)
-    } else if same_text(base, TOPIC_3660.base) {
-        Some(TOPIC_3660)
-    } else if same_text(base, STAGING_TOPIC_5C7C.base) {
-        Some(STAGING_TOPIC_5C7C)
-    } else if same_text(base, TOPIC_70B8.base) {
-        Some(TOPIC_70B8)
-    } else if same_text(base, TOPIC_3ED5.base) {
-        Some(TOPIC_3ED5)
-    } else if same_text(base, TOPIC_FB82.base) {
-        Some(TOPIC_FB82)
-    } else if same_text(base, TOPIC_4309.base) {
-        Some(TOPIC_4309)
-    } else {
-        None
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(matches_pin => ensures
-    matches_pin == registered_recovery_checker(base, checker),
-))]
-fn recovery_checker_matches(base: &str, checker: Checker) -> bool {
-    matches!(recovery(base), Some(pin)
-        if matches!((pin.checker, checker),
-            (Checker::SixHourProof, Checker::SixHourProof)
-            | (Checker::GeneratedProof, Checker::GeneratedProof)
-            | (Checker::SolutionPaper, Checker::SolutionPaper)))
 }
 
 /// The dedicated plan is checked against the original admission registry.
