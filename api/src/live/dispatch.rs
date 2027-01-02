@@ -91,7 +91,7 @@ fn parse(text: &str) -> Result<Command, &'static str> {
 
 type Outcome<T> = Result<T, &'static str>;
 
-// verus-boundary adb5f73d0ca213bd80a72518834c83cf60c1ef27cc327137e2a90005e3ff820b Map the MongoDB review hints and shared JSON rows to per-account event identifiers for the ledger.
+// verus-boundary 8a471161824631b0ea3dec15052a5625f50f569e505876fed4d2106bb9f05291 Map the paper_source decision to MongoDB review hints or revision rows for the ledger.
 async fn choices(
     app: &App,
     account: &str,
@@ -102,11 +102,13 @@ async fn choices(
     if snapshot["type"] != "research" {
         return Err("unavailable");
     }
+    use crate::runtime_policy::{paper_source, PaperSource};
+    let pending = snapshot["papers"].as_array().is_some_and(|r| !r.is_empty());
     let mut items = Vec::new();
     let mut confirmed = HashMap::new();
     for task in tasks {
-        match task.as_str() {
-            "review" if snapshot["papers"].as_array().is_some_and(|r| !r.is_empty()) => {
+        match paper_source(task == "review", task == "revision", pending) {
+            Some(PaperSource::Review) => {
                 for (id, status) in crate::papers::assignment_io::review_hints(app, account, trees)
                     .await
                     .map_err(|_| "unavailable")?
@@ -118,38 +120,19 @@ async fn choices(
                     });
                 }
             }
-            "proof" | "revision" => {
-                let (key, field) = if task == "proof" {
-                    ("problems", "problemId")
-                } else {
-                    ("revisions", "id")
-                };
-                for row in snapshot[key].as_array().ok_or("unavailable")? {
-                    let id = row[field].as_str().ok_or("unavailable")?.to_string();
-                    if task == "revision" {
-                        let count = row["confirmed"].as_u64().ok_or("unavailable")?;
-                        confirmed
-                            .insert(id.clone(), i32::try_from(count).map_err(|_| "unavailable")?);
-                    }
+            Some(PaperSource::Revision) => {
+                for row in snapshot["revisions"].as_array().ok_or("unavailable")? {
+                    let id = row["id"].as_str().ok_or("unavailable")?.to_string();
+                    let count = row["confirmed"].as_u64().ok_or("unavailable")?;
+                    confirmed.insert(id.clone(), i32::try_from(count).map_err(|_| "unavailable")?);
                     items.push(Candidate {
                         task: task.clone(),
-                        event_id: format!("{task}:{id}"),
+                        event_id: format!("revision:{id}"),
                         id,
                     });
                 }
             }
-            "discovery" => {
-                let id = snapshot["discoveryDay"]
-                    .as_u64()
-                    .ok_or("unavailable")?
-                    .to_string();
-                items.push(Candidate {
-                    task: task.clone(),
-                    event_id: format!("discovery:{id}"),
-                    id,
-                });
-            }
-            _ => (),
+            None => (),
         }
     }
     Ok((items, confirmed))
@@ -355,17 +338,15 @@ impl Session {
     }
 }
 
-// verus-boundary e5f685f5420d3ae8ad96e2041f9a7e51ebf1f9b3d634f76d81827ff73baaf30e Decode candidate availability from the shared frame and encode the verified research_wait outcome.
+// verus-boundary 217e072ace91cb7f6c1d19218e0877c65848fc736a30224413cd1f6a362c1bb8 Decode candidate availability from the shared frame and encode the verified research_wait outcome.
 fn waiting_reason(tasks: &[String], frame: &Value, choices: &[Candidate]) -> &'static str {
     use crate::runtime_policy::{research_wait, ResearchWait};
     let has = |name: &str| frame[name].as_array().is_some_and(|rows| !rows.is_empty());
     match research_wait(
         !choices.is_empty(),
-        choices.iter().all(|c| c.task == "discovery"),
         tasks.iter().any(|t| t == "review") && has("papers"),
-        has("papers") || has("problems") || has("revisions"),
+        has("papers") || has("revisions"),
     ) {
-        ResearchWait::Daily => "daily_limit",
         ResearchWait::Recent => "recent",
         ResearchWait::Ineligible => "ineligible",
         ResearchWait::NotSubscribed => "not_subscribed",
@@ -424,7 +405,7 @@ impl kameo::prelude::Message<Input> for Connection {
 }
 
 impl Connection {
-    // verus-boundary 8777f2fc840859bb7e4b2ad49ceb9c8c35532f541ad302943c01d61e0f8e24f6 Drive WebSocket I/O, delivery-specific heartbeats and snapshot updates from the connection mailbox.
+    // verus-boundary e9182e9fda5fcf8ae5330faaddb17c24bd9d037453d0bf35a96f1ada1445ed3f Drive WebSocket I/O, delivery-specific heartbeats and snapshot updates from the connection mailbox.
     async fn process(&mut self, input: Input) -> Option<()> {
         let s = &mut self.session;
         let socket = &mut self.writer;
@@ -439,7 +420,7 @@ impl Connection {
                 if self.refill.is_none()
                     && s.pending.is_none()
                     && s.tasks.iter().any(|task| match input {
-                        Input::Released => matches!(task.as_str(), "proof" | "revision"),
+                        Input::Released => task == "revision",
                         _ => task == "review",
                     })
                 {
@@ -961,7 +942,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
-    async fn proof_dispatch_reaches_older_candidates_before_going_idle() {
+    async fn self_directed_research_never_creates_a_new_offer() {
         use crate::auth::tests::{defaults, mongo_fixture};
         use mongodb::bson::doc;
 
@@ -981,59 +962,72 @@ mod tests {
         };
         catalog
             .insert_many(
-                (1..=51)
+                (1..=129)
                     .map(|i| row(i, "ready", "unproved"))
                     .chain([row(200, "ready", "proved"), row(201, "draft", "unproved")]),
             )
             .await
             .unwrap();
         let route = ledger::test_route("reader");
-        let tasks = ["proof".to_owned()];
-        let (frame, _) = crate::live::research_snapshot(&app).await.unwrap();
+        let (mut frame, _) = research_snapshot(&app).await.unwrap();
+        assert!(
+            frame.get("problems").is_none(),
+            "snapshot still reads proof candidates"
+        );
+        assert!(frame.get("discoveryDay").is_none());
+        // Even a previously built frame must not create a new delivery.
+        frame["problems"] = json!([{"problemId":problem(1)}]);
+        frame["discoveryDay"] = json!(20800);
+        let tasks = TASKS.map(str::to_owned);
         let (pool, _) = choices(&app, &route.account, &tasks, &frame, false)
             .await
             .unwrap();
-        for i in (1..=51).rev() {
-            let work = ledger::offer(&app, &route.account, &pool)
+        assert!(pool.is_empty());
+        assert!(ledger::offer(&app, &route.account, &pool)
+            .await
+            .unwrap()
+            .is_none());
+        // A delivery already issued by an older replica must remain recoverable.
+        for (task, id) in [("proof", problem(1)), ("discovery", "20800".into())] {
+            let legacy = Candidate {
+                task: task.into(),
+                event_id: format!("{task}:{id}"),
+                id,
+            };
+            let previous = ledger::offer(&app, &route.account, &[legacy])
                 .await
                 .unwrap()
-                .expect("an unvisited proof remains");
-            assert_eq!(work.candidate.id, problem(i));
+                .unwrap();
+            let resumed = ledger::offer(&app, &route.account, &pool)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(resumed.delivery_id, previous.delivery_id);
             for action in ["received", "skip"] {
                 ledger::apply(
                     &app,
                     &route,
-                    &format!("{action}-{i}"),
-                    &work.delivery_id,
+                    &format!("{action}-{task}"),
+                    &previous.delivery_id,
                     action,
                 )
                 .await
                 .unwrap()
                 .unwrap();
             }
+            assert!(ledger::offer(&app, &route.account, &pool)
+                .await
+                .unwrap()
+                .is_none());
         }
-        assert!(ledger::offer(&app, &route.account, &pool)
-            .await
-            .unwrap()
-            .is_none());
-        catalog
-            .insert_many((52..=129).map(|i| row(i, "ready", "unproved")))
-            .await
-            .unwrap();
-        let (frame, _) = crate::live::research_snapshot(&app).await.unwrap();
-        let (pool, _) = choices(&app, &route.account, &tasks, &frame, false)
-            .await
-            .unwrap();
-        assert_eq!(pool.len(), 128);
-        assert_eq!(pool[127].id, problem(2));
         db.drop().await.unwrap();
     }
 
     #[test]
     fn waiting_reason_uses_the_actual_candidate_filter_result() {
         let review = vec!["review".to_owned()];
-        let proof = json!({"papers":[],"problems":vec![json!({});50],"revisions":[]});
-        assert_eq!(waiting_reason(&review, &proof, &[]), "not_subscribed");
+        let papers = json!({"papers":[],"revisions":[{}]});
+        assert_eq!(waiting_reason(&review, &papers, &[]), "not_subscribed");
         assert_eq!(
             waiting_reason(&review, &json!({"papers":[{}]}), &[]),
             "ineligible"
@@ -1042,13 +1036,16 @@ mod tests {
             waiting_reason(&review, &json!({"papers":[]}), &[]),
             "no_candidates"
         );
-        for (task, reason) in [("discovery", "daily_limit"), ("proof", "recent")] {
+        for task in ["review", "revision"] {
             let item = Candidate {
                 task: task.to_owned(),
                 id: "x".to_owned(),
                 event_id: format!("{task}:x"),
             };
-            assert_eq!(waiting_reason(&[task.to_owned()], &proof, &[item]), reason);
+            assert_eq!(
+                waiting_reason(&[task.to_owned()], &papers, &[item]),
+                "recent"
+            );
         }
     }
 
