@@ -49,7 +49,7 @@ pub(super) use policy::{maintenance_verdict, POLICY_UPGRADE, TITLE_ERRATUM};
 const TARGET_REGISTRY: &str = "lean/targets.json";
 const RECOVERY_WORKFLOW: &str = ".github/workflows/paper-proof-recovery.yml";
 const RECOVERY_FILEMAP: &str = ".chrono-harness/filemap.project.json";
-// The registered Mathesis 0.8.11 -> 0.8.13 update in each registered tree.
+// The registered Mathesis 0.8.11/0.8.12 -> 0.8.13 update in each registered tree.
 const RECOVERY_LAYER_FILES: [&str; 8] = [
     "docs/layer-mathesis/CHANGELOG.md",
     "docs/layer-mathesis/LAYOUT.md",
@@ -866,7 +866,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary a160c9f307449ccbcab4558ad285ca831834d41ee8cb41cecb9dd18efc844690 Reads GitHub comparisons, recursive trees and pinned bytes for the applicable recovery, template or migration policy.
+    // verus-boundary a8398ff0a1e99ae7cee7225988f8058c4fc75a043d1510310cf9a89672ca8ef0 Reads GitHub comparisons, recursive trees and pinned bytes for the applicable recovery, template or migration policy.
     async fn check_policy_change(
         &self,
         app: &App,
@@ -889,14 +889,17 @@ impl Attempt<'_> {
             raw_file(access, &prefix, TARGET_REGISTRY, head),
         )?;
         let checker = migration_checker(&identity.harness_revision);
-        if recovery_additions(&comparison)?.is_some() {
+        let installed = recovery_checker(&identity.harness_revision);
+        if policy::recovery_route(installed, recovery_additions(&comparison)?.is_some())
+            .ok_or(INVALID_UPGRADE)?
+        {
             let registered: Registry =
                 serde_json::from_slice(&original).map_err(|_| INVALID_UPGRADE)?;
             if !policy::recovery_install(
                 self.repository,
                 self.slug,
                 base,
-                checker,
+                installed,
                 identity.contributor_id,
                 original == candidate,
             ) || registered.harness_revision != identity.harness_revision
@@ -1670,7 +1673,7 @@ impl Registration {
             .map(|solution| solution.owner))
     }
 
-    // verus-boundary c50d6be53912c2f380235df867677378ee455973bdabffc97a0f92c358126e80 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
+    // verus-boundary dfb282f6e3c6997ddde892a4092503d45ff66bc249678ea93ff434af36bfc7f6 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
     pub(super) async fn first_solution(
         &self,
         access: &ProofAccess<'_>,
@@ -1854,7 +1857,7 @@ impl Registration {
                             || !policy::recovery_origin(
                                 repository,
                                 &previous,
-                                migration_checker(next),
+                                recovery_checker(next),
                                 pull.user.id,
                             )
                         {
@@ -3313,6 +3316,15 @@ fn migration_checker(revision: &str) -> policy::Checker {
         .unwrap_or(policy::Checker::Unknown)
 }
 
+// verus-boundary 519a1232f71b90904043c739865e4c638b6a485fe12ae699e29205e3a48a6b3e Projects the generated-proof pin and the migration entry from provisioning into recovery_checker.
+fn recovery_checker(revision: &str) -> policy::Checker {
+    policy::recovery_checker(
+        revision,
+        crate::provisioning::GENERATED_PROOF_CHECKER,
+        migration_checker(revision),
+    )
+}
+
 // verus-boundary e175aec655ad60afa1f30b03e99c5ade21f22165dc3d34065ef389d3165ae0ce Runs bounded ZIP decompression and JSON decoding on Tokio's blocking pool and returns the same owned archive for receipt persistence.
 async fn decode_artifact<T: Send + 'static>(
     bytes: Vec<u8>,
@@ -3342,7 +3354,7 @@ fn read_upgrade_entries(bytes: &[u8]) -> Verification<(Plan, Value)> {
     Ok((plan, elaboration))
 }
 
-// verus-boundary 28945537a92b578cece1360009e9f1ed45ae517c2e14d35d01c0361828ff3657 Binds the decoded maintenance plan and elaboration to the installed checker and the registered recovery topic.
+// verus-boundary 1c40bf0bf0eb6d5f7cbb3e17bcd241fc4f8cbcd70313e6ddc1232984f0c814eb Binds the decoded maintenance plan and elaboration to the installed checker and the registered recovery topic.
 fn check_upgrade_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -3360,15 +3372,14 @@ fn check_upgrade_archive(
         .as_deref()
         .and_then(requested_template)
         .is_some();
-    let checker = migration_checker(&identity.harness_revision);
-    let recovery = matches!(checker, policy::Checker::SolutionPaper)
-        && policy::recovery_repository(attempt.repository, attempt.slug, &identity.base)
-        && policy::recovery_origin(
-            attempt.repository,
-            &identity.base,
-            checker,
-            identity.contributor_id,
-        );
+    let recovery = policy::recovery_plan(
+        attempt.repository,
+        attempt.slug,
+        &identity.base,
+        recovery_checker(&identity.harness_revision),
+        identity.contributor_id,
+        migration_checker(&registry.harness_revision),
+    );
     let approved = |pin: &str| {
         policy::maintenance_source(
             paper_policy(pin).is_some(),
@@ -3456,7 +3467,7 @@ fn corrected_readme_titles(original: &str, en: &str, zh: &str) -> Option<String>
     .ok()
 }
 
-// verus-boundary 1a149ad890f6654bac09904fca9d9bbfd5f290f66da4182e5f52a2f6dd5d394d Reads both copies of the archived author and base, the PR origin and the pinned publisher for recovery_citation.
+// verus-boundary 342f9593918740d4617dae8e2fc2a536f00c084152e510cd0116b58c3219f064 Reads both copies of the archived author and base, the PR origin and the pinned publisher for recovery_citation.
 pub(super) fn recovery_maintenance(citation: &Document) -> bool {
     let (Ok(evidence), Ok(topic), Ok(author)) = (
         citation.get_document("receiptEvidence"),
@@ -3480,7 +3491,7 @@ pub(super) fn recovery_maintenance(citation: &Document) -> bool {
         policy::recovery_origin(
             repository.parse().unwrap_or_default(),
             base,
-            migration_checker(checker),
+            recovery_checker(checker),
             author.parse().unwrap_or_default(),
         ),
         topic.get_str("authorId").ok() == Some(author)
@@ -3709,7 +3720,7 @@ fn portal_upgrade(
     .ok_or(OWNER_UNVERIFIED)
 }
 
-// verus-boundary 77f2521fcc3195ba99a1a9be5539d06967ab0602df821ed0e5f20cb37342005f Normalizes stored publisher and checker revisions for recovery_history, managed_template_receipt and migration.
+// verus-boundary dcd0f08ecd4c1b6438fe072ac5aee67df6530a76ae2da05ae4144132cbffabdf Normalizes stored publisher and checker revisions for recovery_history, managed_template_receipt and migration.
 fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification<&'static str> {
     let checker = evidence
         .get_str("checkerRevision")
@@ -3727,7 +3738,7 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         let paper = paper_policy(checker).ok_or(OWNER_UNVERIFIED)?;
         return policy::recovery_history(
             base,
-            migration_checker(checker),
+            recovery_checker(checker),
             publisher.as_str() == Some(pin.publisher.revision),
             !evidence.contains_key("bookTemplateRevision"),
             next == Some(checker),
