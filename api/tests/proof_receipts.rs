@@ -1445,6 +1445,260 @@ fn latest_official_registry_keeps_historical_binding_and_approved_checker() {
     assert!(check(&original, &candidate, installed, None).is_err());
 }
 
+// Independent fixtures from the four original repository snapshots in #2410.
+const GENERATED_REVISION: &str = "4b61356bc65d05ed90cee2f342db5cae1e8c2381";
+const RECOVERY_334: &str = "f8074e8b3f4a194b45fe0caf16d781c6008d9d2b";
+const GENERATED_RECOVERIES: [(u64, &str, &str, &str); 4] = [
+    (
+        1491525814,
+        "lean4human/L4H-20261210-155723-70B8-oeis-a378252-running-sum-residue-zero",
+        "9386e33bb076a5b92098bba1745d588b2d1e8a49",
+        "cb774ea6ef5d053a6a0cde286feb1ba73ed80be4",
+    ),
+    (
+        1491577075,
+        "lean4human/L4H-20261210-164038-3ED5-oeis-a381670-compositional-square-dyadic-denominators",
+        "a3d2229936a89f289d4364fc3d3cae5e83245f59",
+        "d79fd18ea7a380f13fc3adc9f1adc2bbe2f534d9",
+    ),
+    (
+        1491258450,
+        "lean4human/L4H-20261210-121420-FB82-HannaOEISA396099PeriodFour",
+        "5b565a8c9ce37cda57ca75b342fbb60f9a8dddde",
+        "8fd3ee1281c4c5a7c902cda2601e210f71b7b00f",
+    ),
+    (
+        1491259122,
+        "lean4human/L4H-20261210-121459-4309-oeis-a396794-triple-iterate-product-mod-four",
+        "7693658a2c2bfe17b2e0a73225aed10c8caf55b4",
+        "c3468fe3da9b2a1cfd1bb143d6edb14f88187ee1",
+    ),
+];
+
+#[test]
+fn generated_recovery_archives_require_a_bound_later_checker() {
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let registration = registration();
+    let original = SIX_HOUR_PROOF_CHECKER;
+    let current = GENERATED_REVISION;
+    let actor = RECOVERY_AUTHOR;
+    let signed_input = "84009d86218d9cbd7ae39fa138402d8f2b212e07";
+    assert!(paper_policy(signed_input).is_some());
+    assert_eq!(recovery_checker(signed_input), policy::Checker::Unknown);
+    let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    run.path = PROOF_WORKFLOW.into();
+    run.event = "pull_request_target".into();
+    run.head_branch = Some("maintenance/archive".into());
+    for (repo, slug, base, _) in GENERATED_RECOVERIES {
+        let attempt = Attempt {
+            slug,
+            repository: repo,
+            ..attempt(&registration)
+        };
+        run.head_repository.id = repo;
+        let check = |parent: &str, author: u64, checker: &str, original: &str| {
+            let mut registry: Registry =
+                serde_json::from_value(fixture["registry"].clone()).unwrap();
+            registry.repository = slug.into();
+            registry.harness_revision = original.into();
+            let mut identity = original_identity();
+            identity["repository"] = json!(slug);
+            identity["base"] = json!(parent);
+            identity["contributor_id"] = json!(author);
+            identity["harness_revision"] = json!(checker);
+            let archive = upgrade_archive(&fixture, identity);
+            check_upgrade_archive(
+                &attempt,
+                &run,
+                None,
+                &registry,
+                read_upgrade_entries(&archive).unwrap(),
+            )
+            .err()
+        };
+        assert_eq!(check(base, actor, current, original), None, "{slug}");
+        for (parent, author, revision, frozen) in [
+            (base, actor + 1, current, original),
+            (RECOVERY_BASE, actor, current, original),
+            (
+                base,
+                actor,
+                crate::provisioning::SOLUTION_PAPER_CHECKER,
+                original,
+            ),
+            (base, actor, signed_input, original),
+            (base, actor, HEAD, original),
+            (base, actor, current, current),
+            (base, actor, current, SHARED_IMAGE_CHECKER),
+        ] {
+            assert_eq!(
+                check(parent, author, revision, frozen),
+                Some(INVALID_UPGRADE),
+                "{slug}"
+            );
+        }
+    }
+}
+
+#[test]
+fn generated_recovery_installation_never_grants_an_ordinary_edit_or_a_swapped_tree() {
+    let installed = recovery_checker(GENERATED_REVISION);
+    assert_eq!(installed, policy::Checker::GeneratedProof);
+    assert_eq!(
+        migration_checker(GENERATED_REVISION),
+        policy::Checker::Unknown
+    );
+    assert!(!policy::upgrade_base(installed));
+    assert_eq!(policy::migration(None, installed, Some(installed)), None);
+    assert_eq!(policy::recovery_route(installed, true), Some(true));
+    assert_eq!(policy::recovery_route(installed, false), None);
+    assert_eq!(
+        policy::recovery_route(policy::Checker::SixHourProof, false),
+        Some(false)
+    );
+    let workflow = std::str::from_utf8(RECOVERY_BYTES)
+        .unwrap()
+        .replace(RECOVERY_PUBLISHER, RECOVERY_334);
+    let oid = "4d0064a1f9a8c7ca17668f948d6bf587211263ee";
+    let mut after = recovery_tree(true);
+    let additions = after["tree"].as_array_mut().unwrap();
+    additions
+        .iter_mut()
+        .find(|e| e["path"] == RECOVERY_WORKFLOW)
+        .unwrap()["sha"] = json!(oid);
+    for (repo, slug, base, tree) in GENERATED_RECOVERIES {
+        let install = policy::recovery_install;
+        let actor = RECOVERY_AUTHOR;
+        assert!(install(repo, slug, base, installed, actor, true));
+        assert!(!install(repo, slug, base, installed, actor + 1, true));
+        assert!(!install(repo, slug, base, installed, actor, false));
+        for revision in [
+            HEAD,
+            SIX_HOUR_PROOF_CHECKER,
+            crate::provisioning::SOLUTION_PAPER_CHECKER,
+        ] {
+            assert!(!install(
+                repo,
+                slug,
+                base,
+                recovery_checker(revision),
+                actor,
+                true
+            ));
+        }
+        let mut before = recovery_tree(false);
+        before["sha"] = json!(base);
+        let mut comparison = recovery_comparison();
+        comparison["base_commit"]["sha"] = json!(base);
+        comparison["merge_base_commit"]["sha"] = json!(base);
+        comparison["commits"][0]["parents"][0]["sha"] = json!(base);
+        comparison["commits"][0]["commit"]["tree"]["sha"] = json!(tree);
+        let files = comparison["files"].as_array_mut().unwrap();
+        files
+            .iter_mut()
+            .find(|e| e["filename"] == RECOVERY_WORKFLOW)
+            .unwrap()["sha"] = json!(oid);
+        let check = |changes: &Value, bytes: &[u8], filemap: &[u8]| {
+            check_recovery_delta(changes, &before, &after, base, HEAD, bytes, filemap)
+        };
+        let valid = |changes: &Value| check(changes, workflow.as_bytes(), RECOVERY_FILEMAP_BYTES);
+        assert_eq!(valid(&comparison), Ok(()), "{slug}");
+        assert_eq!(
+            check(&comparison, RECOVERY_BYTES, RECOVERY_FILEMAP_BYTES),
+            Err(INVALID_UPGRADE)
+        );
+        assert_eq!(
+            check(&comparison, workflow.as_bytes(), b"{}"),
+            Err(INVALID_UPGRADE)
+        );
+        for index in 0..10 {
+            let mut bad = comparison.clone();
+            bad["files"][index]["sha"] = json!(HEAD);
+            assert_eq!(valid(&bad), Err(INVALID_UPGRADE), "{slug} file {index}");
+        }
+        for (other, name, parent, root) in GENERATED_RECOVERIES {
+            if repo == other {
+                continue;
+            }
+            assert!(!install(other, slug, base, installed, actor, true));
+            assert!(!install(repo, name, base, installed, actor, true));
+            assert!(!install(repo, slug, parent, installed, actor, true));
+            for (path, value) in [
+                ("/commits/0/parents/0/sha", parent),
+                ("/commits/0/commit/tree/sha", root),
+            ] {
+                let mut bad = comparison.clone();
+                *bad.pointer_mut(path).unwrap() = json!(value);
+                assert_eq!(valid(&bad), Err(INVALID_UPGRADE), "{slug} {path}");
+            }
+        }
+    }
+}
+
+#[test]
+fn generated_recovery_history_requires_the_original_publisher_and_unchanged_checker() {
+    let registration = registration();
+    for (repo, slug, base, _) in GENERATED_RECOVERIES {
+        let attempt = Attempt {
+            slug,
+            repository: repo,
+            ..attempt(&registration)
+        };
+        let evidence = doc! {
+            "workflowKind": TOPIC_SOURCE, "workflowRevision": base,
+            "checkerRevision": GENERATED_REVISION, "nextCheckerRevision": GENERATED_REVISION,
+            "recoveryPublisherRevision": RECOVERY_334,
+        };
+        let citation = doc! {
+            "verdict": POLICY_UPGRADE, "proofSha": HEAD,
+            "runId": attempt.run.to_string(), "runAttempt": attempt.attempt,
+            "pullRequestNumber": "7", "author": {"githubId": RECOVERY_AUTHOR.to_string()},
+            "topicProof": {
+                "pullId": "444", "headRepository": repo.to_string(), "baseSha": base,
+                "headBranch": "maintenance/archive", "authorId": RECOVERY_AUTHOR.to_string(),
+            },
+            "receiptEvidence": evidence.clone(),
+        };
+        assert!(recovery_maintenance(&citation));
+        assert!(attempt.merge_evidence(&citation).unwrap().recovery);
+        assert_eq!(
+            next_policy_upgrade(Some(GENERATED_REVISION), &evidence),
+            Ok(GENERATED_REVISION)
+        );
+        assert_eq!(
+            next_policy_upgrade(Some(SIX_HOUR_PROOF_CHECKER), &evidence),
+            Err(OWNER_UNVERIFIED)
+        );
+        for (section, key, value) in [
+            ("topicProof", "headRepository", "1"),
+            ("topicProof", "baseSha", RECOVERY_BASE),
+            ("author", "githubId", "1"),
+            ("receiptEvidence", "workflowRevision", RECOVERY_BASE),
+            ("receiptEvidence", "checkerRevision", HEAD),
+            (
+                "receiptEvidence",
+                "nextCheckerRevision",
+                SIX_HOUR_PROOF_CHECKER,
+            ),
+            ("receiptEvidence", "bookTemplateRevision", HEAD),
+            (
+                "receiptEvidence",
+                "recoveryPublisherRevision",
+                RECOVERY_PUBLISHER,
+            ),
+        ] {
+            let mut bad = citation.clone();
+            bad.get_document_mut(section).unwrap().insert(key, value);
+            assert!(!recovery_maintenance(&bad), "{slug} {key}");
+            assert_eq!(
+                attempt.merge_evidence(&bad).err(),
+                Some(INVALID_UPGRADE),
+                "{slug} {key}"
+            );
+        }
+    }
+}
+
 #[test]
 fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
