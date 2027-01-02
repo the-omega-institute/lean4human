@@ -1170,6 +1170,20 @@ pub(crate) fn complete_receipts(received: usize, threshold: usize) -> bool {
     received == threshold && received > 0
 }
 
+/// The new manuscript layout uses a reference bound to the exact round's work
+/// and location, while old rounds retain their reviewed byte layout.
+#[cfg_attr(verus_keep_ghost, verus_spec(use_reader => ensures
+    use_reader == (reader_format && same_location && same_work && different_url)
+))]
+pub(crate) fn tree_reader_citation(
+    reader_format: bool,
+    same_location: bool,
+    same_work: bool,
+    different_url: bool,
+) -> bool {
+    reader_format && same_location && same_work && different_url
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (source && target)))]
 pub(crate) fn same_review_digests(source: bool, target: bool) -> bool {
     source && target
