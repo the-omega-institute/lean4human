@@ -1983,7 +1983,7 @@ fn replayable_merge_lock(
     .then_some(id)
 }
 
-// verus-boundary 0990e3528b69ac209d9f8d134d391ec31c69ff3de7829fae6b1be3be5dac7f7b Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
+// verus-boundary 898dfd5eaa4f3be8ed70f9ab497bfbc20ab34270ebb9dd4ada01ab8f54a0cee9 Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
 async fn land_verified_attempt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -2117,6 +2117,12 @@ async fn land_verified_attempt(
         .map_err(merge_check_error)?;
     let lock = ObjectId::new();
     let mut claim = snapshot.clone();
+    // The first solution and an admission-base template PR cannot both claim the topic.
+    if evidence.base == registration.baseline_sha
+        && citation.contains_key("officialTemplateRevision")
+    {
+        claim.insert("acceptedSolution", doc! {"$exists":false});
+    }
     let replacement = if let Some(previous) = replay {
         // Rotate the lock identity. The original caller can no longer release
         // or write a reported SHA into the lock owned by this replay.

@@ -786,7 +786,7 @@ impl Attempt<'_> {
         ))
     }
 
-    // verus-boundary 4173c77064be83e1bbf4ae541dfffa0dd7af6d685e686a8089d3afbb5d95294f Rechecks the current contributor and GitHub write access for recovery and the stored first solution for ordinary updates.
+    // verus-boundary 136ae22f580b20a43477ebdc38a52c984c100176370910f3993285e8d6894d99 Rechecks the current contributor and GitHub write access for recovery and the stored first solution for ordinary updates.
     async fn check_proof_author(
         &self,
         app: &App,
@@ -823,8 +823,19 @@ impl Attempt<'_> {
             }
             let requester =
                 upgrade::requester(app, self.registration, base, revision, &evidence.head).await?;
-            let owner = owner.as_deref().ok_or("accepted_solution_required")?;
-            if !requester.can_update(access, self.slug, owner).await? {
+            let allowed = match owner.as_deref() {
+                Some(owner) => requester.can_update(access, self.slug, owner).await?,
+                None if base == self.registration.baseline_sha
+                    && self
+                        .registration
+                        .admission_upgrade(self.slug, revision)
+                        .is_some() =>
+                {
+                    requester.has_write_access(access, self.slug).await?
+                }
+                None => return Err("accepted_solution_required"),
+            };
+            if !allowed {
                 return Err("proof_author_or_write_access_required");
             }
             // The receipt already authenticated all three immutable trees. Only
@@ -1659,7 +1670,7 @@ impl Registration {
             .map(|solution| solution.owner))
     }
 
-    // verus-boundary d6efc0597c9e30602ce5c2b0df7a70ece79a219aa1242750626882cc7fc84743 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
+    // verus-boundary c50d6be53912c2f380235df867677378ee455973bdabffc97a0f92c358126e80 Joins paginated first-parent commits and merged pulls to MongoDB proof and maintenance history, including the recovery publisher.
     pub(super) async fn first_solution(
         &self,
         access: &ProofAccess<'_>,
@@ -1751,11 +1762,16 @@ impl Registration {
                     "verifiedReceipt.citation.receiptEvidence.recoveryPublisherRevision": 1,
                     "verifiedReceipt.citation.receiptEvidence.workflowRevision": 1,
                     "verifiedReceipt.citation.officialTemplateRevision": 1,
-                    "verifiedReceipt.citation.topicProof.headRepository": 1,
+                    "verifiedReceipt.citation.topicProof": 1,
+                    "verifiedReceipt.citation.author.githubId": 1,
+                    "verifiedReceipt.citation.titleErratum": 1,
+                    "verifiedReceipt.citation.receiptEvidence.workflowKind": 1,
+                    "mergeStatus": 1,
+                    "mergeCommitSha": 1,
                 })
                 .await
                 .map_err(|_| OWNER_UNVERIFIED)?;
-            let Some(evidence) = evidence else {
+            let Some(saved) = evidence else {
                 // Early verified receipts can predate the attempt archive. The canonical merged
                 // PR must still match their target, exact head, PR number and stable author.
                 if let Some(records) = legacy_records.filter(|_| prior_upgrade != Some(CHECKER)) {
@@ -1770,7 +1786,7 @@ impl Registration {
                 }
                 return Err(OWNER_UNVERIFIED);
             };
-            let citation = evidence
+            let citation = saved
                 .get_document("verifiedReceipt")
                 .and_then(|row| row.get_document("citation"))
                 .map_err(|_| OWNER_UNVERIFIED)?;
@@ -1785,6 +1801,46 @@ impl Registration {
                     let evidence = citation
                         .get_document("receiptEvidence")
                         .map_err(|_| OWNER_UNVERIFIED)?;
+                    if previous == admission
+                        && policy::admission_upgrade(pull.base.repo.id).is_some()
+                        && (pull.user.id == 363727369
+                            || citation.contains_key("officialTemplateRevision"))
+                    {
+                        let revision = citation
+                            .get_str("officialTemplateRevision")
+                            .map_err(|_| OWNER_UNVERIFIED)?;
+                        // This merge has no first author. Require the original App
+                        // receipt, not the mutable request or today's template head.
+                        let pin = self
+                            .admission_upgrade(slug, revision)
+                            .ok_or(OWNER_UNVERIFIED)?;
+                        let topic: TopicProof = mongodb::bson::deserialize_from_document(
+                            citation
+                                .get_document("topicProof")
+                                .map_err(|_| OWNER_UNVERIFIED)?
+                                .clone(),
+                        )
+                        .map_err(|_| OWNER_UNVERIFIED)?;
+                        portal_upgrade(citation, &topic, pull.base.repo.id, &previous)?;
+                        let next = evidence
+                            .get_str("nextCheckerRevision")
+                            .map_err(|_| OWNER_UNVERIFIED)?;
+                        if !policy::admission_history(
+                            pull.user.id == 363727369
+                                && pull.id.is_some_and(|id| id.to_string() == topic.pull_id),
+                            previous == admission && prior_upgrade.is_none(),
+                            pull.base.sha == previous
+                                && saved.get_str("mergeStatus").ok() == Some("success")
+                                && saved.get_str("mergeCommitSha").ok()
+                                    == Some(solution.merge.as_str()),
+                            evidence.get_str("checkerRevision").ok() == Some(pin.checker),
+                            migration_checker(next),
+                        ) {
+                            return Err(OWNER_UNVERIFIED);
+                        }
+                        prior_upgrade = Some(paper_policy(next).ok_or(OWNER_UNVERIFIED)?.checker);
+                        continue;
+                    }
                     let next = next_policy_upgrade(prior_upgrade, evidence)?;
                     if evidence.contains_key("recoveryPublisherRevision") {
                         let repository = pull.base.repo.id;
@@ -2381,6 +2437,7 @@ struct ComparedCommit {
 
 #[derive(Deserialize)]
 struct MergedPull {
+    id: Option<u64>,
     number: u64,
     base: PullRef,
     user: GithubId,
@@ -2420,7 +2477,7 @@ impl CanonicalPull {
     }
 }
 
-// verus-boundary e8fb770ed46005743c7fee97fad05c1e174cacdfb5a286b8a205177897ada5a8 Projects the canonical GitHub pull and authenticated head's parents into portal_commit before and after merge.
+// verus-boundary 40fe2643b9f90f13ae976cb833d6df7312a7a6ec9b920822876b636297cedeb7 Projects the canonical GitHub pull and authenticated head's parents into portal_commit before and after merge.
 fn check_portal_commit(
     canonical: &CanonicalPull,
     commit: &Value,
@@ -2428,9 +2485,14 @@ fn check_portal_commit(
     repository: u64,
 ) -> Verification<()> {
     let pull = &canonical.pull;
-    let Some((_, expected_base)) = transfer::portal_template(&pull.head.branch) else {
+    let Some((revision, expected_base)) = transfer::portal_template(&pull.head.branch) else {
         return Ok(());
     };
+    if let Some(pin) = policy::admission_upgrade(repository).filter(|pin| pin.admission == base) {
+        if revision != policy::ADMISSION_TEMPLATE || commit["tree"]["sha"] != pin.tree {
+            return Err(INVALID_UPGRADE);
+        }
+    }
     policy::portal_commit(
         transfer::app_pull(&canonical.user, &pull.head.branch),
         pull.head.repo.id == repository && pull.base.repo.id == repository,
