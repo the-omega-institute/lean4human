@@ -865,6 +865,139 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
+    async fn review_offers_reach_old_rounds_when_a_previous_vote_removes_the_cursor() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (env, db) = mongo_fixture().await;
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let rounds = db.collection::<mongodb::bson::Document>("papers");
+        let route = ledger::test_route("reader");
+        ledger::register(&app, &route, async || Ok(900_000))
+            .await
+            .unwrap();
+        let paper = |id: ObjectId, status: &str| {
+            doc! {"_id":id,"status":status,"owner":id.to_hex(),"slot":0,
+            "approvalThreshold":2,"approvals":1,"treeScope":{"node":"root"},
+            "votes":[{"account":"first"}],"tickets":[]}
+        };
+        let next = async || {
+            let (frame, _) = research_snapshot(&app).await.unwrap();
+            let (items, counts) = choices(&app, &route.account, &["review".into()], &frame, true)
+                .await
+                .unwrap();
+            coordinator::offer(&app, &route, items, counts)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let finish = async |delivery: &Delivery, id: ObjectId| {
+            assert_eq!(delivery.candidate.id, id.to_hex());
+            for action in ["received", "accept", "complete"] {
+                if action == "complete" {
+                    // Model the stored report. This account cannot review this round again.
+                    rounds
+                        .update_one(
+                            doc! {"_id":id},
+                            doc! {"$push":{"votes":{"account":"reader"}}},
+                        )
+                        .await
+                        .unwrap();
+                }
+                ledger::apply(
+                    &app,
+                    &route,
+                    &format!("{action}-{}", delivery.delivery_id),
+                    &delivery.delivery_id,
+                    action,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            }
+        };
+        let [previous, pending, disputed, recent] = std::array::from_fn(|_| ObjectId::new());
+        rounds.insert_one(paper(previous, "pending")).await.unwrap();
+        let first = next().await;
+        rounds
+            .insert_many([
+                paper(recent, "adjudicating"),
+                paper(disputed, "adjudicating"),
+                paper(pending, "pending"),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(next().await.delivery_id, first.delivery_id);
+        finish(&first, previous).await;
+        let second = next().await;
+        finish(&second, pending).await;
+        rounds
+            .insert_one(paper(ObjectId::new(), "adjudicating"))
+            .await
+            .unwrap();
+        assert_eq!(next().await.candidate.id, disputed.to_hex());
+        assert_eq!(
+            rounds
+                .count_documents(doc! {"tickets.0":{"$exists":true}})
+                .await
+                .unwrap(),
+            0
+        );
+        app.research_coordinator.shutdown().await.unwrap();
+        app.actor_network.shutdown().await;
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn mixed_review_hints_keep_submission_order_for_concurrent_readers() {
+        use crate::auth::tests::{defaults, mongo_fixture};
+        let (env, db) = mongo_fixture().await;
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let rounds = db.collection::<mongodb::bson::Document>("papers");
+        let ids: Vec<_> = (0..1000).map(|_| ObjectId::new()).collect();
+        let expected: Vec<_> = ids.iter().map(|id| id.to_hex()).collect();
+        rounds
+            .insert_many(ids.iter().enumerate().rev().map(|(i, id)| {
+                let status = if i % 2 == 0 {
+                    "pending"
+                } else {
+                    "adjudicating"
+                };
+                doc! {"_id":id,"status":status,"owner":format!("author-{}",i/20),"slot":(i%20) as i32,
+                "approvalThreshold":2,"approvals":1,"votes":[],"tickets":[]}
+            }))
+            .await
+            .unwrap();
+        let (frame, _) = research_snapshot(&app).await.unwrap();
+        let read = async |i| {
+            let reader = format!("reader-{i}");
+            let mut durations = Vec::new();
+            for _ in 0..4 {
+                let start = std::time::Instant::now();
+                let (items, _) = choices(&app, &reader, &["review".into()], &frame, true)
+                    .await
+                    .unwrap();
+                durations.push(start.elapsed());
+                assert!(items.iter().map(|item| &item.id).eq(&expected));
+            }
+            durations
+        };
+        let mut samples: Vec<_> = futures_util::future::join_all((0..8).map(read))
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        samples.sort_unstable();
+        assert_eq!(samples.len(), 32);
+        eprintln!(
+            "1000 review rounds, 8 readers × 4 queries: p95={:?}",
+            samples[30]
+        );
+        assert!(samples[30] < Duration::from_secs(3));
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
     async fn tree_review_candidates_respect_client_scope_and_pause() {
         use crate::auth::tests::{defaults, mongo_fixture};
         use mongodb::bson::doc;
