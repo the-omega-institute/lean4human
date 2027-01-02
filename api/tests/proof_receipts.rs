@@ -1439,70 +1439,6 @@ fn latest_official_registry_keeps_historical_binding_and_approved_checker() {
     assert!(check(&original, &candidate, installed, None).is_err());
 }
 
-#[test]
-fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
-    let fixture: Value = serde_json::from_str(MOCK).unwrap();
-    let registration = registration();
-    let attempt = attempt(&registration);
-    let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
-    run.path = PROOF_WORKFLOW.into();
-    run.event = "pull_request_target".into();
-
-    let check = |plan_revision: &str, registered_revision: &str| {
-        let mut identity = original_identity();
-        // A later maintenance base can legitimately differ from the admitted baseline.
-        identity["base"] = json!("1111111111111111111111111111111111111111");
-        identity["harness_revision"] = json!(plan_revision);
-        let archive = upgrade_archive(&fixture, identity);
-        let mut registry: Registry = serde_json::from_value(fixture["registry"].clone()).unwrap();
-        registry.harness_revision = registered_revision.to_owned();
-        check_upgrade_archive(
-            &attempt,
-            &run,
-            None,
-            &registry,
-            read_upgrade_entries(&archive).unwrap(),
-        )
-        .err()
-    };
-    assert_eq!(check(CHECKER, ORIGINAL_EVENT_CHECKER), None);
-    assert_eq!(check(SIX_HOUR_PROOF_CHECKER, CHECKER), None);
-    assert_eq!(check(SIX_HOUR_PROOF_CHECKER, SIX_HOUR_PROOF_CHECKER), None);
-    assert_eq!(check(CHECKER, SIX_HOUR_PROOF_CHECKER), None);
-    for revision in [
-        "b8483ecf90939dddd5500b13a3a2fc55d423f7f0", // Staged publication
-        "0000000000000000000000000000000000000000",
-    ] {
-        assert_eq!(check(revision, CHECKER), Some(INVALID_UPGRADE));
-        assert_eq!(check(CHECKER, revision), Some(INVALID_UPGRADE));
-    }
-    let current = "4b61356bc65d05ed90cee2f342db5cae1e8c2381";
-    assert_eq!(check(current, current), Some(INVALID_UPGRADE));
-    run.head_branch = Some(format!("chore/template-{HEAD}"));
-    let mut identity = original_identity();
-    identity["harness_revision"] = json!(current);
-    let mut registry: Registry = serde_json::from_value(fixture["registry"].clone()).unwrap();
-    registry.harness_revision = current.into();
-    let archive = upgrade_archive(&fixture, identity);
-    assert!(check_upgrade_archive(
-        &attempt,
-        &run,
-        None,
-        &registry,
-        read_upgrade_entries(&archive).unwrap()
-    )
-    .is_ok());
-    registry.harness_revision = "0000000000000000000000000000000000000000".into();
-    assert!(check_upgrade_archive(
-        &attempt,
-        &run,
-        None,
-        &registry,
-        read_upgrade_entries(&archive).unwrap()
-    )
-    .is_err());
-}
-
 // Independent fixtures from the four original repository snapshots in #2410.
 const GENERATED_REVISION: &str = "4b61356bc65d05ed90cee2f342db5cae1e8c2381";
 const RECOVERY_334: &str = "f8074e8b3f4a194b45fe0caf16d781c6008d9d2b";
@@ -1755,6 +1691,70 @@ fn generated_recovery_history_requires_the_original_publisher_and_unchanged_chec
             );
         }
     }
+}
+
+#[test]
+fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let registration = registration();
+    let attempt = attempt(&registration);
+    let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    run.path = PROOF_WORKFLOW.into();
+    run.event = "pull_request_target".into();
+
+    let check = |plan_revision: &str, registered_revision: &str| {
+        let mut identity = original_identity();
+        // A later maintenance base can legitimately differ from the admitted baseline.
+        identity["base"] = json!("1111111111111111111111111111111111111111");
+        identity["harness_revision"] = json!(plan_revision);
+        let archive = upgrade_archive(&fixture, identity);
+        let mut registry: Registry = serde_json::from_value(fixture["registry"].clone()).unwrap();
+        registry.harness_revision = registered_revision.to_owned();
+        check_upgrade_archive(
+            &attempt,
+            &run,
+            None,
+            &registry,
+            read_upgrade_entries(&archive).unwrap(),
+        )
+        .err()
+    };
+    assert_eq!(check(CHECKER, ORIGINAL_EVENT_CHECKER), None);
+    assert_eq!(check(SIX_HOUR_PROOF_CHECKER, CHECKER), None);
+    assert_eq!(check(SIX_HOUR_PROOF_CHECKER, SIX_HOUR_PROOF_CHECKER), None);
+    assert_eq!(check(CHECKER, SIX_HOUR_PROOF_CHECKER), None);
+    for revision in [
+        "b8483ecf90939dddd5500b13a3a2fc55d423f7f0", // Staged publication
+        "0000000000000000000000000000000000000000",
+    ] {
+        assert_eq!(check(revision, CHECKER), Some(INVALID_UPGRADE));
+        assert_eq!(check(CHECKER, revision), Some(INVALID_UPGRADE));
+    }
+    let current = "4b61356bc65d05ed90cee2f342db5cae1e8c2381";
+    assert_eq!(check(current, current), Some(INVALID_UPGRADE));
+    run.head_branch = Some(format!("chore/template-{HEAD}"));
+    let mut identity = original_identity();
+    identity["harness_revision"] = json!(current);
+    let mut registry: Registry = serde_json::from_value(fixture["registry"].clone()).unwrap();
+    registry.harness_revision = current.into();
+    let archive = upgrade_archive(&fixture, identity);
+    assert!(check_upgrade_archive(
+        &attempt,
+        &run,
+        None,
+        &registry,
+        read_upgrade_entries(&archive).unwrap()
+    )
+    .is_ok());
+    registry.harness_revision = "0000000000000000000000000000000000000000".into();
+    assert!(check_upgrade_archive(
+        &attempt,
+        &run,
+        None,
+        &registry,
+        read_upgrade_entries(&archive).unwrap()
+    )
+    .is_err());
 }
 
 #[test]

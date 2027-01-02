@@ -6,7 +6,7 @@
     "post": {
       "operationId": "requestTemplateUpgrade",
       "summary": "Request the current official template for one topic",
-      "description": "Send only agentDisclosure with a fresh signed NyxID person identity. Only a topic with a confirmed first solution is eligible. Link the first author's GitHub account or a current topic writer. The portal pins the official version, preserves the admitted target and opens a protected maintenance PR when needed. Keep local work until current or merged. Read the same path with GET after an uncertain response.",
+      "description": "Send only agentDisclosure with a fresh signed NyxID person identity. After a confirmed first solution, link the first author's GitHub account or a current topic writer. Before it, only current writers of the three production admissions A10C, 9046 and 2C59 may request their single pinned maintenance upgrade (#2419). Maintenance earns no credit. The portal pins the official version, preserves the admitted target and opens a protected maintenance PR when needed. Keep local work until current or merged. Read the same path with GET after an uncertain response.",
       "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }],
       "responses": {
         "200": { "description": "Current, merged or stopped. Check status before continuing.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TemplateUpgrade" } } } },
@@ -15,14 +15,14 @@
         "401": { "description": "A signed person identity with live credentials is required." },
         "403": { "description": "proof_participant_credential_required means the verified personal identity supplied neither a live delegation credential nor a forwarded access token. Other denials retain their original errors, including proof_author_or_write_access_required for missing topic maintenance rights." },
         "404": { "description": "No ready topic." },
-        "409": { "description": "Incompatible template, changed registration, rights or revision." },
+        "409": { "description": "Missing required first solution, incompatible template, changed registration, rights or revision." },
         "503": { "description": "Upstream or storage unavailable. Read the original result before retrying." }
       }
     },
     "get": {
       "operationId": "getTemplateUpgrade",
       "summary": "Check an accepted topic or reconcile the existing template request",
-      "description": "No body or query. Requires the same signed person and GitHub maintenance rights as POST. Returns available or current without creating a request when none exists. Reconciles the registered request with GitHub and the protected merge receipt. A pending, closed or stale response does not authorize continuing with a supplement.",
+      "description": "No body or query. Requires the same signed person and GitHub maintenance rights as POST. Before the first solution a completed #2419 upgrade permits only reconciliation of its original receipt. Returns available or current without creating a request when none exists. Reconciles the registered request with GitHub and the protected merge receipt. A pending, closed or stale response does not authorize continuing with a supplement.",
       "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }],
       "responses": {
         "200": { "description": "Read-only projection or latest recorded request for this topic.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TemplateUpgrade" } } } },
@@ -30,7 +30,7 @@
         "401": { "description": "A signed person identity with live credentials is required." },
         "403": { "description": "proof_participant_credential_required means the verified personal identity supplied neither a live delegation credential nor a forwarded access token. Other denials retain their original errors, including proof_author_or_write_access_required for missing topic maintenance rights." },
         "404": { "description": "No ready topic." },
-        "409": { "description": "Missing first solution, incompatible template or identity mismatch." },
+        "409": { "description": "Missing required first solution, incompatible template or identity mismatch." },
         "503": { "description": "template_upgrade_interrupted means no published PR could be confirmed and no active writer remains. Other errors leave the outcome unknown." }
       }
     }

@@ -92,6 +92,27 @@ pub(super) async fn requester(
         .map_err(|_| OWNER_UNVERIFIED)
 }
 
+impl Registration {
+    // verus-boundary 4671a09322dfa8f96a819c9b886356e3fa8783475b0870bd25fa56155a9a4e23 Projects the ready problem, repository identity and exact production owner into matches_admission.
+    pub(super) fn admission_upgrade(
+        &self,
+        slug: &str,
+        revision: &str,
+    ) -> Option<policy::AdmissionUpgrade> {
+        let pin = policy::admission_upgrade(self.repository_id.parse().ok()?)?;
+        policy::matches_admission(
+            pin,
+            slug.strip_prefix("lean4human/") == Some(self.problem_id.as_str()),
+            &self.problem_id,
+            &self.target_id,
+            &self.target_digest,
+            &self.baseline_sha,
+            revision,
+        )
+        .then_some(pin)
+    }
+}
+
 struct Topic<'a> {
     app: &'a App,
     registration: Registration,
@@ -100,10 +121,11 @@ struct Topic<'a> {
     access: ProofAccess<'a>,
     main: String,
     revision: String,
+    accepted: bool,
 }
 
 impl<'a> Topic<'a> {
-    // verus-boundary 8078ebf6ceb6a5f64c852fb2dac179b980e02d263f2fa21e5ea6e9b3d0f09289 Reconciles the durable ready problem with the deployment repository and reads both live GitHub main heads.
+    // verus-boundary 552f45681ce7ff43063061d061595d4a842939359253e7ad763bcc79a957b533 Reconciles the durable ready problem with the deployment repository and reads both live GitHub main heads.
     async fn load(app: &'a App, identifier: &str) -> Result<Self> {
         let filter =
             ready_problem_filter(identifier).ok_or_else(|| invalid("invalid_problem_id"))?;
@@ -151,11 +173,12 @@ impl<'a> Topic<'a> {
             access,
             main,
             revision: pin.commit_sha,
+            accepted: row.contains_key("acceptedSolution"),
         })
     }
 
-    // verus-boundary 9444339d766695deb2a474a8903d88acdf3f9b4f478cd0374a96035658beb716 Checks first-parent history and the signed person's live GitHub binding and rights for every read and write.
-    async fn authorize(&self, principal: Document) -> Result<Document> {
+    // verus-boundary 69728b67f2b07f5faf132a28d2244de4e486ac62037dbbd1c681af5b2082c9ce Checks first-parent history and the signed person's live GitHub binding and rights for every read and write.
+    async fn authorize(&self, principal: Document) -> Result<(Document, bool)> {
         let (binding, person) = author(self.app, principal).await?;
         let owner = self
             .registration
@@ -167,16 +190,35 @@ impl<'a> Topic<'a> {
                 true,
             )
             .await
-            .map_err(merge_check_error)?
-            .ok_or(ApiError(StatusCode::CONFLICT, "accepted_solution_required"))?;
-        if !person
-            .can_update(&self.access, &self.slug, &owner)
-            .await
-            .map_err(merge_check_error)?
-        {
+            .map_err(merge_check_error)?;
+        let readback = owner.is_none() && self.main != self.registration.baseline_sha;
+        let allowed = if let Some(owner) = owner {
+            person.can_update(&self.access, &self.slug, &owner).await
+        } else {
+            // A new request must use today's exact release. A prior landing can
+            // only be reconciled against its own receipt, even after another release.
+            let revision = if readback {
+                policy::ADMISSION_TEMPLATE
+            } else {
+                &self.revision
+            };
+            if self.accepted
+                || self
+                    .registration
+                    .admission_upgrade(&self.slug, revision)
+                    .is_none()
+            {
+                return Err(ApiError(StatusCode::CONFLICT, "accepted_solution_required"));
+            }
+            person.has_write_access(&self.access, &self.slug).await
+        };
+        if !allowed.map_err(merge_check_error)? {
             return Err(FORBIDDEN);
         }
-        Ok(doc! {"bindingId":binding, "githubId":person.id.to_string()})
+        Ok((
+            doc! {"bindingId":binding, "githubId":person.id.to_string()},
+            readback,
+        ))
     }
 
     // verus-boundary 1f739c05751a11a99e130b2a9a2dba597d0e3c2d403393d2895adac6b0330d18 Maps failures of the official tree projection to the public read and write API.
@@ -374,9 +416,9 @@ impl<'a> Topic<'a> {
 }
 
 impl Topic<'_> {
-    // verus-boundary 395f74bd117cc097d37eab179d2e274d14df4e443174f8529307c70ac1e31e33 Reconciles the two live heads with the unique topic document. MongoDB grants the generation to one replica using the original ticket and server time.
+    // verus-boundary 4ee04139fcccdc3b987093fdb8fa10912d24b7e53f10c2543fe1147541871090 Reconciles the two live heads with the unique topic document. MongoDB grants the generation to one replica using the original ticket and server time.
     async fn request(&self, post: bool, principal: Document) -> Result<TemplateUpgrade> {
-        let mut fields = self.authorize(principal.clone()).await?;
+        let (mut fields, readback) = self.authorize(principal.clone()).await?;
         let auth = fields.clone();
         let requests = self.app.store.durable_collection(REQUESTS);
         let id = &self.registration.problem_id;
@@ -387,6 +429,9 @@ impl Topic<'_> {
                 "current":1, "branchSent":1, "pullSent":1, "active":{"$gt":["$until","$$NOW"]}
             })
             .await?;
+        if readback && saved.is_none() {
+            return Err(CONFLICT);
+        }
         if !post && saved.is_none() {
             let status = match self.plan(None).await? {
                 Plan::Available => TemplateStatus::Available,
@@ -429,6 +474,15 @@ impl Topic<'_> {
                 if let Some(pull) = self.pull(&branch).await? {
                     self.observe(&mut out, pull, &branch).await?;
                 }
+            }
+            if readback {
+                if base != self.registration.baseline_sha
+                    || revision != policy::ADMISSION_TEMPLATE
+                    || out.merge_commit_sha.as_deref() != Some(&self.main)
+                {
+                    return Err(CONFLICT);
+                }
+                return Ok(out);
             }
             let has_pull = out.pull_request_number.is_some();
             if !has_pull
@@ -535,7 +589,7 @@ impl Topic<'_> {
         Ok(out)
     }
 
-    // verus-boundary d7bd0aa8a08c3cd619c654fa6eeeabe57454be3922c0232ec534e9ad95fd76a5 Saves the verified Git SHA before exposing a branch, then rechecks GitHub's live base and the ready registration before publication.
+    // verus-boundary 066c076940cc12964add03ea3493d550d1f0aa444beef8b0887c6f1285d502c2 Saves the verified Git SHA before exposing a branch, then rechecks GitHub's live base and the ready registration before publication.
     async fn execute(
         &self,
         requests: &Collection<Document>,
@@ -579,7 +633,8 @@ impl Topic<'_> {
                 .map_err(|_| UNAVAILABLE)?
                 .commit_sha
                 != self.revision
-            || self.authorize(principal).await? != auth
+            || (self.main == actual.baseline_sha && problem.contains_key("acceptedSolution"))
+            || self.authorize(principal).await? != (auth, false)
             || protected_main(&self.access, &self.slug, self.repository)
                 .await
                 .map_err(merge_check_error)?
