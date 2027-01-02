@@ -325,7 +325,7 @@ pub(crate) fn review_pool(app: &App, trees: bool) -> Document {
     filter
 }
 
-// verus-boundary 668b888068e1bc070660b2827169c62859025b98e5afc108f08baf51b2633dd2 Apply the seat predicate to a read-only MongoDB projection of live tickets at the same observation time.
+// verus-boundary 10dc7f95ccd282fc35519efa43a43460684d051651ec9510f09ea3d1a42f56e5 Project live MongoDB tickets, apply the seat predicate and read eligible rounds in ascending submission ID order.
 pub(crate) async fn review_hints(
     app: &App,
     account: &str,
@@ -349,7 +349,9 @@ pub(crate) async fn review_hints(
                 "as":"t","cond":{"$gt":["$$t.expiresAt",now]}}}}},
             doc! {"$match":candidate_filter(account)},
             doc! {"$project":{"status":1,"decisionSlot":1,"reviewAuthors":1,"owner":1,"supersedes":1}},
-            doc! {"$sort":{"status":1,"_id":-1}},
+            // A submitted report removes the reviewer's last cursor from this list.
+            // Restart at the oldest submission across both phases when loads tie.
+            doc! {"$sort":{"_id":1}},
             doc! {"$limit":4096},
         ])
         .await?;

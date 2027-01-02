@@ -123,6 +123,7 @@ function researchGoal(task: ResearchTask, copy: Record<string, string>) {
   const focus = goal.replace('{study}', review ? copy.agentStudyAndReview : copy.agentStudy)
   if (limits === copy.agentPrivate) return [focus, limits, link].join(' ')
   const lines = [focus, limits]
+  if (review) lines.push(copy.agentReviewReminder)
   if (byline) {
     lines.push(copy.directByline.replace('{name}', () => JSON.stringify(byline.name)))
     if (byline.orcid) lines.push(copy.directOrcid.replace('{orcid}', byline.orcid))
