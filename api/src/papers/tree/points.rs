@@ -214,11 +214,11 @@ fn apply_batch(node: &str, current: &mut Vec<Value>, batch: Vec<Value>, base: us
     results
 }
 
-// verus-boundary 8114ae2108320d0988d88815a42db46c4bde0f42a8d64724637461f50120a28c Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
+// verus-boundary 2156ffa42b1fddbcdd5828d8adbe624eedd3f39529698e4fc6974c5b63411ecf Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/points",operation_id="savePaperPoints",
 params(("id"=String,Path)),request_body=Batch,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
-responses((status=200,description="Results by input index. Retry rejected or conflicting points in a new request using the returned revision. For lost responses read the original request first."),(status=400,description="Empty batch, more than 128 items or not a leaf."),(status=409,description="Stale version or reused request key."),(status=413,description="Raw request exceeds 1 MiB.")))]
+responses((status=200,description="Results by input index. Existing keys are updated in place; new keys are appended, including previously rejected new keys. Before retrying rejected or conflicting points in a new request using the returned revision, check their intended source order against the saved points. A missing point before a saved successor will be appended out of source order, and resending the full batch cannot restore that order. Read all point pages at the same revision and confirm source order before freezing. For lost responses read the original request first."),(status=400,description="Empty batch, more than 128 items or not a leaf."),(status=409,description="Stale version or reused request key."),(status=413,description="Raw request exceeds 1 MiB.")))]
 pub(in crate::papers) async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -419,6 +419,28 @@ mod tests {
             "saved"
         );
         assert_eq!(rows.len(), 512);
+    }
+
+    #[test]
+    fn retry_appends_a_missing_middle_point_and_resend_preserves_stored_order() {
+        let mut rows = Vec::new();
+        let mut invalid = sample(1);
+        invalid["assumptions"] = json!({});
+        let keys = |items: &[Value]| items.iter().map(|p| p["key"].clone()).collect::<Vec<_>>();
+        let receipts = apply_batch("root", &mut rows, vec![sample(0), invalid, sample(2)], 0);
+        assert_eq!(receipts[0]["status"], "saved");
+        assert_eq!(receipts[1]["status"], "rejected");
+        assert_eq!(receipts[1]["path"], "/points/1/assumptions");
+        assert_eq!(receipts[2]["status"], "saved");
+        assert_eq!(keys(&rows), ["p0", "p2"]);
+
+        let receipts = apply_batch("root", &mut rows, vec![sample(1)], 0);
+        assert_eq!(receipts[0]["status"], "saved");
+        assert_eq!(keys(&rows), ["p0", "p2", "p1"]);
+
+        let receipts = apply_batch("root", &mut rows, vec![sample(0), sample(1), sample(2)], 0);
+        assert!(receipts.iter().all(|r| r["status"] == "saved"));
+        assert_eq!(keys(&rows), ["p0", "p2", "p1"]);
     }
 
     #[test]
