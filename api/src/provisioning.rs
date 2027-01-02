@@ -367,8 +367,8 @@ struct VerifiedRepository {
 
 pub(crate) use target::{
     lean_file, paper_policy, publication_url, register_publication, review_material_urls,
-    PaperPolicy, PublisherRun, CHECKER, PAPER_POLICIES, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
-    TARGET_LEAN, UPDATE_CHECKER,
+    PaperPolicy, PublisherRun, CHECKER, GENERATED_PROOF_CHECKER, PAPER_POLICIES, PROOF_WORKFLOW,
+    PUBLISH_WORKFLOW, TARGET_LEAN, UPDATE_CHECKER,
 };
 
 #[cfg(test)]

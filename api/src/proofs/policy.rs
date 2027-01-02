@@ -694,6 +694,7 @@ pub enum Checker {
     Diagnostics,
     SharedImage,
     SixHourProof,
+    GeneratedProof,
     Compiler,
     SerializedPublisher,
     SolutionPaper,
@@ -750,6 +751,7 @@ pub fn upgrade_base(checker: Checker) -> bool {
         (result matches Some(Checker::SharedImage)) <==> (prior.is_none() || prior matches Some(Checker::Diagnostics)) && (base matches Checker::Diagnostics) && (next matches Some(Checker::SharedImage)),
         (result matches Some(Checker::SixHourProof)) <==> (next matches Some(Checker::SixHourProof)) && (((prior.is_none() || prior matches Some(Checker::SharedImage)) && (base matches Checker::SharedImage)) || (prior.is_none() && (base matches Checker::ReceiptIndex))),
         (result matches Some(Checker::SerializedPublisher)) <==> (prior.is_none() || prior matches Some(Checker::Compiler)) && (base matches Checker::Compiler) && (next matches Some(Checker::SerializedPublisher)),
+        !(result matches Some(Checker::GeneratedProof)),
         !(result matches Some(Checker::Compiler)),
         !(result matches Some(Checker::SolutionPaper)),
         !(result matches Some(Checker::PolymorphicPaper)),
@@ -1264,6 +1266,7 @@ pub(crate) struct Recovery {
     slug: &'static str,
     base: &'static str,
     tree: &'static str,
+    checker: Checker,
     pub(crate) publisher: Publisher,
 }
 
@@ -1274,6 +1277,7 @@ const TOPIC_6285: Recovery = Recovery {
         "lean4human/L4H-20261211-061833-6285-TwoMoveZeroSumScoresEqualAntagonisticPayoffDifferences",
     base: "953ab7ac4c304fe4e72b87cd803cca2fc208d415",
     tree: "22621fa9233a6e80dfdb02633e6245e688d5a79b",
+    checker: Checker::SixHourProof,
     publisher: Publisher {
         revision: "d832787af26e4f2ea4a262b93ab60abdcec4e8cf",
         workflow: "b186239e5672b5f8399cee09d6840b85efc2b52fe3206d7104619778b084f501",
@@ -1293,12 +1297,61 @@ pub(crate) struct Publisher {
     workflow: &'static str,
 }
 
+// Mathesis #334 renders the same publisher for these four original attempts.
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const PUBLISHER_334: Publisher = Publisher {
+    revision: "f8074e8b3f4a194b45fe0caf16d781c6008d9d2b",
+    workflow: "a6e8caba4507aecc3d8f20d7a33824169f74711c4a0e731728a9b87649760ea0",
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_70B8: Recovery = Recovery {
+    repository: 1491525814,
+    slug: "lean4human/L4H-20261210-155723-70B8-oeis-a378252-running-sum-residue-zero",
+    base: "9386e33bb076a5b92098bba1745d588b2d1e8a49",
+    tree: "cb774ea6ef5d053a6a0cde286feb1ba73ed80be4",
+    checker: Checker::GeneratedProof,
+    publisher: PUBLISHER_334,
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_3ED5: Recovery = Recovery {
+    repository: 1491577075,
+    slug:
+        "lean4human/L4H-20261210-164038-3ED5-oeis-a381670-compositional-square-dyadic-denominators",
+    base: "a3d2229936a89f289d4364fc3d3cae5e83245f59",
+    tree: "d79fd18ea7a380f13fc3adc9f1adc2bbe2f534d9",
+    checker: Checker::GeneratedProof,
+    publisher: PUBLISHER_334,
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_FB82: Recovery = Recovery {
+    repository: 1491258450,
+    slug: "lean4human/L4H-20261210-121420-FB82-HannaOEISA396099PeriodFour",
+    base: "5b565a8c9ce37cda57ca75b342fbb60f9a8dddde",
+    tree: "8fd3ee1281c4c5a7c902cda2601e210f71b7b00f",
+    checker: Checker::GeneratedProof,
+    publisher: PUBLISHER_334,
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const TOPIC_4309: Recovery = Recovery {
+    repository: 1491259122,
+    slug: "lean4human/L4H-20261210-121459-4309-oeis-a396794-triple-iterate-product-mod-four",
+    base: "7693658a2c2bfe17b2e0a73225aed10c8caf55b4",
+    tree: "c3468fe3da9b2a1cfd1bb143d6edb14f88187ee1",
+    checker: Checker::GeneratedProof,
+    publisher: PUBLISHER_334,
+};
+
 #[cfg_attr(verus_keep_ghost, verus_spec)]
 const TOPIC_BDE6: Recovery = Recovery {
     repository: 1493350753,
     slug: "lean4human/L4H-20261212-005423-BDE6-GenericKirkwoodDiracMarginalEntropyGap",
     base: "f580907b7b6c0f99ab4b30c501011fc65fe881ee",
     tree: "74b92f3d296f20bda385433d01b703433dc64b59",
+    checker: Checker::SixHourProof,
     publisher: PUBLISHER_372,
 };
 
@@ -1308,6 +1361,7 @@ const TOPIC_EC25: Recovery = Recovery {
     slug: "lean4human/L4H-20261211-234511-EC25-BeamSplitterUnitaryDesignAtVarianceScale",
     base: "45caa845f56a1bf91a4830b17d07c472bcb5a07f",
     tree: "06b8dd71ef14cc2afe282d1162220ff8c516e8d2",
+    checker: Checker::SixHourProof,
     publisher: PUBLISHER_372,
 };
 
@@ -1317,6 +1371,7 @@ const TOPIC_AFE0: Recovery = Recovery {
     slug: "lean4human/L4H-20261211-234612-AFE0-PolynomialRepetitionsForBeamSplitterUnitaryDesign",
     base: "7a3e35db4270409ce3f1cd8b341b83df72b7d067",
     tree: "20743e102522bce5bfe0054950750292363009fb",
+    checker: Checker::SixHourProof,
     publisher: PUBLISHER_372,
 };
 
@@ -1326,6 +1381,7 @@ const TOPIC_3660: Recovery = Recovery {
     slug: "lean4human/L4H-20261211-234406-3660-HaarMomentAndStochasticGapEquivalence",
     base: "feb81d19c27c3a2cddab9ec8aab2f6ab5a11370c",
     tree: "d8d81ff60c1219c3716ad48180fee4d5cf5af82a",
+    checker: Checker::SixHourProof,
     publisher: PUBLISHER_372,
 };
 
@@ -1333,11 +1389,23 @@ const TOPIC_3660: Recovery = Recovery {
 verus! {
     spec fn registered(base: &str) -> Option<Recovery> {
         if base.spec_bytes() == TOPIC_6285.base.spec_bytes() { Some(TOPIC_6285) }
+        else if base.spec_bytes() == TOPIC_70B8.base.spec_bytes() { Some(TOPIC_70B8) }
+        else if base.spec_bytes() == TOPIC_3ED5.base.spec_bytes() { Some(TOPIC_3ED5) }
+        else if base.spec_bytes() == TOPIC_FB82.base.spec_bytes() { Some(TOPIC_FB82) }
+        else if base.spec_bytes() == TOPIC_4309.base.spec_bytes() { Some(TOPIC_4309) }
         else if base.spec_bytes() == TOPIC_BDE6.base.spec_bytes() { Some(TOPIC_BDE6) }
         else if base.spec_bytes() == TOPIC_EC25.base.spec_bytes() { Some(TOPIC_EC25) }
         else if base.spec_bytes() == TOPIC_AFE0.base.spec_bytes() { Some(TOPIC_AFE0) }
         else if base.spec_bytes() == TOPIC_3660.base.spec_bytes() { Some(TOPIC_3660) }
         else { None }
+    }
+
+    spec fn registered_recovery_checker(base: &str, checker: Checker) -> bool {
+        registered(base) matches Some(pin) && (
+            (pin.checker == Checker::SixHourProof && checker == Checker::SixHourProof)
+            || (pin.checker == Checker::GeneratedProof && checker == Checker::GeneratedProof)
+            || (pin.checker == Checker::SolutionPaper && checker == Checker::SolutionPaper)
+        )
     }
 }
 
@@ -1345,6 +1413,14 @@ verus! {
 pub(crate) fn recovery(base: &str) -> Option<Recovery> {
     if same_text(base, TOPIC_6285.base) {
         Some(TOPIC_6285)
+    } else if same_text(base, TOPIC_70B8.base) {
+        Some(TOPIC_70B8)
+    } else if same_text(base, TOPIC_3ED5.base) {
+        Some(TOPIC_3ED5)
+    } else if same_text(base, TOPIC_FB82.base) {
+        Some(TOPIC_FB82)
+    } else if same_text(base, TOPIC_4309.base) {
+        Some(TOPIC_4309)
     } else if same_text(base, TOPIC_BDE6.base) {
         Some(TOPIC_BDE6)
     } else if same_text(base, TOPIC_EC25.base) {
@@ -1358,14 +1434,90 @@ pub(crate) fn recovery(base: &str) -> Option<Recovery> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(matches_pin => ensures
+    matches_pin == registered_recovery_checker(base, checker),
+))]
+fn recovery_checker_matches(base: &str, checker: Checker) -> bool {
+    matches!(recovery(base), Some(pin)
+        if matches!((pin.checker, checker),
+            (Checker::SixHourProof, Checker::SixHourProof)
+            | (Checker::GeneratedProof, Checker::GeneratedProof)
+            | (Checker::SolutionPaper, Checker::SolutionPaper)))
+}
+
+/// The generated-proof revision is not a migration source. Never equate it
+/// with an unrelated revision that also lacks a migration entry.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == if revision.spec_bytes() == generated.spec_bytes() {
+        Checker::GeneratedProof
+    } else if ordinary == Checker::SixHourProof || ordinary == Checker::SolutionPaper {
+        ordinary
+    } else {
+        Checker::Unknown
+    },
+))]
+pub(crate) fn recovery_checker(revision: &str, generated: &str, ordinary: Checker) -> Checker {
+    if same_text(revision, generated) {
+        Checker::GeneratedProof
+    } else {
+        match ordinary {
+            Checker::SixHourProof | Checker::SolutionPaper => ordinary,
+            _ => Checker::Unknown,
+        }
+    }
+}
+
+/// The generated checker is eligible here only to install both recovery files.
+/// Do not let an ordinary title or registry edit inherit this exception.
+#[cfg_attr(verus_keep_ghost, verus_spec(route => ensures
+    route == if additions { Some(true) }
+        else if checker == Checker::GeneratedProof { None }
+        else { Some(false) },
+))]
+pub(crate) fn recovery_route(checker: Checker, additions: bool) -> Option<bool> {
+    if additions {
+        Some(true)
+    } else if matches!(checker, Checker::GeneratedProof) {
+        None
+    } else {
+        Some(false)
+    }
+}
+
+/// The dedicated plan is checked against the original admission registry.
+/// A later installation must still validate the unchanged protected registry.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (registered(base) matches Some(pin) && pin.repository == repository
+        && slug.spec_bytes() == pin.slug.spec_bytes() && author == 1593871
+        && registered_recovery_checker(base, checker)
+        && (checker == Checker::SolutionPaper
+            || (checker == Checker::GeneratedProof && original == Checker::SixHourProof))),
+))]
+pub(crate) fn recovery_plan(
+    repository: u64,
+    slug: &str,
+    base: &str,
+    checker: Checker,
+    author: u64,
+    original: Checker,
+) -> bool {
+    (matches!(checker, Checker::SolutionPaper)
+        || matches!(
+            (checker, original),
+            (Checker::GeneratedProof, Checker::SixHourProof)
+        ))
+        && recovery_origin(repository, base, checker, author)
+        && recovery_repository(repository, slug, base)
+}
+
 /// Identity carried by the archived PR binding, even before a live repository lookup.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == (registered(base) matches Some(pin) && pin.repository == repository
-        && author == 1593871 && checker == Checker::SixHourProof),
+        && author == 1593871 && registered_recovery_checker(base, checker)),
 ))]
 pub(crate) fn recovery_origin(repository: u64, base: &str, checker: Checker, author: u64) -> bool {
     author == 1593871
-        && matches!(checker, Checker::SixHourProof)
+        && recovery_checker_matches(base, checker)
         && matches!(recovery(base), Some(pin) if pin.repository == repository)
 }
 
@@ -1380,7 +1532,7 @@ pub(crate) fn recovery_repository(repository: u64, slug: &str, base: &str) -> bo
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == (registered(base) matches Some(pin) && pin.repository == repository
         && slug.spec_bytes() == pin.slug.spec_bytes() && author == 1593871 && unchanged_registry
-        && checker == Checker::SixHourProof),
+        && registered_recovery_checker(base, checker)),
 ))]
 pub(crate) fn recovery_install(
     repository: u64,
@@ -1475,17 +1627,18 @@ pub(crate) fn recovery_delta(
 
 /// A recovery receipt cannot migrate the checker or double as a template authorization.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (checker == Checker::SixHourProof && publisher_matches
+    allowed == (registered_recovery_checker(base, checker) && publisher_matches
         && exclusive && next_matches && prior_matches),
 ))]
 pub(crate) fn recovery_history(
+    base: &str,
     checker: Checker,
     publisher_matches: bool,
     exclusive: bool,
     next_matches: bool,
     prior_matches: bool,
 ) -> bool {
-    matches!(checker, Checker::SixHourProof)
+    recovery_checker_matches(base, checker)
         && publisher_matches
         && exclusive
         && next_matches
