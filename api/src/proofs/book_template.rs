@@ -965,7 +965,9 @@ pub(super) async fn prepare(
 #[cfg(test)]
 mod preparation_tests {
     use super::*;
-    use crate::provisioning::{tests::github_at, PUBLICATION_CHECKER, SOLUTION_PAPER_CHECKER};
+    use crate::provisioning::{
+        tests::github_at, POLYMORPHIC_PAPER_CHECKER, PUBLICATION_CHECKER, SOLUTION_PAPER_CHECKER,
+    };
     use axum::{body::Bytes, http::Uri, response::IntoResponse, Json, Router};
     use std::sync::{Arc, Mutex};
 
@@ -979,9 +981,35 @@ mod preparation_tests {
     const PROOF: &str = include_str!("../../tests/fixtures/mathesis/solution-paper-proof.yml");
     const PUBLISH: &str = include_str!("../../tests/fixtures/mathesis/solution-paper-publish.yml");
 
+    fn polymorphic_workflows() -> (String, String) {
+        (
+            PROOF.replace(SOLUTION_PAPER_CHECKER, POLYMORPHIC_PAPER_CHECKER),
+            PUBLISH.replace(SOLUTION_PAPER_CHECKER, POLYMORPHIC_PAPER_CHECKER),
+        )
+    }
+
+    #[test]
+    fn paper_workflows_must_both_match_the_registered_revision() {
+        let (proof, publish) = polymorphic_workflows();
+        let old = SOLUTION_PAPER_CHECKER;
+        let new = POLYMORPHIC_PAPER_CHECKER;
+        for pin in [old, new, "unknown"] {
+            for (proof_pin, proof) in [(old, PROOF), (new, proof.as_str())] {
+                for (publish_pin, publish) in [(old, PUBLISH), (new, publish.as_str())] {
+                    assert_eq!(
+                        check_workflows(pin, proof.as_bytes(), publish.as_bytes()).is_ok(),
+                        pin == proof_pin && pin == publish_pin,
+                        "{pin} {proof_pin} {publish_pin}"
+                    );
+                }
+            }
+        }
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Case {
         Update,
+        PreviousPaper,
         Current,
         Environment,
         Downgrade,
@@ -1002,8 +1030,10 @@ mod preparation_tests {
     #[tokio::test]
     async fn prepare_only_returns_a_verified_single_parent_and_never_writes_if_current() {
         use Case::*;
+        let (proof, publish) = polymorphic_workflows();
         for case in [
             Update,
+            PreviousPaper,
             Current,
             Environment,
             Downgrade,
@@ -1028,7 +1058,9 @@ mod preparation_tests {
             let mut original = official.clone();
             original["repository"] = json!(TOPIC);
             original["targets"] = json!({"frozen":{"target_digest":"unchanged","state":"ready"}});
-            if case != Current {
+            if case == PreviousPaper {
+                original["harness_revision"] = json!(SOLUTION_PAPER_CHECKER);
+            } else if case != Current {
                 original["harness_revision"] = json!(PUBLICATION_CHECKER);
             }
             if case == Environment {
@@ -1044,10 +1076,10 @@ mod preparation_tests {
                 }
                 UnknownField => {
                     official["extension"] = json!(true);
-                    (PROOF, PUBLISH)
+                    (proof.as_str(), publish.as_str())
                 }
-                WrongWorkflow => ("modified", PUBLISH),
-                _ => (PROOF, PUBLISH),
+                WrongWorkflow => ("modified", publish.as_str()),
+                _ => (proof.as_str(), publish.as_str()),
             };
             let source_map = "lean/proofs/proposition/Solution.lean";
             let installed_map = "lean/proofs/frozen/Solution.lean";
@@ -1145,7 +1177,7 @@ mod preparation_tests {
                                 let bytes = file["content"].as_str().unwrap();
                                 if path==TARGET_REGISTRY {
                                     let mut expected = original.clone();
-                                    expected["harness_revision"]=json!(SOLUTION_PAPER_CHECKER);
+                                    expected["harness_revision"]=json!(POLYMORPHIC_PAPER_CHECKER);
                                     assert_eq!(serde_json::from_str::<Value>(bytes).unwrap(),expected);
                                 }
                                 if path==FILEMAP { assert_eq!(bytes,installed_map); }
@@ -1201,7 +1233,9 @@ mod preparation_tests {
             let state = saved.lock().unwrap();
             let calls = &state.1;
             match case {
-                Update => assert_eq!(result, Ok(Plan::Commit(HEAD.into())), "{calls:?}"),
+                Update | PreviousPaper => {
+                    assert_eq!(result, Ok(Plan::Commit(HEAD.into())), "{calls:?}")
+                }
                 Current => assert_eq!(result, Ok(Plan::Current), "{calls:?}"),
                 WrongPin => assert_eq!(result, Err("official_template_revision_changed")),
                 TooManyFiles => assert_eq!(result, Err(OFFICIAL_REQUEST_LIMIT_EXCEEDED)),
@@ -1217,7 +1251,7 @@ mod preparation_tests {
             assert_eq!(
                 writes,
                 match case {
-                    Update | TwoParents | CommitError => 2,
+                    Update | PreviousPaper | TwoParents | CommitError => 2,
                     Mixed | WrongMap | WriteError => 1,
                     _ => 0,
                 },

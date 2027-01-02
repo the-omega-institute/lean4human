@@ -52,6 +52,7 @@ const GENERATED_PROOF_CHECKER: &str = "4b61356bc65d05ed90cee2f342db5cae1e8c2381"
 pub(crate) const COMPILER_CHECKER: &str = "1380b21ebd6fb5b4bdfead5e585487f932178f23";
 pub(crate) const SERIALIZED_PUBLISHER: &str = "c3cc674c329f4bbd68aeccbe70e4f853dbaeba06";
 pub(crate) const SOLUTION_PAPER_CHECKER: &str = "2013bfc6f06d0a547d796402183209880f496026";
+pub(crate) const POLYMORPHIC_PAPER_CHECKER: &str = "a8b39fb7735194968883f2a7bade6dadace21aa2";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -68,7 +69,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 24] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 25] = [
     PaperPolicy {
         checker: CHECKER,
         supports_site_review: false,
@@ -306,6 +307,16 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 24] = [
         receipt_upload_step: 18,
         proof_digest: "a6da3fa4f193a86ac29111eebd79c6f85cdb5c74837e7da732be328a5562c86d",
         publish_digest: "1c7f4c38b78d53167ae0bc00132684b81664f4c38140c731e63000e41973c1f9",
+        allow_solution_updates: true,
+        resolve_upstream: true,
+    },
+    PaperPolicy {
+        checker: POLYMORPHIC_PAPER_CHECKER,
+        supports_site_review: true,
+        migration: Some(Checker::PolymorphicPaper),
+        receipt_upload_step: 18,
+        proof_digest: "221c27bcc1d6d301209c2f2e6f75e49b3e4dd75aed59d724578bcabe96d36440",
+        publish_digest: "53c8cefa37698b03442564ff03ce86f1d5208080343c2b12813d1687cd585bf7",
         allow_solution_updates: true,
         resolve_upstream: true,
     },
@@ -2837,6 +2848,7 @@ mod tests {
             (super::COMPILER_CHECKER, true),
             (super::SERIALIZED_PUBLISHER, true),
             (super::SOLUTION_PAPER_CHECKER, true),
+            (super::POLYMORPHIC_PAPER_CHECKER, true),
             ("unknown", false),
         ] {
             assert_eq!(
@@ -2856,7 +2868,7 @@ mod tests {
         .unwrap();
         let mut registry = contract["registry"].clone();
         let revision = registry["harness_revision"].as_str().unwrap();
-        assert_eq!(revision, super::SOLUTION_PAPER_CHECKER);
+        assert_eq!(revision, super::POLYMORPHIC_PAPER_CHECKER);
         let policy = super::paper_policy(revision).unwrap();
         assert!(super::supports_site_review(&registry));
         assert_eq!(contract["proofSha256"], policy.proof_digest);
@@ -2869,6 +2881,7 @@ mod tests {
             registry
         );
         for checker in [
+            super::SOLUTION_PAPER_CHECKER,
             super::SERIALIZED_PUBLISHER,
             super::COMPILER_CHECKER,
             super::GENERATED_PROOF_CHECKER,

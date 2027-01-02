@@ -697,6 +697,7 @@ pub enum Checker {
     Compiler,
     SerializedPublisher,
     SolutionPaper,
+    PolymorphicPaper,
     Unknown,
 }
 
@@ -751,6 +752,7 @@ pub fn upgrade_base(checker: Checker) -> bool {
         (result matches Some(Checker::SerializedPublisher)) <==> (prior.is_none() || prior matches Some(Checker::Compiler)) && (base matches Checker::Compiler) && (next matches Some(Checker::SerializedPublisher)),
         !(result matches Some(Checker::Compiler)),
         !(result matches Some(Checker::SolutionPaper)),
+        !(result matches Some(Checker::PolymorphicPaper)),
         !(result matches Some(Checker::ReceiptIndex)),
         !(result matches Some(Checker::Publication)),
         !(result matches Some(Checker::Unknown)),
@@ -1568,9 +1570,18 @@ pub fn maintenance_source(registered: bool, migration: bool, requested: bool) ->
     registered && (migration || requested)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(required => ensures
+    required == (checker == Checker::Compiler || checker == Checker::SerializedPublisher
+        || checker == Checker::SolutionPaper || checker == Checker::PolymorphicPaper)
+))]
+pub fn compiler_only(checker: Checker) -> bool {
+    matches!(checker, Checker::Compiler | Checker::SerializedPublisher) || portal_checker(checker)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == ((checker == Checker::OriginalEvent || checker == Checker::Publication || checker == Checker::SixHourProof
-        || checker == Checker::Compiler || checker == Checker::SerializedPublisher || checker == Checker::SolutionPaper)
+        || checker == Checker::Compiler || checker == Checker::SerializedPublisher
+        || checker == Checker::SolutionPaper || checker == Checker::PolymorphicPaper)
         && release_valid && next_matches && prior_matches)
 ))]
 pub fn managed_template_receipt(
@@ -1581,11 +1592,7 @@ pub fn managed_template_receipt(
 ) -> bool {
     // Explicit template requests were verified against the official tree.
     // Reading their receipts does not opt these revisions into legacy overlays.
-    (managed_template_checker(checker)
-        || matches!(
-            checker,
-            Checker::Compiler | Checker::SerializedPublisher | Checker::SolutionPaper
-        ))
+    (managed_template_checker(checker) || compiler_only(checker))
         && release_valid
         && next_matches
         && prior_matches
@@ -1899,7 +1906,7 @@ pub fn prepare_template(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (ready && digest_matches && next is SolutionPaper),
+    ok == (ready && digest_matches && (next == Checker::SolutionPaper || next == Checker::PolymorphicPaper)),
 ))]
 pub fn template_target(ready: bool, digest_matches: bool, next: Checker) -> bool {
     ready && digest_matches && portal_checker(next)
@@ -1928,10 +1935,10 @@ pub fn portal_commit(
     app && same_repository && matching_base && single_parent
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (next == Checker::SolutionPaper),
+    allowed == (next == Checker::SolutionPaper || next == Checker::PolymorphicPaper),
 ))]
 pub fn portal_checker(next: Checker) -> bool {
-    matches!(next, Checker::SolutionPaper)
+    matches!(next, Checker::SolutionPaper | Checker::PolymorphicPaper)
 }
 
 /// The approved maintenance is confined to these original production admissions.
@@ -2031,7 +2038,7 @@ pub(crate) fn admission_history(
 /// The portal can install the solution-and-paper checker on a registered topic,
 /// including an engineering refresh which leaves that checker unchanged.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (registered && next == Checker::SolutionPaper
+    allowed == (registered && (next == Checker::SolutionPaper || next == Checker::PolymorphicPaper)
         && bound_topic && bound_revision && exclusive),
 ))]
 pub fn portal_history(
