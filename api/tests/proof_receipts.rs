@@ -776,12 +776,17 @@ fn compiler_evidence_requires_the_registered_workflow_and_allowed_axioms() {
         assert_eq!(check(&plan, &receipt), rejected);
         receipt["receipt"]["axioms"] = json!(["propext"]);
         assert_eq!(check(&plan, &receipt), Ok(verdict));
-        let mut previous = plan.clone();
-        let mut prior_receipt = receipt.clone();
-        previous["identity"]["harness_revision"] = json!(crate::provisioning::SERIALIZED_PUBLISHER);
-        assert_eq!(check(&previous, &receipt), Err("receipt_identity_mismatch"));
-        prior_receipt["identity"] = previous["identity"].clone();
-        assert_eq!(check(&previous, &prior_receipt), Ok(verdict));
+        for prior in [
+            crate::provisioning::SOLUTION_PAPER_CHECKER,
+            crate::provisioning::SERIALIZED_PUBLISHER,
+        ] {
+            let mut previous = plan.clone();
+            let mut prior_receipt = receipt.clone();
+            previous["identity"]["harness_revision"] = json!(prior);
+            assert_eq!(check(&previous, &receipt), Err("receipt_identity_mismatch"));
+            prior_receipt["identity"] = previous["identity"].clone();
+            assert_eq!(check(&previous, &prior_receipt), Ok(verdict));
+        }
         for field in ["lean_kernel", "sandboxed"] {
             let mut altered = receipt.clone();
             altered["comparison"][field] = json!(true);
@@ -1017,6 +1022,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
             crate::provisioning::COMPILER_CHECKER,
             publisher,
             crate::provisioning::SOLUTION_PAPER_CHECKER,
+            crate::provisioning::POLYMORPHIC_PAPER_CHECKER,
         ] {
             if !upgrades.contains(&(base, wrong)) {
                 let mut other = candidate.clone();
@@ -1547,6 +1553,16 @@ fn staged_recovery_requires_its_current_checker_and_exact_original_topic() {
     assert!(!check(RECOVERY_BASE, RECOVERY_AUTHOR, current_checker));
     assert!(!check(BASE_5C7C, RECOVERY_AUTHOR + 1, current_checker));
     assert!(!check(BASE_5C7C, RECOVERY_AUTHOR, SIX_HOUR_PROOF_CHECKER));
+    let newer = crate::provisioning::POLYMORPHIC_PAPER_CHECKER;
+    assert!(!check(BASE_5C7C, RECOVERY_AUTHOR, newer));
+    assert!(!policy::recovery_install(
+        REPO_5C7C,
+        SLUG_5C7C,
+        BASE_5C7C,
+        migration_checker(newer),
+        RECOVERY_AUTHOR,
+        true
+    ));
 
     let installed = migration_checker(current_checker);
     assert!(policy::recovery_install(
@@ -1594,6 +1610,13 @@ fn staged_recovery_requires_its_current_checker_and_exact_original_topic() {
         Ok(current_checker),
     );
     let mut substituted = evidence.clone();
+    substituted.insert("checkerRevision", newer);
+    substituted.insert("nextCheckerRevision", newer);
+    assert_eq!(
+        next_policy_upgrade(Some(newer), &substituted),
+        Err(OWNER_UNVERIFIED)
+    );
+    let mut substituted = evidence.clone();
     substituted.insert("recoveryPublisherRevision", RECOVERY_PUBLISHER);
     assert_eq!(
         next_policy_upgrade(None, &substituted),
@@ -1612,6 +1635,15 @@ fn fork_precheck_upgrade_follows_the_verified_topic_history() {
     let paper = crate::provisioning::SOLUTION_PAPER_CHECKER;
     let same = doc! {"checkerRevision":paper,"nextCheckerRevision":paper,"bookTemplateRevision":"b".repeat(40)};
     assert_eq!(next_policy_upgrade(Some(paper), &same), Ok(paper));
+    let newer = crate::provisioning::POLYMORPHIC_PAPER_CHECKER;
+    let refresh = doc! {"checkerRevision":newer,"nextCheckerRevision":newer,"bookTemplateRevision":"c".repeat(40)};
+    assert_eq!(next_policy_upgrade(Some(newer), &refresh), Ok(newer));
+    assert_eq!(
+        next_policy_upgrade(Some(paper), &refresh),
+        Err(OWNER_UNVERIFIED)
+    );
+    let bare = doc! {"checkerRevision":paper, "nextCheckerRevision":newer};
+    assert_eq!(next_policy_upgrade(None, &bare), Err(OWNER_UNVERIFIED));
     let legacy = doc! {"checkerRevision":publisher, "nextCheckerRevision":paper};
     assert_eq!(next_policy_upgrade(None, &legacy), Err(OWNER_UNVERIFIED));
     let template = doc! {"checkerRevision": compiled, "nextCheckerRevision": compiled, "bookTemplateRevision": "a".repeat(40)};
@@ -3689,6 +3721,13 @@ async fn paper_only_rechecks_never_credit_another_proof_even_on_replay() {
     citation.insert("proofSha", LATER_HEAD);
     citation.insert("author", doc! {"githubId":"999","login":"writer"});
     citation.insert("topicProof", doc! {"baseSha":HEAD,"paperOnly":true});
+    citation
+        .get_document_mut("receiptEvidence")
+        .unwrap()
+        .insert(
+            "checkerRevision",
+            crate::provisioning::POLYMORPHIC_PAPER_CHECKER,
+        );
     citation.insert("runId", LATER_RUN.to_string());
     let recheck = Attempt {
         run: LATER_RUN,

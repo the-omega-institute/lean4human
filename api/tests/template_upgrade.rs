@@ -125,6 +125,7 @@ async fn fixture() -> (App, App, Arc<Mutex<Provider>>, MockServer) {
                 let p=path.strip_prefix(&format!("/repos/{slug}")).unwrap_or(path);
                 let input:Value=serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let mut official:Value=serde_json::from_str::<Value>(include_str!("fixtures/mathesis/template-contract.json")).unwrap()["registry"].take();
+                official["harness_revision"]=json!(crate::provisioning::SOLUTION_PAPER_CHECKER);
                 let mut registry=official.clone();
                 registry["repository"]=json!(slug);
                 registry["targets"]=json!({"proposition":{"target_digest":"frozen","state":"ready"}});
