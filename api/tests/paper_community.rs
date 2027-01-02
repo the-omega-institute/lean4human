@@ -2822,8 +2822,9 @@ async fn private_tree_same_batch_race_recovers_the_original_receipt_after_restar
 }
 
 pub(crate) fn agent(name: &str) -> HeaderMap {
+    let issued = now();
     let claims = json!({"iss":"https://issuer.test","aud":"portal","sub":name,"nyx_service_id":"service",
-        "iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()});
+        "iat":issued,"exp":issued+60,"jti":ObjectId::new().to_hex()});
     let mut h = HeaderMap::new();
     h.insert("x-nyxid-identity-token", signed(&claims).parse().unwrap());
     h
