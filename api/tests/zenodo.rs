@@ -13,8 +13,30 @@ async fn platform_only_no_browser_authorization() {
         let paths = &spec["paths"];
         assert!(paths.get("/api/auth/zenodo/start").is_none());
         assert!(paths.get("/api/auth/zenodo/callback").is_none());
-        assert!(paths["/api/v1/account/zenodo-submissions"]["post"].is_object());
-        assert!(paths["/api/v1/account/zenodo-submissions"]["get"].is_object());
+        for route in [
+            "/api/v1/account/zenodo-editions",
+            "/api/v1/account/zenodo-editions/withdraw",
+            "/api/v1/account/zenodo-submissions",
+            "/api/v1/account/zenodo-submissions/resume",
+        ] {
+            assert_eq!(
+                paths[route]["post"]["security"],
+                json!([
+                    {"NyxIDProxy": [], "NyxIDDelegation": []},
+                    {"NyxIDProxy": [], "NyxIDForwardedBearer": []}
+                ]),
+                "{path} POST {route}"
+            );
+        }
+        let mut read = vec![json!({"NyxIDProxy": []})];
+        if path == "/api/openapi.json" {
+            read.push(json!({"BrowserSession": []}));
+        }
+        assert_eq!(
+            paths["/api/v1/account/zenodo-submissions"]["get"]["security"],
+            Value::Array(read),
+            "{path} GET batches"
+        );
         assert_eq!(
             paths["/api/v1/admin/publication-reviews"]["get"]["operationId"],
             "listPublicationReviews"

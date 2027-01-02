@@ -131,7 +131,9 @@ GitHub 向原站发送题仓工作流的签名通知。原站核对运行记录�
 
 **账号委托。** 首解账号待 Release 就绪，按顺序提交 `POST /api/v1/account/zenodo-editions` 与 `POST /api/v1/account/zenodo-submissions`。前一项含 `work`、`evidence` 和持续授权版本 `consentRevision`，返回 `edition`。独立单篇授权用 `singleEdition:true`，不与持续版本并用，不可由持续授权失败自动改来。后一项传入最多 100 项 `editions`，返回 `batch`。通过同路径 GET 查看状态，`zenodo-editions/withdraw` 用原 edition 撤回，仍保留公开历史。任何旧客户端都必须经过逐版审核。
 
-收到 403 时停止登记，保留响应的 `error`、`requestId`、站点和时间。请求号与响应头 `x-request-id` 一致。代理命令行只显示错误正文时，可从 `body.requestId` 取得。需要协助时通过私下渠道提交这些信息。管理员可按请求号查找 `zenodo_edition_denied`。不要公开原稿、凭证或授权材料，不自动更改授权或重发。
+**先核对原连接。** 批次查询 GET 可用个人签名身份读取。登记、撤回、提交和恢复批次的四个 POST 还要求同一主体的一种有效凭据。个人自定义连接使用 `account:read` 委托。已登记的服务也可以在没有委托时转发本人的访问令牌。只有签名身份的目录连接可以读取批次，但不能提交。不要为此切换连接或扩大权限。
+
+首次登记收到 403 时停止登记，保留响应的 `error`、`requestId`、站点和时间。请求号与响应头 `x-request-id` 一致。代理命令行只显示错误正文时，可从 `body.requestId` 取得。需要协助时通过私下渠道提交这些信息。管理员可按请求号查找 `zenodo_edition_denied`。不要公开原稿、凭证或授权材料，不自动更改授权或重发。
 
 | 首次登记返回的错误 | 本人核对项 |
 | --- | --- |
