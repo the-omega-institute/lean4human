@@ -131,7 +131,7 @@ From the `api/` directory run `cargo test --locked`. With local MongoDB and AOF-
 
 ### Local first-offer comparison
 
-From `api/`, use the two loopback settings above with dedicated test services. Avoid crossing UTC midnight so the discovery candidate stays fixed.
+From `api/`, use the two loopback settings above with dedicated test services. Each batch uses one revision and checks its round ID on first delivery and reconnect.
 
 ```sh
 L4H_DISPATCH_LOAD=1 cargo test --release --locked --features dispatch-load auth::tests::dispatch_load::compare -- --ignored --exact --nocapture

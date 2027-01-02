@@ -307,7 +307,7 @@ impl Research {
     }
 }
 
-// verus-boundary 7328fb20e5088cd7fd906cabe8c85d9f9b739ab7cfa1f4022855ceeba96bd29d Project public rows and private revision and ticket counts from MongoDB and bound result sizes with complete_research_page and ledger::proof_limit.
+// verus-boundary febf283cb3618f5d91b10fd5cfa94cf24accaca2d8256bf12f566207732fe16b Project paper rounds and ticket counts from MongoDB and bound result sizes with complete_research_page.
 pub(crate) async fn research_snapshot(
     app: &App,
 ) -> super::Result<(serde_json::Value, Vec<(i64, i32)>)> {
@@ -318,11 +318,6 @@ pub(crate) async fn research_snapshot(
         #[serde(default, rename = "reviewRevision")]
         revision: i64,
         active: i32,
-    }
-    #[derive(serde::Deserialize)]
-    struct Problem {
-        #[serde(rename = "problemId")]
-        id: String,
     }
     let unavailable = super::ApiError(
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -369,27 +364,8 @@ pub(crate) async fn research_snapshot(
         revisions
             .push(json!({"id":id.to_hex(),"status":"changes-requested","confirmed":confirmed}));
     }
-    let mut filter = crate::problems::published_evidence();
-    filter.insert("publicEvidence.status", "unproved");
-    let problems: Vec<_> = app
-        .public_problems
-        .evidence_collection(&app.store)
-        .await
-        .map_err(|_| unavailable)?
-        .clone_with_type::<Problem>()
-        .find(filter)
-        .projection(doc! {"_id":0,"problemId":1})
-        .sort(doc! {"problemId":-1})
-        .collation(crate::problems::catalog_collation())
-        .limit(ledger::proof_limit())
-        .max_time(Duration::from_secs(3))
-        .await?
-        .map_ok(|row| json!({"problemId":row.id,"status":"unproved"}))
-        .try_collect()
-        .await?;
     Ok((
-        json!({"type":"research", "papers":papers,"problems":problems,
-        "revisions":revisions,"discoveryDay":crate::identity::now() / 86_400}),
+        json!({"type":"research", "papers":papers, "revisions":revisions}),
         seats,
     ))
 }
@@ -793,7 +769,7 @@ pub(crate) mod tests {
         };
 
         let feed = Feed::default();
-        let snapshot = json!({"type":"research", "papers":[], "problems":[]});
+        let snapshot = json!({"type":"research", "papers":[], "revisions":[]});
         feed.publish_distinct(&snapshot);
         let mut app =
             crate::Application::new(crate::auth::tests::defaults(), &crate::Settings::new())

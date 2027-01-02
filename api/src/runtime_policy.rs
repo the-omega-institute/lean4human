@@ -316,7 +316,6 @@ pub fn history_complete(warmup: bool, gap: bool, truncated: bool) -> bool {
 }
 
 pub enum ResearchWait {
-    Daily,
     Recent,
     Ineligible,
     NotSubscribed,
@@ -324,24 +323,14 @@ pub enum ResearchWait {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(reason => ensures
-    (reason is Daily) == (choices && only_discovery),
-    (reason is Recent) == (choices && !only_discovery),
+    (reason is Recent) == choices,
     (reason is Ineligible) == (!choices && filtered_review),
     (reason is NotSubscribed) == (!choices && !filtered_review && other_work),
     (reason is Empty) == (!choices && !filtered_review && !other_work),
 ))]
-pub fn research_wait(
-    choices: bool,
-    only_discovery: bool,
-    filtered_review: bool,
-    other_work: bool,
-) -> ResearchWait {
+pub fn research_wait(choices: bool, filtered_review: bool, other_work: bool) -> ResearchWait {
     if choices {
-        if only_discovery {
-            ResearchWait::Daily
-        } else {
-            ResearchWait::Recent
-        }
+        ResearchWait::Recent
     } else if filtered_review {
         ResearchWait::Ineligible
     } else if other_work {
@@ -403,14 +392,23 @@ pub fn research_offer_action(
     }
 }
 
-/// With one free route, at most HISTORY + ROUTES - 1 distinct proofs are blocked.
-#[cfg_attr(verus_keep_ghost, verus_spec(limit => requires
-    history >= 0, routes > 0,
-    ensures limit == history as int + routes as int,
-        limit > history as int + (routes as int - 1), limit > 0,
+/// Subscription names remain valid for recovery even when they have no new offers.
+pub enum PaperSource {
+    Review,
+    Revision,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(source => ensures
+    (source matches Some(PaperSource::Review)) == (review && pending && !revision),
+    (source matches Some(PaperSource::Revision)) == (revision && !review),
+    source.is_none() == (review == revision || (review && !pending)),
 ))]
-pub fn research_proof_limit(history: i32, routes: i32) -> i64 {
-    history as i64 + routes as i64
+pub fn paper_source(review: bool, revision: bool, pending: bool) -> Option<PaperSource> {
+    match (review, revision) {
+        (true, false) if pending => Some(PaperSource::Review),
+        (false, true) => Some(PaperSource::Revision),
+        _ => None,
+    }
 }
 
 /// A session can work alongside other sessions, but the review slot and the
