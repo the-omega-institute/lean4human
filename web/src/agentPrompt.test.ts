@@ -287,6 +287,9 @@ test('consent limits work without changing the research goal or adding delivery 
       for (const byline of [undefined, { name: 'River', orcid: '' }]) {
         const { text } = buildGoalPrompt({ ...task, researchScopes: scopes, byline }, copy)
         const expected = valid && scopes.includes('inventory') ? original : limited
+        const reminder = copy === zh ? '积极参与相互社区审核, 才可保证解题被站点接纳速度。'
+          : 'Take an active part in community peer review to help the site accept solutions promptly.'
+        assert.equal(text.split(reminder).length - 1, valid && scopes.includes('inventory') ? 1 : 0)
         assert.equal(text.split('\n')[0], valid ? expected : [limited, copy.agentPrivate, canonicalSiteUrl(copy.agentAgreementPath)].join(' '))
         const publishing = valid && scopes.includes('github') && !!byline
         const writing = valid && scopes.includes('paper') && (!scopes.includes('github') || publishing)
