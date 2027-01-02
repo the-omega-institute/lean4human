@@ -1585,12 +1585,16 @@ async fn research_presence_rejects_filters_and_distinguishes_missing_redis_from_
 }
 
 async fn prepare_research_fixture(app: &App) {
-    // Keep cold index builds and catalog migrations outside the frame deadline.
+    // Keep cold paper index builds outside the frame deadline.
     crate::papers::collection(app).await.unwrap();
-    app.public_problems
-        .evidence_collection(&app.store)
-        .await
-        .unwrap();
+}
+
+async fn seed_revision(app: &App) -> ObjectId {
+    let id = ObjectId::new();
+    crate::papers::collection(app).await.unwrap().insert_one(doc! {
+        "_id":id, "status":"changes-requested", "sourceSha256":"edition", "decisionSlot":"edition"
+    }).await.unwrap();
+    id
 }
 
 #[tokio::test]
@@ -1628,9 +1632,7 @@ async fn research_snapshot_filters_candidates_and_recovers_current_state() {
         .unwrap();
     prepare_research_fixture(&app).await;
     let mut expected = json!({"type":"research", "papers":[{"id":id.to_hex(), "status":"pending"}],
-        "discoveryDay":crate::identity::now() / 86_400,
-        "revisions":[{"id":latest.to_hex(),"status":"changes-requested","confirmed":0}],
-        "problems":[{"problemId":proof,"status":"unproved"}]});
+        "revisions":[{"id":latest.to_hex(),"status":"changes-requested","confirmed":0}]});
     assert_eq!(research_snapshot(&app).await.unwrap().0, expected);
     papers
         .update_one(doc! {"_id":id}, doc! {"$set":{"status":"adjudicating"}})
@@ -1769,7 +1771,7 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
             Err(WsError::Http(reply)) if reply.status() == StatusCode::UNAUTHORIZED));
         let subscribe = |version: u32, id: &str| {
             json!({
-                "type":"subscribe","version":version,"requestId":"s1","tasks":["discovery"],
+                "type":"subscribe","version":version,"requestId":"s1","tasks":["proof","discovery","revision","review"],
                 "session":id,"family":"undisclosed"
             })
         };
@@ -1785,7 +1787,7 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         assert_eq!(
             frame(&mut client).await,
             json!({
-                "type":"ready","version":2,"requestId":"s1","tasks":["discovery"],"session":session
+                "type":"ready","version":2,"requestId":"s1","tasks":["proof","discovery","revision","review"],"session":session
             })
         );
         let offer = frame(&mut client).await;
@@ -1794,13 +1796,14 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
             assert_eq!(offer, json!({"type":"idle"}));
         } else {
             assert_eq!(offer["type"], "offer");
-            assert_eq!(offer["delivery"]["candidate"]["task"], "discovery");
+            assert_eq!(offer["delivery"]["candidate"]["task"], "revision");
         }
         (client, offer["delivery"].clone())
     }
 
     prepare_research_fixture(a).await;
     prepare_research_fixture(b).await;
+    let revision = seed_revision(a).await;
     let first = MockServer::start(router(a.clone()).await.unwrap()).await;
     let second = MockServer::start(router(b.clone()).await.unwrap()).await;
     let headers = HeaderMap::new();
@@ -1840,12 +1843,14 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     assert_eq!(presence(a).await["online"], 1);
     let (mut other, bob) = open(b, &first, "bob", signed_user("bob"), &session).await;
     assert!(alice["deliveryId"].is_string() && bob["deliveryId"].is_string());
+    assert_eq!(alice["candidate"]["id"], revision.to_hex());
+    assert_eq!(bob["candidate"]["id"], revision.to_hex());
     assert_ne!(alice["deliveryId"], bob["deliveryId"]);
     let sibling_id = uuid::Uuid::new_v4().to_string();
     let (mut sibling, idle) = open(b, &first, "alice", signed_user("alice"), &sibling_id).await;
     assert!(
         idle.is_null(),
-        "discovery is limited to one per account per day"
+        "an account cannot get the same revision twice concurrently"
     );
     let received = json!({
         "type":"received","requestId":"r1","deliveryId":alice["deliveryId"]
@@ -1930,6 +1935,34 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     .await;
     assert_eq!(next["rows"], json!([]));
     assert_eq!(next["online"], 3);
+    for (request, tasks) in [
+        ("proof", json!(["proof"])),
+        ("discovery", json!(["discovery"])),
+        ("both", json!(["proof", "discovery"])),
+    ] {
+        send(
+            &mut sibling,
+            json!({"type":"subscribe","requestId":request,"version":2,
+            "session":sibling_id,"family":"undisclosed","tasks":tasks}),
+        )
+        .await;
+        assert_eq!(
+            frame(&mut sibling).await,
+            json!({"type":"ready","requestId":request,
+            "version":2,"session":sibling_id,"tasks":tasks})
+        );
+        assert_eq!(frame(&mut sibling).await, json!({"type":"idle"}));
+        send(
+            &mut sibling,
+            json!({"type":"next","requestId":format!("next-{request}")}),
+        )
+        .await;
+        assert_eq!(
+            frame(&mut sibling).await,
+            json!({"type":"receipt","action":"next",
+            "requestId":format!("next-{request}"),"delivery":null})
+        );
+    }
     sibling.close(None).await.unwrap();
     let subscribe = |request: &str, task: &str| {
         json!({
@@ -2000,6 +2033,7 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     assert_eq!(frame(&mut active).await["requestId"], "s3");
     assert_eq!(frame(&mut active).await, json!({"type":"idle"}));
     papers.delete_one(doc! {"_id":round}).await.unwrap();
+    papers.delete_one(doc! {"_id":revision}).await.unwrap();
     active.close(None).await.unwrap();
     other.close(None).await.unwrap();
 }
@@ -2085,7 +2119,7 @@ mod dispatch_load {
         http: reqwest::Client,
         endpoints: Arc<Vec<Url>>,
         index: usize,
-        day: u64,
+        revision: ObjectId,
     }
 
     fn http_error(status: u16, body: &[u8]) -> String {
@@ -2159,7 +2193,7 @@ mod dispatch_load {
                 &mut socket,
                 json!({
                     "type":"subscribe","version":2,"session":session,"requestId":request,
-                    "family":"undisclosed","tasks":["discovery"]
+                    "family":"undisclosed","tasks":["revision"]
                 }),
             )
             .await?;
@@ -2167,7 +2201,7 @@ mod dispatch_load {
             let ready_at = Instant::now();
             if ready
                 != json!({"type":"ready","version":2,"session":session,
-                "requestId":request,"tasks":["discovery"]})
+                "requestId":request,"tasks":["revision"]})
             {
                 return Err("unexpected_ready".into());
             }
@@ -2181,8 +2215,8 @@ mod dispatch_load {
             let offered = Instant::now();
             let delivery = &offer["delivery"];
             if offer["type"] != "offer"
-                || delivery["candidate"]["task"] != "discovery"
-                || delivery["candidate"]["id"] != self.day.to_string()
+                || delivery["candidate"]["task"] != "revision"
+                || delivery["candidate"]["id"] != self.revision.to_hex()
             {
                 return Err("unexpected_offer".into());
             }
@@ -2410,7 +2444,6 @@ mod dispatch_load {
         round: usize,
         rate: usize,
         parallelism: usize,
-        day: u64,
         plan: &[Duration],
         cold: bool,
     ) -> bool {
@@ -2444,13 +2477,14 @@ mod dispatch_load {
         );
         // Exercise startup separately. The measured accounts must start
         // with no history and the same candidate on each replica.
+        let revision = seed_revision(&apps[0]).await;
         let warmups = if cold { 0 } else { REPLICAS };
         for index in USERS..USERS + warmups {
             let warm = Participant {
                 http: http.clone(),
                 endpoints: endpoints.clone(),
                 index,
-                day,
+                revision,
             }
             .run(Instant::now(), Duration::ZERO)
             .await;
@@ -2469,7 +2503,7 @@ mod dispatch_load {
                 http: http.clone(),
                 endpoints: endpoints.clone(),
                 index,
-                day,
+                revision,
             };
             clients.spawn(async move {
                 let _permit = permit;
@@ -2497,7 +2531,7 @@ mod dispatch_load {
             json!({
                 "round":round, "target_per_s":rate, "parallelism":parallelism,
                 "replicas":REPLICAS, "limit":LIMIT, "peak":peak, "cold":cold,
-                "seed":SEED, "day":day, "timeout_s":TIMEOUT.as_secs(),
+                "seed":SEED, "revision":revision.to_hex(), "timeout_s":TIMEOUT.as_secs(),
                 "client":client, "server":server, "valid":valid
             })
         );
@@ -2539,7 +2573,6 @@ mod dispatch_load {
         };
         assert!(std::env::var_os("L4H_DISPATCH_TEST_PEER").is_none());
         LazyLock::force(&SIGNER);
-        let day = now() / 86_400;
         let mut invalid = 0;
         for round in 1..=3 {
             for (index, rate) in [100, 200, 300, 400, 450, 500, 600].into_iter().enumerate() {
@@ -2550,7 +2583,7 @@ mod dispatch_load {
                     [8, 1]
                 };
                 for parallelism in order {
-                    if !sample(round, rate, parallelism, day, &plan, cold).await {
+                    if !sample(round, rate, parallelism, &plan, cold).await {
                         invalid += 1;
                     }
                 }
@@ -6615,7 +6648,8 @@ async fn check_admin_dispatch(
     assert_eq!(summary["reviewActor"]["state"], "unassigned");
     assert_eq!(summary["deliveries"]["review"]["accepted"], 0);
     assert_eq!(summary["review"]["activeTasks"], 0);
-    assert_eq!(summary["candidates"]["discovery"], 1);
+    assert_eq!(summary["candidates"]["discovery"], 0);
+    assert_eq!(summary["candidates"]["proof"], 0);
     assert!(summary["subscriptions"].is_null());
     assert!(summary["presence"].is_null());
     assert!(summary["subscribers"].is_null());

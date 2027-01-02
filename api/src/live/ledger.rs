@@ -21,9 +21,10 @@ const REVISION_HISTORY: i32 = 4096;
 const RECEIPTS: i32 = HISTORY * 3;
 const MAX_ROUTES: i32 = 64;
 
-// verus-boundary 4c2a5c938508285787d36616ea19ab0f25ca1bd8b29b1dc347245058dca59958 Pass both account bounds to the verified research_proof_limit for the shared MongoDB query.
+// Preserve the pre-cutover stress fixture size for ledger and takeover tests.
+#[cfg(test)]
 pub(super) fn proof_limit() -> i64 {
-    runtime_policy::research_proof_limit(HISTORY, MAX_ROUTES)
+    i64::from(HISTORY + MAX_ROUTES)
 }
 const RETRIES: usize = 8;
 

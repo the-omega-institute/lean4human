@@ -2822,8 +2822,9 @@ async fn private_tree_same_batch_race_recovers_the_original_receipt_after_restar
 }
 
 pub(crate) fn agent(name: &str) -> HeaderMap {
+    let issued = now();
     let claims = json!({"iss":"https://issuer.test","aud":"portal","sub":name,"nyx_service_id":"service",
-        "iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()});
+        "iat":issued,"exp":issued+60,"jti":ObjectId::new().to_hex()});
     let mut h = HeaderMap::new();
     h.insert("x-nyxid-identity-token", signed(&claims).parse().unwrap());
     h
@@ -2896,6 +2897,7 @@ async fn fifty_watchers_start_without_retry() {
     crate::test_http::public_stats::enable_redis(&mut env);
     let (app, _keys) = fixture_on(env).await;
     prepare_research_fixture(&app).await;
+    let revision = seed_revision(&app).await;
     // A new router per request would give each watcher its own admission limit.
     let server = MockServer::start(router(app.clone()).await.unwrap()).await;
     let http = reqwest::Client::builder()
@@ -2945,7 +2947,7 @@ async fn fifty_watchers_start_without_retry() {
     let start = Instant::now();
     let deliveries = join_all(sockets.into_iter().map(|(mut socket, session)| async move {
         let subscribe = json!({"type":"subscribe","version":2,"requestId":"s1",
-            "session":session,"family":"undisclosed","tasks":["discovery"]});
+            "session":session,"family":"undisclosed","tasks":["discovery","proof","revision"]});
         socket
             .send(Message::text(subscribe.to_string()))
             .await
@@ -2955,7 +2957,8 @@ async fn fifty_watchers_start_without_retry() {
         assert_eq!(ready["session"], session);
         let offer = frame(&mut socket).await;
         assert_eq!(offer["type"], "offer");
-        assert_eq!(offer["delivery"]["candidate"]["task"], "discovery");
+        assert_eq!(offer["delivery"]["candidate"]["task"], "revision");
+        assert_eq!(offer["delivery"]["candidate"]["id"], revision.to_hex());
         let id = offer["delivery"]["deliveryId"].as_str().unwrap().to_owned();
         (socket, id)
     }))
