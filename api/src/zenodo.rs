@@ -352,10 +352,14 @@ async fn participant(app: &App, h: &HeaderMap) -> Result<String> {
 }
 
 /// Register the solver's joint edition under the standing Agent byline policy.
+///
+/// Reading batches with a signed identity alone does not establish eligibility.
+/// Use a live account:read delegation for that person. A registered service
+/// may instead forward their access token when delegation is absent.
 #[utoipa::path(post,path="/api/v1/account/zenodo-editions",operation_id="approveZenodoEdition",
-    security(("NyxIDProxy"=[])), request_body=Approval,
+    security(("NyxIDProxy"=[], "NyxIDDelegation"=[]), ("NyxIDProxy"=[], "NyxIDForwardedBearer"=[])), request_body=Approval,
     responses((status=200,description="Private immutable edition digest"),(status=403,description="No edition created. Keep requestId for support. Check error for zenodo_participant_required, zenodo_evidence_required, zenodo_publication_permission_required, zenodo_deposit_permission_required, zenodo_byline_required or zenodo_mandate_required. Do not retry or change grants automatically."),(status=409,description="Withdrawn or changed"),(status=503,description="Platform uploader unavailable")))]
-// verus-boundary 03514b4e60620668d3783bd03d04433728405abe18ae8f5cc56e833a75585a95 Authenticate the solver and disclosure, correlate denials with the HTTP request ID and register verified releases.
+// verus-boundary 771c271d317a9196fae4f58b240ab68945212af9bebdb1463a1ba00927b35a90 Authenticate the solver and disclosure, correlate denials with the HTTP request ID and register verified releases.
 pub(crate) async fn approve(
     State(app): State<App>,
     h: HeaderMap,
@@ -461,9 +465,9 @@ async fn save_edition(
 
 /// Stop future writes. Existing publication evidence remains intact.
 #[utoipa::path(post,path="/api/v1/account/zenodo-editions/withdraw",operation_id="withdrawZenodoEdition",
-    security(("NyxIDProxy"=[])), request_body=Edition,
+    security(("NyxIDProxy"=[], "NyxIDDelegation"=[]), ("NyxIDProxy"=[], "NyxIDForwardedBearer"=[])), request_body=Edition,
     responses((status=200,description="Withdrawal recorded"),(status=404,description="No matching approval")))]
-// verus-boundary 1d4c198f10b83642d3afcf3444037e756d28fc9366a5907eb49f20347d45dae9 Persist an irrevocable stop for this version when the recorded owner or representative withdraws.
+// verus-boundary 2455a03447b950c2f3777e79d5980364d80f16c495c569fcf54be5756c8bf29c Persist an irrevocable stop for this version when the recorded owner or representative withdraws.
 pub(crate) async fn withdraw(
     State(app): State<App>,
     h: HeaderMap,
@@ -499,9 +503,9 @@ async fn receipt(app: &App, id: &str, account: &str) -> Result<(Receipt, bool)> 
 
 /// Hand off one ordered submission. Idempotent repeats return the original handle.
 #[utoipa::path(post,path="/api/v1/account/zenodo-submissions",operation_id="submitZenodoEditions",
-    security(("NyxIDProxy"=[])), request_body=Editions,
+    security(("NyxIDProxy"=[], "NyxIDDelegation"=[]), ("NyxIDProxy"=[], "NyxIDForwardedBearer"=[])), request_body=Editions,
     responses((status=200,description="Original batch handle, not a publication receipt"),(status=409,description="Invalid submission scope")))]
-// verus-boundary c124fcd26d1561bc0642091c4c19805cc1c38e9ee64a76acb8850986a525cd5a Authenticate the submitting account and store the ordered set exactly once, then wake the local background consumer.
+// verus-boundary d3d0fb3f14e8a1d118014b82bf8dc256f38ed3b2ef7a53e804076fefcca8f788 Authenticate the submitting account and store the ordered set exactly once, then wake the local background consumer.
 pub(crate) async fn submit(
     State(app): State<App>,
     h: HeaderMap,
@@ -620,9 +624,9 @@ async fn accept(app: &App, account: String, editions: Vec<String>) -> Result<Str
 
 /// Resume the same submission without changing the edition list.
 #[utoipa::path(post,path="/api/v1/account/zenodo-submissions/resume",operation_id="resumeZenodoSubmission",
-    security(("NyxIDProxy"=[])),request_body=Batch,
+    security(("NyxIDProxy"=[], "NyxIDDelegation"=[]), ("NyxIDProxy"=[], "NyxIDForwardedBearer"=[])), request_body=Batch,
     responses((status=202,description="Reconciliation requested for original batch"),(status=404,description="No matching submission")))]
-// verus-boundary 87969ca5fed100bcd9074922ef768ce931fb2db5a3ade312b2a1613db13feb63 Queue only the caller's existing incomplete submission, never accept another manifest on recovery.
+// verus-boundary 7dcc5ae3fd5ac99205207af94514b8080efa28669d5ec35c4e5df2cac29cdf95 Queue only the caller's existing incomplete submission, never accept another manifest on recovery.
 pub(crate) async fn resume(
     State(app): State<App>,
     h: HeaderMap,
