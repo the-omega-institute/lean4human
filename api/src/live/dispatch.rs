@@ -914,7 +914,8 @@ mod tests {
                 .unwrap();
             }
         };
-        let [previous, pending, disputed, recent] = std::array::from_fn(|_| ObjectId::new());
+        let [previous, pending, disputed, recent, newest] =
+            [1, 2, 3, 4, 5].map(|n| ObjectId::from_bytes([n; 12]));
         rounds.insert_one(paper(previous, "pending")).await.unwrap();
         let first = next().await;
         rounds
@@ -930,7 +931,7 @@ mod tests {
         let second = next().await;
         finish(&second, pending).await;
         rounds
-            .insert_one(paper(ObjectId::new(), "adjudicating"))
+            .insert_one(paper(newest, "adjudicating"))
             .await
             .unwrap();
         assert_eq!(next().await.candidate.id, disputed.to_hex());
@@ -953,7 +954,8 @@ mod tests {
         let (env, db) = mongo_fixture().await;
         let app = crate::Application::new(defaults(), &env).await.unwrap();
         let rounds = db.collection::<mongodb::bson::Document>("papers");
-        let ids: Vec<_> = (0..1000).map(|_| ObjectId::new()).collect();
+        let mut ids: Vec<_> = (0..1000).map(|_| ObjectId::new()).collect();
+        ids.sort_unstable();
         let expected: Vec<_> = ids.iter().map(|id| id.to_hex()).collect();
         rounds
             .insert_many(ids.iter().enumerate().rev().map(|(i, id)| {
