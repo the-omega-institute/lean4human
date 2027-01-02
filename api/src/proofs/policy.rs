@@ -1934,6 +1934,100 @@ pub fn portal_checker(next: Checker) -> bool {
     matches!(next, Checker::SolutionPaper)
 }
 
+/// The approved maintenance is confined to these original production admissions.
+/// The corresponding receipt must remain readable after the template advances.
+#[derive(Clone, Copy)]
+pub(crate) struct AdmissionUpgrade {
+    pub problem: &'static str,
+    pub admission: &'static str,
+    pub digest: &'static str,
+    pub checker: &'static str,
+    pub tree: &'static str,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+#[allow(clippy::redundant_static_lifetimes)] // Verus checks constant references as function results.
+pub const ADMISSION_TEMPLATE: &'static str = "6baede7d90a756da078ecd87e94268e6f81c8d37";
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const ADMISSION_A10C: AdmissionUpgrade = AdmissionUpgrade {
+    problem: "L4H-20261211-180308-A10C-RosenzweigStanfillFirstResidueSummandNonvanishing",
+    admission: "f2fcd753eff20ffdf4169b01c6179861bc2ea0a7",
+    digest: "8b3765181ecca41cba749297dc3fea020f85646d30a98513751d5f126f456e98",
+    checker: "d1b183641e0034958572fd9d11ea0f424bd7d938",
+    tree: "b4c1c9573275daf157d571c48480b96771a00810",
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const ADMISSION_9046: AdmissionUpgrade = AdmissionUpgrade {
+    problem: "L4H-20261215-085156-9046-PrimeDegreeMinimumVertexConnectivityAtMostTwoEdgeOrbits",
+    admission: "7e25ad4fd9c3c06122a887bd01e491781121572a",
+    digest: "5b68d7ea42ae0e0bcbec66103568ad9436c3cfdbf90812fe74b55e912f57bb4d",
+    checker: "4b61356bc65d05ed90cee2f342db5cae1e8c2381",
+    tree: "daa2f1d387ba85df3569f6babaf64e1e78695e8d",
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+const ADMISSION_2C59: AdmissionUpgrade = AdmissionUpgrade {
+    problem: "L4H-20261211-211902-2C59-HalfSuccessForLocallyDiagonalOrthogonallyInvariantBases",
+    admission: "26950954b092bf6e68305c2bd6083434d66f1f23",
+    digest: "c8174a4df5c728b2e7edc8f7bc51ed799d75b50b90ec2478eb3fad44f662e759",
+    checker: "d1b183641e0034958572fd9d11ea0f424bd7d938",
+    tree: "244c70ecf0e79c7e0b85dd141d62f46f335c7c16",
+};
+
+#[cfg_attr(verus_keep_ghost, verus_spec(pin => ensures
+    pin == if repository == 1493015559 { Some(ADMISSION_A10C) }
+           else if repository == 1497509728 { Some(ADMISSION_9046) }
+           else if repository == 1493195542 { Some(ADMISSION_2C59) }
+           else { None },
+))]
+pub(crate) fn admission_upgrade(repository: u64) -> Option<AdmissionUpgrade> {
+    match repository {
+        1493015559 => Some(ADMISSION_A10C),
+        1497509728 => Some(ADMISSION_9046),
+        1493195542 => Some(ADMISSION_2C59),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (production && problem.spec_bytes() == pin.problem.spec_bytes()
+        && target.spec_bytes() == "proposition".spec_bytes()
+        && digest.spec_bytes() == pin.digest.spec_bytes()
+        && admission.spec_bytes() == pin.admission.spec_bytes()
+        && revision.spec_bytes() == ADMISSION_TEMPLATE.spec_bytes()),
+))]
+pub(crate) fn matches_admission(
+    pin: AdmissionUpgrade,
+    production: bool,
+    problem: &str,
+    target: &str,
+    digest: &str,
+    admission: &str,
+    revision: &str,
+) -> bool {
+    production
+        && same_text(problem, pin.problem)
+        && same_text(target, "proposition")
+        && same_text(digest, pin.digest)
+        && same_text(admission, pin.admission)
+        && same_text(revision, ADMISSION_TEMPLATE)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (app && first && bound && installed && next == Checker::SolutionPaper),
+))]
+pub(crate) fn admission_history(
+    app: bool,
+    first: bool,
+    bound: bool,
+    installed: bool,
+    next: Checker,
+) -> bool {
+    app && first && bound && installed && matches!(next, Checker::SolutionPaper)
+}
+
 /// The portal can install the solution-and-paper checker on a registered topic,
 /// including an engineering refresh which leaves that checker unchanged.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures

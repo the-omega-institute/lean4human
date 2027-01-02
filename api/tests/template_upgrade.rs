@@ -79,6 +79,64 @@ struct Provider {
 }
 
 async fn fixture() -> (App, App, Arc<Mutex<Provider>>, MockServer) {
+    fixture_for(None).await
+}
+
+const ROLLOUT: &str = "6baede7d90a756da078ecd87e94268e6f81c8d37";
+
+#[derive(Clone, Copy)]
+struct Unsolved {
+    name: &'static str,
+    repo: u64,
+    base: &'static str,
+    digest: &'static str,
+    checker: &'static str,
+    tree: &'static str,
+}
+
+const UNSOLVED: [Unsolved; 3] = [
+    Unsolved {
+        name: "L4H-20261211-180308-A10C-RosenzweigStanfillFirstResidueSummandNonvanishing",
+        repo: 1493015559,
+        base: "f2fcd753eff20ffdf4169b01c6179861bc2ea0a7",
+        digest: "8b3765181ecca41cba749297dc3fea020f85646d30a98513751d5f126f456e98",
+        checker: "d1b183641e0034958572fd9d11ea0f424bd7d938",
+        tree: "b4c1c9573275daf157d571c48480b96771a00810",
+    },
+    Unsolved {
+        name: "L4H-20261215-085156-9046-PrimeDegreeMinimumVertexConnectivityAtMostTwoEdgeOrbits",
+        repo: 1497509728,
+        base: "7e25ad4fd9c3c06122a887bd01e491781121572a",
+        digest: "5b68d7ea42ae0e0bcbec66103568ad9436c3cfdbf90812fe74b55e912f57bb4d",
+        checker: "4b61356bc65d05ed90cee2f342db5cae1e8c2381",
+        tree: "daa2f1d387ba85df3569f6babaf64e1e78695e8d",
+    },
+    Unsolved {
+        name: "L4H-20261211-211902-2C59-HalfSuccessForLocallyDiagonalOrthogonallyInvariantBases",
+        repo: 1493195542,
+        base: "26950954b092bf6e68305c2bd6083434d66f1f23",
+        digest: "c8174a4df5c728b2e7edc8f7bc51ed799d75b50b90ec2478eb3fad44f662e759",
+        checker: "d1b183641e0034958572fd9d11ea0f424bd7d938",
+        tree: "244c70ecf0e79c7e0b85dd141d62f46f335c7c16",
+    },
+];
+
+async fn fixture_for(early: Option<Unsolved>) -> (App, App, Arc<Mutex<Provider>>, MockServer) {
+    let (topic, repo, admission, base, revision, target, checker, next_tree) = match early {
+        Some(t) => (
+            t.name, t.repo, t.base, t.base, ROLLOUT, t.digest, t.checker, t.tree,
+        ),
+        None => (
+            TOPIC,
+            42,
+            ADMISSION,
+            BASE,
+            REV,
+            "frozen",
+            SIX_HOUR_PROOF_CHECKER,
+            NEXT,
+        ),
+    };
     let (mut env, db) = mongo_fixture().await;
     env.extend(provisioning::tests::settings());
     for (key, value) in [
@@ -90,11 +148,11 @@ async fn fixture() -> (App, App, Arc<Mutex<Provider>>, MockServer) {
     ] {
         env.insert(key.into(), value.into());
     }
-    let slug = format!("lean4human/{TOPIC}");
+    let slug = format!("lean4human/{topic}");
     db.collection::<Document>("proofProblems").insert_one(doc!{
-        "problemId":TOPIC,"stage":"ready",
-        "repository":{"id":"42","installationId":"20","url":format!("https://github.com/{slug}")},
-        "target":{"baselineSha":ADMISSION,"id":"proposition","digest":"frozen"}
+        "problemId":topic,"stage":"ready",
+        "repository":{"id":repo.to_string(),"installationId":"20","url":format!("https://github.com/{slug}")},
+        "target":{"baselineSha":admission,"id":"proposition","digest":target}
     }).await.unwrap();
     db.collection::<Document>("githubIdentities")
         .insert_one(doc! {
@@ -102,15 +160,17 @@ async fn fixture() -> (App, App, Arc<Mutex<Provider>>, MockServer) {
         })
         .await
         .unwrap();
-    let mut record = proof_binding("20", "42", "proposition", "frozen", ADMISSION);
-    record.extend(doc! {"problemId":TOPIC, "verifiedReceipt":{"citation":{
-        "verdict":"proved","proofSha":PROOF,"pullRequestNumber":"1","author":{"githubId":"17"},
-        "receiptEvidence":{"workflowKind":TOPIC_SOURCE,"workflowRevision":ADMISSION}
-    }}});
-    db.collection::<Document>("proofWorkflowAttempts")
-        .insert_one(record)
-        .await
-        .unwrap();
+    if early.is_none() {
+        let mut record = proof_binding("20", &repo.to_string(), "proposition", target, admission);
+        record.extend(doc! {"problemId":topic, "verifiedReceipt":{"citation":{
+            "verdict":"proved","proofSha":PROOF,"pullRequestNumber":"1","author":{"githubId":"17"},
+            "receiptEvidence":{"workflowKind":TOPIC_SOURCE,"workflowRevision":admission}
+        }}});
+        db.collection::<Document>("proofWorkflowAttempts")
+            .insert_one(record)
+            .await
+            .unwrap();
+    }
     let store = Arc::new(Mutex::new(Provider::default()));
     let provider = store.clone();
     let routes=Router::new()
@@ -125,11 +185,12 @@ async fn fixture() -> (App, App, Arc<Mutex<Provider>>, MockServer) {
                 let p=path.strip_prefix(&format!("/repos/{slug}")).unwrap_or(path);
                 let input:Value=serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let mut official:Value=serde_json::from_str::<Value>(include_str!("fixtures/mathesis/template-contract.json")).unwrap()["registry"].take();
+                official["harness_revision"]=json!(crate::provisioning::SOLUTION_PAPER_CHECKER);
                 let mut registry=official.clone();
                 registry["repository"]=json!(slug);
-                registry["targets"]=json!({"proposition":{"target_digest":"frozen","state":"ready"}});
+                registry["targets"]=json!({"proposition":{"target_digest":target,"state":"ready"}});
                 let installed=serde_json::to_string_pretty(&registry).unwrap()+"\n";
-                if !state.current {registry["harness_revision"]=json!(SIX_HOUR_PROOF_CHECKER);}
+                if !state.current {registry["harness_revision"]=json!(checker);}
                 let original=registry.to_string();
                 let source=official.take().to_string();
                 let files=[
@@ -145,33 +206,50 @@ async fn fixture() -> (App, App, Arc<Mutex<Provider>>, MockServer) {
                     }).collect::<Vec<_>>();
                     json!({"sha":root,"truncated":false,"tree":entries})
                 };
-                let branch=transfer::portal_branch(REV,BASE);
+                let branch=transfer::portal_branch(revision,base);
                 if method==Method::GET {state.reads+=1;}
                 else if p.starts_with("/git/") || p=="/pulls" {state.writes.push(p.into());}
                 let created=|value| (StatusCode::CREATED,Json(value)).into_response();
                 let value=match (method.as_str(),p) {
                     ("POST","/app/installations/20/access_tokens")=>{
-                        assert_eq!(input["repository_ids"],json!([42]));
+                        assert_eq!(input["repository_ids"],json!([repo]));
                         return created(json!({"token":"fixture"}))
                     }
-                    ("GET","")=>json!({"id":42,"full_name":slug,"default_branch":"main","private":false}),
-                    ("GET","/branches/main")=>json!({"name":"main","protected":true,"commit":{"sha":if state.unsolved {ADMISSION} else if state.moved {LAND}else{BASE}}}),
-                    ("GET",v) if v==format!("/compare/{ADMISSION}...{BASE}") || v==format!("/compare/{ADMISSION}...{LAND}")=>{
-                        let mut commits=vec![json!({"sha":BASE,"parents":[{"sha":ADMISSION},{"sha":PROOF}]})];
-                        if v.ends_with(LAND) {commits.push(json!({"sha":LAND,"parents":[{"sha":BASE},{"sha":HEAD}]}));}
-                        json!({"merge_base_commit":{"sha":ADMISSION},"total_commits":commits.len(),"commits":commits})
-                    }
-                    ("GET",v) if v==format!("/commits/{BASE}/pulls")=>json!([{
-                        "id":75,"number":1,"base":{"repo":{"id":42},"ref":"main","sha":ADMISSION},
-                        "user":{"id":17},"merged_at":"2026-12-26T22:00:00Z","merge_commit_sha":BASE
+                    ("GET","")=>json!({"id":repo,"full_name":slug,"default_branch":"main","private":false}),
+                    ("GET","/branches/main")=>json!({"name":"main","protected":true,"commit":{"sha":if state.unsolved {admission} else if state.moved {LAND}else{base}}}),
+                    ("GET",v) if early.is_some() && v==format!("/compare/{NEXT}...{base}")=>json!({
+                        "merge_base_commit":{"sha":NEXT},"total_commits":0,"commits":[]
+                    }),
+                    ("GET",v) if early.is_some() && v==format!("/compare/{admission}...{ROOT}")=>json!({
+                        "merge_base_commit":{"sha":admission},"total_commits":2,
+                        "commits":[{"sha":LAND,"parents":[{"sha":admission},{"sha":HEAD}]},
+                                   {"sha":ROOT,"parents":[{"sha":LAND},{"sha":PROOF}]}]
+                    }),
+                    ("GET",v) if early.is_some() && v==format!("/commits/{ROOT}/pulls")=>json!([{
+                        "id":82,"number":3,"base":{"repo":{"id":repo},"ref":"main","sha":LAND},
+                        "user":{"id":29},"merged_at":"2027-01-03T10:00:00Z","merge_commit_sha":ROOT
                     }]),
-                    ("GET","/collaborators/author/permission")=>json!({"user":{"id":18},"permission":if state.writer {"write"} else {"read"}}),
+                    ("GET",v) if early.is_some() && v==format!("/compare/{admission}...{LAND}")=>json!({
+                        "merge_base_commit":{"sha":admission},"total_commits":1,
+                        "commits":[{"sha":LAND,"parents":[{"sha":admission},{"sha":HEAD}]}]
+                    }),
+                    ("GET",v) if early.is_some() && v==format!("/commits/{LAND}/pulls")=>json!(state.pulls),
+                    ("GET",v) if v==format!("/compare/{admission}...{base}") || v==format!("/compare/{admission}...{LAND}")=>{
+                        let mut commits=vec![json!({"sha":base,"parents":[{"sha":admission},{"sha":PROOF}]})];
+                        if v.ends_with(LAND) {commits.push(json!({"sha":LAND,"parents":[{"sha":base},{"sha":HEAD}]}));}
+                        json!({"merge_base_commit":{"sha":admission},"total_commits":commits.len(),"commits":commits})
+                    }
+                    ("GET",v) if v==format!("/commits/{base}/pulls")=>json!([{
+                        "id":75,"number":1,"base":{"repo":{"id":repo},"ref":"main","sha":admission},
+                        "user":{"id":17},"merged_at":"2026-12-26T22:00:00Z","merge_commit_sha":base
+                    }]),
+                    ("GET","/collaborators/author/permission")=>json!({"user":{"id":if early.is_some() {17} else {18}},"permission":if state.writer {"write"} else {"read"}}),
                     ("GET","/repos/the-omega-institute/lean4human-prover-template")=>json!({"id":1479728351,"full_name":SOURCE,"default_branch":"main","private":false,"is_template":true,"owner":{"id":1,"login":"the-omega-institute"}}),
-                    ("GET","/repositories/1479728351/commits/refs%2Fheads%2Fmain")=>json!({"sha":if state.advanced {NEXT} else {REV},"parents":[],"commit":{"tree":{"sha":OFFICIAL}}}),
-                    ("GET",v) if v==format!("/git/commits/{BASE}")=>json!({"sha":BASE,"tree":{"sha":ROOT}}),
+                    ("GET","/repositories/1479728351/commits/refs%2Fheads%2Fmain")=>json!({"sha":if state.advanced {NEXT} else {revision},"parents":[],"commit":{"tree":{"sha":OFFICIAL}}}),
+                    ("GET",v) if v==format!("/git/commits/{base}")=>json!({"sha":base,"tree":{"sha":ROOT}}),
                     ("GET",v) if v==format!("/repositories/1479728351/git/trees/{OFFICIAL}")=>tree(OFFICIAL,&source),
                     ("GET",v) if v==format!("/git/trees/{ROOT}")=>tree(ROOT,&original),
-                    ("GET",v) if v==format!("/git/trees/{NEXT}")=>tree(NEXT,&installed),
+                    ("GET",v) if v==format!("/git/trees/{next_tree}")=>tree(next_tree,&installed),
                     ("GET","/contents/lean/targets.json")=>return original.into_response(),
                     ("POST","/graphql")=>{
                         let mut repo=json!({"fullDatabaseId":"1479728351"});
@@ -185,9 +263,9 @@ async fn fixture() -> (App, App, Arc<Mutex<Provider>>, MockServer) {
                         if state.fail_tree {return StatusCode::SERVICE_UNAVAILABLE.into_response()}
                         assert_eq!(input["base_tree"],ROOT);
                         assert_eq!(input["tree"][0]["content"],installed);
-                        return created(json!({"sha":NEXT}))
+                        return created(json!({"sha":next_tree}))
                     }
-                    ("POST","/git/commits")=>return created(json!({"sha":HEAD,"tree":{"sha":NEXT},"parents":[{"sha":BASE}]})),
+                    ("POST","/git/commits")=>return created(json!({"sha":HEAD,"tree":{"sha":next_tree},"parents":[{"sha":base}]})),
                     ("POST","/git/refs")=>{
                         assert_eq!(input,json!({"ref":format!("refs/heads/{branch}"),"sha":HEAD}));
                         return StatusCode::BAD_GATEWAY.into_response()
@@ -203,8 +281,8 @@ async fn fixture() -> (App, App, Arc<Mutex<Provider>>, MockServer) {
                         assert_eq!(input["head"],branch);
                         state.pulls.push(json!({"id":81,"number":2,"state":"open",
                             "user":{"login":"lean4human[bot]","id":363727369,"type":"Bot"},
-                            "base":{"repo":{"id":42},"ref":"main","sha":BASE},
-                            "head":{"repo":{"id":42},"ref":branch,"sha":HEAD}}));
+                            "base":{"repo":{"id":repo},"ref":"main","sha":base},
+                            "head":{"repo":{"id":repo},"ref":branch,"sha":HEAD}}));
                         return StatusCode::BAD_GATEWAY.into_response()
                     }
                     _=>panic!("unexpected {method} {path}"),
@@ -229,7 +307,11 @@ async fn fixture() -> (App, App, Arc<Mutex<Provider>>, MockServer) {
 }
 
 async fn read(app: &App, expected: StatusCode) -> Value {
-    let mut request = Request::get(ENDPOINT.replace("{problemId}", TOPIC))
+    read_topic(app, TOPIC, expected).await
+}
+
+async fn read_topic(app: &App, name: &str, expected: StatusCode) -> Value {
+    let mut request = Request::get(ENDPOINT.replace("{problemId}", name))
         .body(Body::empty())
         .unwrap();
     request.headers_mut().extend(signed());
@@ -720,4 +802,195 @@ async fn template_upgrade_missing_pr_after_timeout_does_not_resend() {
     assert_eq!(read(&b, StatusCode::OK).await["pullRequestNumber"], 2);
     assert_eq!(state.lock().unwrap().writes.len(), 4);
     a.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn template_upgrade_before_first_solution_is_one_time_and_non_scoring() {
+    for t in UNSOLVED {
+        let (a, b, provider, _server) = fixture_for(Some(t)).await;
+        let url = ENDPOINT.replace("{problemId}", t.name);
+        let get = |expected| read_topic(&a, t.name, expected);
+        let post = || call(&b, Method::POST, &url, signed(), json!({}));
+        let problems = a.store.durable_collection("proofProblems");
+        get(StatusCode::FORBIDDEN).await;
+        provider.lock().unwrap().writer = true;
+        provider.lock().unwrap().advanced = true;
+        assert_eq!(post().await.0, StatusCode::CONFLICT);
+        provider.lock().unwrap().advanced = false;
+        for (path, bad, good) in [
+            ("target.digest", "wrong", t.digest),
+            ("target.baselineSha", NEXT, t.base),
+            ("target.id", "other", "proposition"),
+        ] {
+            problems
+                .update_one(doc! {}, doc! {"$set":{path:bad}})
+                .await
+                .unwrap();
+            assert!(!post().await.0.is_success(), "{path}");
+            problems
+                .update_one(doc! {}, doc! {"$set":{path:good}})
+                .await
+                .unwrap();
+        }
+        problems
+            .update_one(
+                doc! {},
+                doc! {"$set":{"acceptedSolution":{"mergeSha":PROOF}}},
+            )
+            .await
+            .unwrap();
+        assert_eq!(post().await.0, StatusCode::CONFLICT);
+        problems
+            .update_one(doc! {}, doc! {"$unset":{"acceptedSolution":""}})
+            .await
+            .unwrap();
+        assert!(provider.lock().unwrap().writes.is_empty());
+        assert_eq!(
+            a.store
+                .durable_collection(REQUESTS)
+                .count_documents(doc! {})
+                .await
+                .unwrap(),
+            0
+        );
+        let available = get(StatusCode::OK).await;
+        assert_eq!(
+            available,
+            json!({"problemId":t.name,"baseSha":t.base,"templateSha":ROLLOUT,"status":"available"})
+        );
+        let start = std::time::Instant::now();
+        let results = futures_util::future::join_all((0..8).map(|i| {
+            call(
+                if i % 2 == 0 { &a } else { &b },
+                Method::POST,
+                &url,
+                signed(),
+                json!({}),
+            )
+        }))
+        .await;
+        eprintln!("{} eight concurrent upgrades {:?}", t.repo, start.elapsed());
+        for (code, _, result) in results {
+            assert_eq!(code, StatusCode::ACCEPTED, "{result}");
+        }
+        assert_eq!(
+            provider.lock().unwrap().writes,
+            ["/git/trees", "/git/commits", "/git/refs", "/pulls"]
+        );
+        let topic = Topic::load(&a, t.name).await.unwrap();
+        let r = &topic.registration;
+        let attempt = Attempt {
+            registration: r,
+            slug: &topic.slug,
+            repository: t.repo,
+            run: 4,
+            attempt: 1,
+        };
+        let canonical: CanonicalPull =
+            serde_json::from_value(provider.lock().unwrap().pulls[0].clone()).unwrap();
+        let branch = transfer::portal_branch(ROLLOUT, t.base);
+        let citation = doc! {
+            "verdict":POLICY_UPGRADE,"officialTemplateRevision":ROLLOUT,"proofSha":HEAD,
+            "author":{"githubId":"363727369"},"pullRequestNumber":"2",
+            "topicProof":{"headBranch":&branch,"headRepository":t.repo.to_string(),"baseSha":t.base,"authorId":"363727369","pullId":"81"},
+            "receiptEvidence":{"workflowKind":TOPIC_SOURCE,"workflowRevision":t.base,"bookTemplateRevision":ROLLOUT,
+                "checkerRevision":t.checker,"nextCheckerRevision":crate::provisioning::SOLUTION_PAPER_CHECKER}
+        };
+        let head = json!({"tree":{"sha":t.tree},"parents":[{"sha":t.base}]});
+        assert_eq!(
+            check_portal_commit(&canonical, &head, t.base, t.repo),
+            Ok(())
+        );
+        let wrong = json!({"tree":{"sha":NEXT},"parents":[{"sha":t.base}]});
+        assert_eq!(
+            check_portal_commit(&canonical, &wrong, t.base, t.repo),
+            Err(INVALID_UPGRADE)
+        );
+        let evidence = attempt.merge_evidence(&citation).unwrap();
+        let check = || attempt.check_proof_author(&a, &topic.access, &evidence, true, &canonical);
+        assert_eq!(check().await, Ok(()));
+        provider.lock().unwrap().writer = false;
+        assert_eq!(check().await, Err("proof_author_or_write_access_required"));
+        provider.lock().unwrap().writer = true;
+        provider.lock().unwrap().advanced = true;
+        assert_eq!(check().await, Err("official_template_revision_changed"));
+        {
+            let mut s = provider.lock().unwrap();
+            s.moved = true;
+            s.pulls[0]["state"] = json!("closed");
+            s.pulls[0]["merged_at"] = json!("2027-01-02T10:00:00Z");
+            s.pulls[0]["merge_commit_sha"] = json!(LAND);
+        }
+        let inbox = a.store.proof_attempts().await.unwrap();
+        let mut row = r.proof_filter();
+        row.extend(doc!{"problemId":t.name,"verifiedReceipt":{"citation":citation},"mergeStatus":"success","mergeCommitSha":LAND});
+        inbox.insert_one(row).await.unwrap();
+        let merged = get(StatusCode::OK).await;
+        assert_eq!(merged["status"], "merged", "{merged}");
+        assert_eq!(merged["mergeCommitSha"], LAND);
+        assert_eq!(post().await.2, merged);
+        assert_eq!(provider.lock().unwrap().writes.len(), 4);
+        assert_eq!(
+            r.repository_owner(&topic.access, &topic.slug, inbox, LAND, false)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(!problems
+            .find_one(doc! {})
+            .await
+            .unwrap()
+            .unwrap()
+            .contains_key("acceptedSolution"));
+        provider.lock().unwrap().writer = false;
+        get(StatusCode::FORBIDDEN).await;
+
+        // The next accepted proof, not the maintenance bot, owns the first solution.
+        let mut proof = r.proof_filter();
+        proof.extend(doc! {"problemId":t.name,"verifiedReceipt":{"citation":{
+            "verdict":"proved","proofSha":PROOF,"pullRequestNumber":"3","author":{"githubId":"29"},
+            "receiptEvidence":{"workflowKind":TOPIC_SOURCE,"workflowRevision":LAND}
+        }}});
+        inbox.insert_one(proof).await.unwrap();
+        let history = || r.repository_owner(&topic.access, &topic.slug, inbox, ROOT, false);
+        assert_eq!(history().await.unwrap().as_deref(), Some("29"));
+        let original = doc! {"mergeCommitSha":LAND};
+        for (path, bad, good) in [
+            ("verifiedReceipt.citation.topicProof.pullId", "88", "81"),
+            (
+                "verifiedReceipt.citation.topicProof.headRepository",
+                "42",
+                &t.repo.to_string(),
+            ),
+            (
+                "verifiedReceipt.citation.receiptEvidence.checkerRevision",
+                NEXT,
+                t.checker,
+            ),
+            (
+                "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision",
+                NEXT,
+                crate::provisioning::SOLUTION_PAPER_CHECKER,
+            ),
+            (
+                "verifiedReceipt.citation.officialTemplateRevision",
+                REV,
+                ROLLOUT,
+            ),
+            ("mergeStatus", "pending", "success"),
+        ] {
+            inbox
+                .update_one(original.clone(), doc! {"$set":{path:bad}})
+                .await
+                .unwrap();
+            assert_eq!(history().await, Err(OWNER_UNVERIFIED), "{path}");
+            inbox
+                .update_one(original.clone(), doc! {"$set":{path:good}})
+                .await
+                .unwrap();
+        }
+        assert_eq!(history().await.unwrap().as_deref(), Some("29"));
+        a.store.db.drop().await.unwrap();
+    }
 }
